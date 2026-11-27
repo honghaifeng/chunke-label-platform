@@ -259,8 +259,11 @@ def _project_dict(p: dict, user: dict) -> dict:
 
 
 @app.get("/api/projects")
-def list_projects(user: dict = Depends(me)):
+def list_projects(user: dict = Depends(me), archived: int = 0):
     ids = auth.visible_project_ids(user)
+    if archived and (auth.is_admin(user) or user["platform_role"] in ("tenant_admin", "project_manager")):
+        ids = [r["id"] for r in db.rows("SELECT id FROM projects WHERE status='archived'")
+               if auth.is_admin(user) or auth.project_role(user, r["id"]) == "manager"]
     if not ids:
         return {"projects": []}
     marks = ",".join("?" * len(ids))
@@ -334,8 +337,11 @@ def update_project(pid: int, body: dict, user: dict = Depends(me)):
         raise HTTPException(403, "仅项目经理可修改项目")
     fields = []
     vals: list = []
-    for key, col in (("name", "name"), ("description", "description"), ("spec_id", "spec_id"), ("labels", "label_config")):
+    for key, col in (("name", "name"), ("description", "description"), ("spec_id", "spec_id"), ("labels", "label_config"),
+                     ("status", "status")):
         if key in body:
+            if key == "status" and body[key] not in ("active", "paused", "archived"):
+                raise HTTPException(400, "项目状态仅支持 active / paused / archived")
             v = json.dumps(body[key], ensure_ascii=False) if key == "labels" else body[key]
             fields.append(f"{col}=?")
             vals.append(v)

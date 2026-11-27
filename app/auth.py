@@ -159,21 +159,22 @@ def project_role(user: dict, project_id: int) -> str:
 
 def visible_project_ids(user: dict) -> list[int]:
     tenant = user.get("tenant_id")
+    # 已归档项目对所有人隐藏（列表 / 任务大厅 / 待办都不再出现）；需要时用 /api/projects?archived=1 查看
     if is_admin(user):
-        return [r["id"] for r in db.rows("SELECT id FROM projects")]
+        return [r["id"] for r in db.rows("SELECT id FROM projects WHERE COALESCE(status,'active')<>'archived'")]
     if user.get("platform_role") == "tenant_admin":
         if not tenant:
             return []
-        return [r["id"] for r in db.rows("SELECT id FROM projects WHERE tenant_id=?", (tenant,))]
+        return [r["id"] for r in db.rows("SELECT id FROM projects WHERE tenant_id=? AND COALESCE(status,'active')<>'archived'", (tenant,))]
     mine = {
         r["project_id"]
         for r in db.rows("SELECT project_id FROM project_members WHERE user_id=?", (user["id"],))
     }
     if not tenant:
-        return sorted(mine)
+        return [r["id"] for r in db.rows("SELECT id FROM projects WHERE COALESCE(status,'active')<>'archived'") if r["id"] in mine]
     return [
         r["id"] for r in db.rows(
-            "SELECT id FROM projects WHERE tenant_id=? OR tenant_id IS NULL", (tenant,))
+            "SELECT id FROM projects WHERE (tenant_id=? OR tenant_id IS NULL) AND COALESCE(status,'active')<>'archived'", (tenant,))
         if r["id"] in mine
     ]
 

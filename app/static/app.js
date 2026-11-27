@@ -4863,6 +4863,7 @@ async function pageProjects() {
           <button class="btn sm" data-members="${p.id}">${icon('members')} 成员</button>
           ${p.modality === 'editing' ? `${canManage(p) ? `<button class="btn sm" data-ed-import="${p.id}">样本目录导入</button>` : ''}<button class="btn sm" data-ed-audit="${p.id}">规范体检</button>` : ''}
           <a class="btn sm" href="#/project/${p.id}/jobs?project=${p.id}">${icon('upload')} 导入数据</a>
+          ${p.my_role === 'manager' || state.user.platform_role === 'platform_admin' ? `<button class="btn sm ghost" data-archive="${p.id}" data-name="${esc(p.name)}" title="归档后不再出现在项目列表与任务大厅">归档</button>` : ''}
           <a class="btn sm primary" href="#/tasks?project=${p.id}">${icon('tasks')} 任务</a>
         </div>
       </div>`).join('') || '<div class="empty">暂无项目</div>'}
@@ -4871,6 +4872,15 @@ async function pageProjects() {
   $$('[data-members]').forEach((b) => (b.onclick = () => projectMembers(Number(b.dataset.members))));
   $$('[data-ed-import]').forEach((b) => (b.onclick = () => editingImportModal(Number(b.dataset.edImport))));
   $$('[data-ed-audit]').forEach((b) => (b.onclick = () => editingAuditModal(`/api/projects/${b.dataset.edAudit}/editing/audit`, '项目规范体检')));
+  $$('[data-archive]').forEach((b) => (b.onclick = async () => {
+    if (!(await confirmModal('归档项目', `归档「${b.dataset.name}」？归档后项目与任务不再出现在列表和任务大厅，已有数据保留。`, '归档', true))) return;
+    try {
+      await api(`/api/projects/${b.dataset.archive}`, { method: 'PATCH', body: { status: 'archived' } });
+      toast('项目已归档', 'ok');
+      state.projects = (await api('/api/projects')).projects || state.projects;
+      pageProjects();
+    } catch (err) { toast(err.message, 'err'); }
+  }));
   const nb = $('#btn-new-proj');
   if (nb) nb.onclick = newProjectModal;
 }
