@@ -65,8 +65,12 @@ def prelabel_audio(
 ) -> dict:
     if not os.path.exists(audio_path):
         return {"ok": False, "error": "音频文件不存在，请先上传音频"}
+    from . import ai_builtin
+    if ai_builtin.asr_ready():
+        # 内置 SenseVoice（sherpa-onnx）：单机 CPU 可跑，无需 FunASR 环境
+        return ai_builtin.transcribe(audio_path, with_emotion=with_emotion)
     if not worker_ready():
-        return {"ok": False, "error": "未找到本地 FunASR 运行环境"}
+        return {"ok": False, "error": "语音识别引擎未就绪：请在服务器 data/models 放置 SenseVoice/VAD 模型并安装 sherpa-onnx，或配置 FunASR 运行环境"}
 
     token = uuid.uuid4().hex[:12]
     req_path = os.path.join(db.TMP_DIR, f"asr-{token}.json")
@@ -124,12 +128,13 @@ def prelabel_audio(
 def engine_status() -> list[dict]:
     import urllib.request
 
-    items = [
-        ("本地 ASR 引擎", "FunASR · Paraformer + CAM++", "http://127.0.0.1:8100/health", "inuse"),
-        ("Label Studio", "语音/文本/多模态", "http://127.0.0.1:8080/", "linked"),
-        ("labelU", "图像标注", "http://127.0.0.1:8001/", "linked"),
-        ("CVAT", "点云/视频/图像", "http://127.0.0.1:8090/", "linked"),
-    ]
+    # 外部标注引擎只有在配置了地址时才探测，避免首页出现一排永远"离线"的占位
+    cfg = {r["key"]: r["value"] for r in db.rows("SELECT key,value FROM settings WHERE key LIKE 'engine.%.url'")}
+    items = [(name, desc, cfg[key], "linked") for key, name, desc in (
+        ("engine.labelstudio.url", "Label Studio", "语音/文本/多模态"),
+        ("engine.labelu.url", "labelU", "图像标注"),
+        ("engine.cvat.url", "CVAT", "点云/视频/图像"),
+    ) if cfg.get(key)]
     out = []
     for name, desc, url, kind in items:
         ok = False
@@ -143,8 +148,8 @@ def engine_status() -> list[dict]:
             ok = False
         out.append({"name": name, "desc": desc, "url": url, "kind": kind, "online": ok, "code": code})
     try:
-        from . import ai_local
-        for it in ai_local.ai_status():
+        from . import ai_builtin, ai_local
+        for it in ai_builtin.status() + ai_local.ai_status():
             out.append({"name": it["name"], "desc": it["desc"], "url": "", "kind": "ai",
                         "online": it["online"], "code": 0})
     except Exception:
@@ -174,8 +179,14 @@ def prelabel_image(
     """
     if not os.path.exists(image_path):
         return {"ok": False, "error": "图片文件不存在，请先上传"}
+    from . import ai_builtin
+    if engine in ("auto", "yolo", "builtin") and ai_builtin.yolo_ready():
+        # 内置 YOLOv8n ONNX：无需 torch / ultralytics，CPU 数百毫秒
+        return ai_builtin.detect_image(image_path, classes=classes, min_conf=min_conf)
     if not detect_worker_ready():
-        return {"ok": False, "error": "本地检测引擎未就绪（缺权重或依赖）"}
+        return {"ok": False, "error": "图像检测引擎未就绪：请在服务器 data/models 放置 yolov8n.onnx 并安装 onnxruntime、opencv-python-headless"}
+    if not os.path.isdir(FUNASR_CWD):
+        return {"ok": False, "error": "检测 worker 运行目录不存在"}
 
     token = uuid.uuid4().hex[:12]
     out_path = os.path.join(db.TMP_DIR, f"detect-{token}.json")

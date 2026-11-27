@@ -513,14 +513,13 @@
   };
 
   async function applyBoxes(boxes) {
-    const tid = taskId();
-    const data = await api(`/api/tasks/${tid}`);
-    const payload = asObj(data.annotation && data.annotation.payload);
     const wb = window.CK_STATE.wb;
-    const existing = payload.boxes || wb.boxes || [];
-    payload.boxes = existing.concat(boxes.map((b) => ({ ...b, source: 'ai' })));
-    await api(`/api/tasks/${tid}/annotation`, { method: 'POST', body: { payload } });
-    toast(`已写入 ${boxes.length} 个目标，刷新可继续修正`, 'ok');
+    if (!wb || !Array.isArray(wb.boxes)) return toast('当前工作台不支持写入目标框', 'warn');
+    boxes.forEach((b) => wb.boxes.push({ cls: b.cls || '未分类', name: '', source: 'ai', auto_cls: b.auto_cls || b.cls || '', conf: b.conf, x: b.x, y: b.y, w: b.w, h: b.h }));
+    if (window.markDirty) window.markDirty(wb);
+    if (window.refreshBoxUI) window.refreshBoxUI(wb);
+    if (window.drawImageBoxes) window.drawImageBoxes(wb);
+    toast(`已加入 ${boxes.length} 个目标，可直接在画布上修正`, 'ok');
   }
 
   function panelShell(title) {
@@ -535,8 +534,15 @@
       host.style.marginTop = '14px';
       (wb.querySelector('.wb-main') || wb).appendChild(host);
     }
-    host.innerHTML = `<div class="card-head"><h3 class="card-title">${title}</h3>
-      <span class="card-sub">交互式算子 · 扩展标注 · 批量与快捷键</span></div><div class="card-body" id="adv-body"></div>`;
+    const open = localStorage.getItem('ck_adv_open') === '1';
+    host.classList.toggle('collapsed', !open);
+    host.innerHTML = `<div class="card-head adv-head"><h3 class="card-title">${title}</h3>
+      <span class="card-sub">交互式算子 · 扩展标注 · 批量操作</span><button class="btn sm ghost" id="adv-toggle">${open ? '收起' : '展开高级工具'}</button></div><div class="card-body" id="adv-body"></div>`;
+    $('#adv-toggle').onclick = () => {
+      const now = host.classList.toggle('collapsed');
+      localStorage.setItem('ck_adv_open', now ? '0' : '1');
+      $('#adv-toggle').textContent = now ? '展开高级工具' : '收起';
+    };
     return $('#adv-body');
   }
 
@@ -766,7 +772,7 @@
           <label class="toggle-wrap"><input type="checkbox" id="sam-pos" checked> 正样本</label>
           <input class="input" id="sam-batch" placeholder="多框批量：x,y,w,h; x,y,w,h" style="flex:1">
           <button class="btn ghost sm" id="sam-batch-run">批量</button></div>
-        <div class="hint" id="sam-note">真实分割需配置 operator.sam.url 外部服务；未配置时可使用下方「几何工具」将提示框转换为可编辑多边形（几何转换，非 AI 分割）。</div>
+        <div class="hint" id="sam-note">分割由内置 OpenCV GrabCut / 区域生长完成（也可配置 operator.sam.url 接入更强模型）；「几何工具」只做几何转换（非 AI 分割）。</div>
         <div class="filters" style="margin-top:6px"><button class="btn ghost sm" id="sam-geo">几何工具：提示框转矩形多边形</button></div>
         <div class="panel-label" style="margin-top:12px">掩码 / 多边形（顶点与孔洞可编辑）</div>
         <div id="poly-list"></div>
@@ -781,7 +787,7 @@
           <button class="btn ghost sm" id="ocr-map">添加映射</button><button class="btn primary sm" id="ocr-run">运行 OCR</button></div>
         <div class="panel-label" style="margin-top:8px">区域列表（可改文本/置信度/字段）</div><div id="ocr-regions"></div>
         <div class="panel-label" style="margin-top:8px">字段映射与校对</div><div id="ocr-fields"></div>
-        <div class="hint" id="ocr-note">「运行 OCR」需配置 operator.ocr.url 外部识别服务；上方区域/映射为手工录入，可直接保存。</div>
+        <div class="hint" id="ocr-note">「运行 OCR」使用内置 RapidOCR 对整图识别并自动填入区域；上方区域/映射也可手工录入。</div>
         <div class="panel-label" style="margin-top:12px">开放词检测</div>
         <div class="filters"><input class="input" id="ov-prompt" placeholder="提示词，逗号分隔，如 安全帽,反光衣" style="flex:1"><input class="input" id="ov-conf" value="0.3" style="width:70px"><button class="btn primary sm" id="ov-run">检测</button></div>
         <div id="ov-out" class="hint"></div>
@@ -892,7 +898,6 @@
       const regions = ex.ocr_regions || [];
       const fields = {};
       Object.entries(ex.ocr_fields || {}).forEach(([k, v]) => { fields[k] = v.value; });
-      if (!regions.length && !Object.keys(fields).length) return toast('请先添加 OCR 区域或字段映射', 'warn');
       const r = await runOp('ocr', { regions, fields, hint: $('#ocr-text').value });
       if (!r) return;
       $('#ocr-note').textContent = `${r.result.note || ''} 平均置信度 ${r.result.mean_conf ?? 0}`;
@@ -992,12 +997,7 @@
       <input class="input" id="ve-l" placeholder="事件标签" style="width:110px"><button class="btn primary sm" id="ve-add">添加区间</button></div>
       <div id="ve-bar" style="height:24px;background:rgba(31,35,41,.7);border-radius:6px;position:relative;margin:6px 0;cursor:pointer" title="点击定位"></div>
       <div id="ve-list" class="hint"></div>
-      <div class="panel-label" style="margin-top:12px">目标跟踪（向前/向后传播 · 断轨 · 合并）</div>
-      <div class="filters"><select class="input" id="vt-dir" style="width:90px"><option value="both">双向传播</option><option value="forward">向前传播</option><option value="backward">向后传播</option></select>
-        <input class="input" id="vt-gap" value="0.5" title="断轨间隔（秒）" style="width:80px">
-        <input class="input" id="vt-merge" placeholder="合并轨迹：A,B; C,D" style="flex:1">
-        <button class="btn primary sm" id="vt-run">传播并回填</button></div>
-      <div id="vt-out" class="hint"></div></div>
+      </div>
       <div><div class="panel-label">逐帧操作</div>
       <div class="filters"><button class="btn ghost sm" id="vf-prev">上一帧</button><button class="btn ghost sm" id="vf-next">下一帧</button>
       <span class="hint">使用 ← / → 键逐帧（0.04s）</span></div>
@@ -1034,7 +1034,7 @@
       await saveExtras({ events: (ex.events || []).concat([{ start: s, end: en, label: $('#ve-l').value || '事件' }]) });
       drawEvents();
     };
-    $('#vt-run').onclick = async () => {
+    if (false) $('#vt-run').onclick = async () => {
       const data = await api(`/api/tasks/${taskId()}`);
       const payload = asObj(data.annotation && data.annotation.payload);
       const merge = $('#vt-merge').value.split(';').map((s) => s.split(/[,，\s]+/).filter(Boolean)).filter((a) => a.length === 2);
@@ -1056,8 +1056,6 @@
     const frameKey = (ev) => {
       const v = vid();
       if (!v || ev.target.matches('input,textarea,select')) return;
-      if (ev.key === 'ArrowLeft') v.currentTime = Math.max(0, v.currentTime - 0.04);
-      if (ev.key === 'ArrowRight') v.currentTime = Math.min(v.duration || 0, v.currentTime + 0.04);
     };
     document.addEventListener('keydown', frameKey);
     onCleanup(() => document.removeEventListener('keydown', frameKey));
@@ -1140,7 +1138,7 @@
       drawQa();
     };
     $('#qa-gen').onclick = async () => {
-      const r = await api('/api/qa/compare', { method: 'POST', body: { task_id: wb.task.id, question: $('#qa-q').value, algos: ['template'] } }).catch((err) => ({ error: err.message }));
+      const r = await api('/api/qa/compare', { method: 'POST', body: { task_id: wb.task.id, question: $('#qa-q').value, algos: ['extractive'] } }).catch((err) => ({ error: err.message }));
       if (r.error) return toast(r.error, 'err');
       candidates = ((r.results || [])[0] || {}).answers || [];
       if (!candidates.length) return toast('未生成候选，请先保存文本标注', 'warn');

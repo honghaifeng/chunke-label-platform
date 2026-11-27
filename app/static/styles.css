@@ -800,3 +800,25 @@ button.nav-group.open i{transform:rotate(90deg)}
 .setup-step > div{flex:1}
 .setup-step b{font-size:var(--fs-md)}
 .setup-step p{margin:4px 0 0;font-size:var(--fs-xs);color:var(--muted)}
+/* 视频工作台 */
+.v-stage{position:relative;background:#0B1220;min-height:360px;display:flex;align-items:center;justify-content:center;border-radius:8px;overflow:hidden}
+.v-stage video{max-width:100%;max-height:560px;display:block}
+.v-stage canvas{position:absolute;cursor:crosshair;touch-action:none}
+.v-stage .empty{color:#CBD5E1}
+.v-ai-bar{display:flex;align-items:center;gap:var(--s2);padding:8px 0;flex-wrap:wrap}
+.v-track{display:flex;align-items:center;gap:8px;padding:6px 4px;border-bottom:1px solid var(--border);font-size:var(--fs-xs);cursor:pointer;border-radius:6px}
+.v-track:hover{background:var(--panel-2)}
+.v-track.sel{background:#EEF3FF}
+.v-track i{width:10px;height:10px;border-radius:3px;flex:none}
+.v-track .select{height:26px;padding:2px 6px;width:96px;font-size:12px}
+.v-track .sub{flex:1;color:var(--muted)}
+.transport{display:flex;align-items:center;gap:10px;margin-top:8px}
+
+/* 工作台高级面板折叠 */
+#adv-panel.collapsed #adv-body{display:none}
+#adv-panel .adv-head{cursor:default}
+#adv-panel .adv-head .btn{margin-left:auto}
+
+/* 文件选择控件 */
+input[type=file].input{padding:10px 12px;border-style:dashed;background:var(--panel-2);cursor:pointer;line-height:1.4}
+input[type=file].input::file-selector-button{margin-right:10px;border:1px solid var(--border);background:#fff;border-radius:6px;padding:4px 10px;font-family:inherit;cursor:pointer}

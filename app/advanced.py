@@ -1197,10 +1197,14 @@ def _builtin_operator(key: str, task: dict, data: dict) -> dict:
         path = db.media_abspath(media)
         if not path or not os.path.exists(path):
             raise HTTPException(400, "该任务没有可用的图像媒体")
+        if path.lower().endswith(".pdf"):
+            raise HTTPException(400, "PDF 文档请使用「文档文本 / 问答」功能（内置文本抽取），OCR 仅支持图片")
         try:
             detected = ai_local.ocr_image(path)
         except RuntimeError as exc:
             raise HTTPException(400, str(exc))
+        except Exception as exc:  # 非图片文件、损坏文件等
+            raise HTTPException(400, f"OCR 无法读取该文件：{str(exc)[:120]}")
         regions = []
         for i, d in enumerate(detected[:80]):
             x, y, w, h = d["bbox_norm"]
@@ -1376,7 +1380,11 @@ def _builtin_operator(key: str, task: dict, data: dict) -> dict:
     if key == "qa":
         text = str(data.get("text") or "").strip()
         if not text:
-            raise HTTPException(400, "请提供文档文本")
+            # 未提供文本：尝试从任务媒体（PDF / TXT）抽取
+            from . import ai_builtin
+            text = ai_builtin.document_text(db.media_abspath(task.get("media_path") or ""))
+        if not text:
+            raise HTTPException(400, "请提供文档文本（或上传可抽取文字的 PDF / TXT）")
         question = str(data.get("question") or "").strip()
         extractive = _qa_extractive(text, question) if question else []
         qa_pairs = [{"question": question, "answer": a["answer"], "evidence": a["answer"][:40],

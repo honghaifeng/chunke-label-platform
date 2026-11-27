@@ -81,7 +81,7 @@
       ${head('任务大厅', '公开待领取任务与任务包，领取后进入我的任务', `
         <select class="select" id="hall-proj" style="width:180px"><option value="0">全部项目</option>${projectOpts(pid)}</select>
         <button class="btn primary" id="hall-claim">领取选中任务</button>`)}
-      <div class="grid three-col" id="pkg-list">
+      <div class="grid three-col" id="pkg-list" ${pkgs.packages.length ? '' : 'hidden'}>
         ${pkgs.packages.map((p) => {
           const quota = Number(p.quota_minutes || 0);
           const used = Number(p.used_minutes || 0);
@@ -96,7 +96,7 @@
       <div class="card" style="margin-top:14px"><div class="card-head"><h3 class="card-title">待领取任务</h3><span class="card-sub">共 ${data.tasks.length} 个</span></div>
       ${table(['', '任务', '项目', '类型', '优先级', '批次', '创建时间', ''], data.tasks.map((x) => [
         `<input type="checkbox" class="hall-ck" value="${x.id}">`, `<span class="name">${esc(x.name)}</span>`, esc(x.project_name),
-        chip(esc(x.modality)), x.priority === 'high' ? chip('加急', 'danger') : '普通', esc(x.batch || '-'), time(x.created_at),
+        chip(esc(window.MODALITY_LABEL_OF ? MODALITY_LABEL_OF(x.modality) : x.modality)), x.priority === 'high' ? chip('加急', 'danger') : '普通', esc(x.batch || '-'), time(x.created_at),
         `<button class="btn sm primary" data-claim-go="${x.id}">领取并开始</button>`,
       ]), '暂无待领取任务')}</div>`, '任务大厅');
     $v('#hall-proj').onchange = (e) => { location.hash = `#/hall?project_id=${e.target.value}`; };
@@ -183,7 +183,7 @@
     } else if (tab === 'import') {
       panel.innerHTML = `<div class="card"><div class="card-head"><h3 class="card-title">文件 / ZIP / URL 批量导入</h3></div><div class="card-body">
         <div class="grid" style="grid-template-columns:repeat(3,1fr)">
-          <div class="field"><label>目标项目</label><select class="select" id="imp-proj">${projectOpts()}</select></div>
+          <div class="field"><label>目标项目</label><select class="select" id="imp-proj">${projectOpts(query && query.get && query.get('project'))}</select></div>
           <div class="field"><label>导入到</label><select class="select" id="imp-target"><option value="tasks">任务中心</option><option value="dataset">数据集</option></select></div>
           <div class="field"><label>批次名称</label><input class="input" id="imp-batch" placeholder="如 11月补采批次"></div>
         </div>
@@ -750,29 +750,43 @@
 
   WB.video = (wb) => {
     const payload = (state.current.annotation && state.current.annotation.payload) || {};
-    const tracks = payload.tracks || [];
+    const tracks = (payload.tracks || []).map((t) => ({ ...t, uid: t.uid || Math.random().toString(36).slice(2, 8), keyframes: (t.keyframes || []).slice().sort((a, b) => a.t - b.t) }));
     const segments = payload.segments || [];
     let category = payload.category || '';
     let attrs = payload.attrs || '';
     const media = wb.mediaName ? `/media/${wb.mediaName}` : '';
+    const classes = (wb.labels && wb.labels['目标类别']) || ['行人', '轿车', '货车', '骑行者'];
     const behaviorLabels = (wb.labels && wb.labels['行为']) || ['正常', '异常'];
+    const canEdit = !!wb.canEdit;
     wb.customPayload = () => ({ media_type: 'video', tracks, segments, category, attrs });
-    wbShell(wb, wb.task.name, `${chip('视频')}${chip(wb.project ? wb.project.name : '')}${chip(`轨迹 ${tracks.length}`)}${chip(`行为 ${segments.length}`)}`, `
-      <div class="image-panel"><div class="image-toolbar"><span>视频轨迹标注（关键帧 + 线性插值）</span><span class="spacer"></span>
-        <label class="toggle-wrap">类别 <input class="input" id="v-label" value="目标" style="width:96px;height:26px"></label>
-        <select class="select" id="v-rate" style="width:82px;height:26px"><option value="0.5">0.5x</option><option value="1" selected>1x</option><option value="1.5">1.5x</option><option value="2">2x</option></select>
-        <button class="btn ghost" id="v-prev">← 1帧</button>
-        <button class="btn ghost" id="v-next">1帧 →</button>
-        <button class="btn ghost" id="v-add">当前帧添加框</button>
-        <button class="btn ghost" id="v-interp">补全关键帧</button></div>
-        <div style="position:relative;background:#050912;min-height:420px;display:flex;align-items:center;justify-content:center" id="v-stage">
-          ${media ? `<video id="v-video" src="${media}" controls style="max-width:100%;max-height:520px" preload="metadata"></video>` : '<div class="empty">请先在任务中心上传视频</div>'}
-          <div id="v-overlay" style="position:absolute;inset:0;pointer-events:none"></div>
+    const COLORS = ['#3B82F6', '#16A34A', '#F59E0B', '#EF4444', '#8B5CF6', '#0891B2', '#DB2777', '#65A30D'];
+    const colorOf = (i) => COLORS[i % COLORS.length];
+    wbShell(wb, wb.task.name, `${chip('视频')}${chip(wb.project ? wb.project.name : '')}<span id="v-meta-count">${chip(`轨迹 ${tracks.length}`)}</span>`, `
+      <div class="image-panel">
+        <div class="image-toolbar">
+          <span>类别</span><select class="select" id="v-label" style="width:110px;height:26px">${classes.map((c) => `<option>${esc(c)}</option>`).join('')}</select>
+          <span class="hint">在画面上拖拽即可画框；拖动框体移动，拖右下角缩放</span>
+          <span class="spacer"></span>
+          <select class="select" id="v-rate" style="width:72px;height:26px"><option value="0.5">0.5x</option><option value="1" selected>1x</option><option value="2">2x</option></select>
+          <button class="btn ghost sm" id="v-prev" title="←">上一帧</button>
+          <button class="btn ghost sm" id="v-next" title="→">下一帧</button>
         </div>
-        <div class="transport"><span class="mono" id="v-time">00:00</span><input type="range" id="v-seek" min="0" max="100" value="0" style="flex:1"><span class="mono" id="v-dur">00:00</span></div>
-        <div class="hint" style="margin-top:6px">Enter 播放/暂停 · ←/→ 上一帧/下一帧 · Ctrl+←/→ 跳 10 帧 · T 新增轨迹 · B 新增行为区间</div>
+        <div class="v-ai-bar">
+          <button class="btn primary sm" id="v-ai-detect" ${canEdit && media ? '' : 'disabled'} title="用内置 YOLO 检测当前画面，自动生成轨迹">${icon('spark')} AI 检测当前帧</button>
+          <button class="btn sm" id="v-ai-track" ${canEdit && media ? '' : 'disabled'} title="把当前帧上的所有框用 CSRT 跟踪到后面几秒">${icon('spark')} AI 跟踪</button>
+          <label class="hint">跟踪 <input class="input" id="v-ai-span" type="number" min="0.5" max="30" step="0.5" value="3" style="width:56px;height:24px;padding:2px 6px"> 秒</label>
+          <span class="hint" id="v-ai-info"></span>
+        </div>
+        <div class="v-stage" id="v-stage">
+          ${media ? `<video id="v-video" src="${media}" preload="auto" playsinline></video><canvas id="v-overlay"></canvas>` : `<div class="empty"><b>还没有视频</b>${canEdit ? '<button class="btn primary sm" id="v-upload">上传视频</button><input type="file" id="v-file" accept="video/*" hidden>' : '请联系项目经理上传'}</div>`}
+        </div>
+        <div class="transport">
+          <button class="btn sm ghost" id="v-play">播放</button>
+          <span class="mono" id="v-time">00:00</span><input type="range" id="v-seek" min="0" max="100" step="0.04" value="0" style="flex:1"><span class="mono" id="v-dur">00:00</span>
+        </div>
+        <div class="hint" style="margin-top:6px">空格 播放/暂停 · ←/→ 逐帧 · Shift+←/→ 跳 1 秒 · Delete 删除选中轨迹 · 每次拖动都会在当前时间记一个关键帧，中间帧自动插值</div>
       </div>`, `
-      <div class="card"><div class="card-head"><h3 class="card-title">轨迹列表</h3></div><div class="card-body" id="v-tracks" style="max-height:300px;overflow:auto"></div></div>
+      <div class="card"><div class="card-head"><h3 class="card-title">轨迹</h3><span class="card-sub" id="v-tracks-sub"></span></div><div class="card-body" id="v-tracks" style="max-height:320px;overflow:auto;padding:6px 10px"></div></div>
       <div class="card"><div class="card-head"><h3 class="card-title">行为区间</h3></div><div class="card-body">
         <div class="filters"><select class="select" id="v-b-label" style="width:96px">${behaviorLabels.map((x) => `<option>${esc(x)}</option>`).join('')}</select>
           <input class="input" id="v-b-subject" placeholder="行为主体" style="width:100px"></div>
@@ -780,112 +794,255 @@
         <div id="v-segments" style="margin-top:8px"></div>
       </div></div>
       <div class="card"><div class="card-head"><h3 class="card-title">视频分类 / 属性</h3></div><div class="card-body">
-        <div class="field"><label>分类（支持层级，如 安防/异常行为）</label><input class="input" id="v-cat" placeholder="内容审核/行为识别"></div>
-        <div class="field"><label>属性（逗号分隔）</label><input class="input" id="v-attrs" placeholder="白天,室内,清晰"></div>
+        <div class="field"><label>分类（支持层级，如 安防/异常行为）</label><input class="input" id="v-cat" value="${esc(category)}" placeholder="内容审核/行为识别"></div>
+        <div class="field"><label>属性（逗号分隔）</label><input class="input" id="v-attrs" value="${esc(attrs)}" placeholder="白天,室内,清晰"></div>
       </div></div>`);
     const video = $v('#v-video');
-    let current = 0;
-    const drawSegs = () => {
-      $v('#v-segments').innerHTML = segments.map((s, i) => `<div style="display:flex;gap:8px;align-items:center;padding:6px 0;border-bottom:1px solid rgba(31,35,41,.5)">
-        <span class="tag">${esc(s.label || '行为')}</span><span class="sub">${esc(s.subject || '')} ${Number(s.start).toFixed(1)}→${Number(s.end).toFixed(1)}s</span>
-        <button class="btn ghost danger" data-del-seg="${i}" style="margin-left:auto">删除</button></div>`).join('') || '<div class="empty">暂无行为区间</div>';
-      $$v('[data-del-seg]').forEach((b) => { b.onclick = () => { segments.splice(Number(b.dataset.delSeg), 1); drawSegs(); markDirty(wb); }; });
+    const cvs = $v('#v-overlay');
+    let current = 0, sel = -1, drag = null;
+    const EPS = 0.021;
+    const setCount = () => { $v('#v-meta-count').innerHTML = chip(`轨迹 ${tracks.length}`); $v('#v-tracks-sub').textContent = `${tracks.length} 条`; };
+
+    /* ---------- 插值与关键帧 ---------- */
+    const boxAt = (tr, t) => {
+      const kf = tr.keyframes;
+      if (!kf.length) return null;
+      if (t <= kf[0].t - 1) return null;
+      if (t >= kf[kf.length - 1].t + 1) return null;
+      if (t <= kf[0].t) return kf[0];
+      if (t >= kf[kf.length - 1].t) return kf[kf.length - 1];
+      for (let i = 0; i < kf.length - 1; i++) {
+        const a = kf[i], b = kf[i + 1];
+        if (t >= a.t && t <= b.t) {
+          const r = b.t === a.t ? 0 : (t - a.t) / (b.t - a.t);
+          return { t, x: a.x + (b.x - a.x) * r, y: a.y + (b.y - a.y) * r, w: a.w + (b.w - a.w) * r, h: a.h + (b.h - a.h) * r, interp: true };
+        }
+      }
+      return null;
     };
-    const draw = () => {
-      $v('#v-tracks').innerHTML = tracks.map((tr, i) => `<div style="display:flex;gap:8px;align-items:center;padding:6px 0;border-bottom:1px solid rgba(31,35,41,.5)">
-        <b style="font-size:12px">${esc(tr.label || '目标')}</b><span class="tag">${(tr.keyframes || []).length} 帧</span>
-        <button class="btn ghost" data-kf="${i}" style="margin-left:auto">打关键帧</button>
-        <button class="btn ghost" data-copy="${i}">复制上一帧</button>
-        <button class="btn ghost" data-auto="${i}" title="按前两关键帧运动估计把目标传播到当前帧">自动跟踪</button>
-        <button class="btn ghost danger" data-del-tr="${i}">删除</button></div>`).join('') || '<div class="empty">暂无轨迹</div>';
-      $$v('[data-del-tr]').forEach((b) => { b.onclick = () => { tracks.splice(Number(b.dataset.delTr), 1); draw(); markDirty(wb); }; });
-      $$v('[data-kf]').forEach((b) => { b.onclick = () => addKeyframe(Number(b.dataset.kf)); });
-      $$v('[data-copy]').forEach((b) => { b.onclick = () => copyPrevKeyframe(Number(b.dataset.copy)); });
-      $$v('[data-auto]').forEach((b) => { b.onclick = () => autoTrack(Number(b.dataset.auto)); });
+    const setKeyframe = (tr, box) => {
+      const t = +current.toFixed(3);
+      const k = { t, x: +box.x.toFixed(5), y: +box.y.toFixed(5), w: +box.w.toFixed(5), h: +box.h.toFixed(5) };
+      const i = tr.keyframes.findIndex((f) => Math.abs(f.t - t) < EPS);
+      if (i >= 0) tr.keyframes[i] = k; else { tr.keyframes.push(k); tr.keyframes.sort((a, b) => a.t - b.t); }
+      markDirty(wb);
+    };
+
+    /* ---------- 画布 ---------- */
+    const fit = () => {
+      if (!video || !cvs) return;
+      const r = video.getBoundingClientRect();
+      cvs.width = Math.max(1, Math.round(r.width * (devicePixelRatio || 1)));
+      cvs.height = Math.max(1, Math.round(r.height * (devicePixelRatio || 1)));
+      cvs.style.width = r.width + 'px'; cvs.style.height = r.height + 'px';
+      cvs.style.left = (r.left - $v('#v-stage').getBoundingClientRect().left) + 'px';
+      cvs.style.top = (r.top - $v('#v-stage').getBoundingClientRect().top) + 'px';
+    };
+    const render = () => {
+      if (!cvs) return;
+      const ctx = cvs.getContext('2d');
+      const dpr = devicePixelRatio || 1;
+      const W = cvs.width / dpr, H = cvs.height / dpr;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, W, H);
+      tracks.forEach((tr, i) => {
+        const b = boxAt(tr, current);
+        if (!b) return;
+        const x = b.x * W, y = b.y * H, w = b.w * W, h = b.h * H;
+        const col = colorOf(i);
+        ctx.save();
+        ctx.strokeStyle = col; ctx.lineWidth = i === sel ? 3 : 2;
+        if (b.interp) ctx.setLineDash([6, 4]);
+        ctx.strokeRect(x, y, w, h);
+        ctx.setLineDash([]);
+        ctx.fillStyle = col + '22'; ctx.fillRect(x, y, w, h);
+        const label = `${tr.label || '目标'}${b.interp ? '' : ' ●'}`;
+        ctx.font = '600 11px ui-sans-serif, system-ui';
+        const tw = ctx.measureText(label).width + 10;
+        ctx.fillStyle = col; ctx.fillRect(x, Math.max(0, y - 16), tw, 16);
+        ctx.fillStyle = '#fff'; ctx.fillText(label, x + 5, Math.max(0, y - 16) + 12);
+        if (i === sel) { ctx.fillStyle = '#fff'; ctx.strokeStyle = col; ctx.lineWidth = 1.5; ctx.fillRect(x + w - 5, y + h - 5, 10, 10); ctx.strokeRect(x + w - 5, y + h - 5, 10, 10); }
+        ctx.restore();
+      });
+      if (drag && drag.kind === 'new') {
+        ctx.save(); ctx.strokeStyle = '#3B82F6'; ctx.setLineDash([4, 3]);
+        ctx.strokeRect(drag.x0 * W, drag.y0 * H, (drag.x1 - drag.x0) * W, (drag.y1 - drag.y0) * H); ctx.restore();
+      }
+    };
+    const norm = (e) => {
+      const r = cvs.getBoundingClientRect();
+      return { x: Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), y: Math.min(1, Math.max(0, (e.clientY - r.top) / r.height)) };
+    };
+    const hit = (p) => {
+      for (let i = tracks.length - 1; i >= 0; i--) {
+        const b = boxAt(tracks[i], current);
+        if (!b) continue;
+        const r = cvs.getBoundingClientRect();
+        const nearCorner = Math.abs(p.x - (b.x + b.w)) * r.width < 8 && Math.abs(p.y - (b.y + b.h)) * r.height < 8;
+        if (nearCorner) return { i, kind: 'resize', b };
+        if (p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h) return { i, kind: 'move', b };
+      }
+      return null;
+    };
+    if (cvs) {
+      cvs.onpointerdown = (e) => {
+        if (!canEdit) return;
+        if (video && !video.paused) video.pause();
+        const p = norm(e);
+        const h = hit(p);
+        cvs.setPointerCapture(e.pointerId);
+        if (h) {
+          sel = h.i; drawTracks();
+          drag = { kind: h.kind, i: h.i, start: p, box: { ...h.b } };
+        } else {
+          drag = { kind: 'new', x0: p.x, y0: p.y, x1: p.x, y1: p.y };
+        }
+        render();
+      };
+      cvs.onpointermove = (e) => {
+        const p = norm(e);
+        if (!drag) { const h = hit(p); cvs.style.cursor = h ? (h.kind === 'resize' ? 'nwse-resize' : 'move') : 'crosshair'; return; }
+        if (drag.kind === 'new') { drag.x1 = p.x; drag.y1 = p.y; }
+        else {
+          const tr = tracks[drag.i];
+          const dx = p.x - drag.start.x, dy = p.y - drag.start.y;
+          const b = { ...drag.box };
+          if (drag.kind === 'move') { b.x = Math.min(1 - b.w, Math.max(0, drag.box.x + dx)); b.y = Math.min(1 - b.h, Math.max(0, drag.box.y + dy)); }
+          else { b.w = Math.max(0.01, Math.min(1 - b.x, drag.box.w + dx)); b.h = Math.max(0.01, Math.min(1 - b.y, drag.box.h + dy)); }
+          setKeyframe(tr, b);
+        }
+        render();
+      };
+      cvs.onpointerup = () => {
+        if (!drag) return;
+        if (drag.kind === 'new') {
+          const x = Math.min(drag.x0, drag.x1), y = Math.min(drag.y0, drag.y1);
+          const w = Math.abs(drag.x1 - drag.x0), h = Math.abs(drag.y1 - drag.y0);
+          if (w > 0.01 && h > 0.01) {
+            tracks.push({ uid: Math.random().toString(36).slice(2, 8), label: $v('#v-label').value || classes[0], keyframes: [] });
+            sel = tracks.length - 1;
+            setKeyframe(tracks[sel], { x, y, w, h });
+            drawTracks();
+          }
+        } else { drawTracks(); }
+        drag = null; render();
+      };
+    }
+
+    /* ---------- 轨迹列表 ---------- */
+    const drawTracks = () => {
+      setCount();
+      $v('#v-tracks').innerHTML = tracks.map((tr, i) => `<div class="v-track ${i === sel ? 'sel' : ''}" data-tr="${i}">
+        <i style="background:${colorOf(i)}"></i>
+        <select class="select v-track-label" data-lab="${i}" ${canEdit ? '' : 'disabled'}>${classes.concat(classes.includes(tr.label) ? [] : [tr.label]).map((c) => `<option ${c === tr.label ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
+        <span class="tag" title="关键帧数">${tr.keyframes.length} 帧</span>
+        <span class="sub">${tr.keyframes.length ? `${tr.keyframes[0].t.toFixed(1)}–${tr.keyframes[tr.keyframes.length - 1].t.toFixed(1)}s` : ''}${tr.source === 'ai' ? ' · AI' : ''}</span>
+        ${canEdit ? `<button class="btn ghost sm" data-del-kf="${i}" title="删除当前时间的关键帧">删帧</button><button class="btn ghost sm danger" data-del-tr="${i}">删除</button>` : ''}
+      </div>`).join('') || '<div class="empty"><b>还没有轨迹</b>在画面上拖拽画框，或点「AI 检测当前帧」</div>';
+      $$v('[data-tr]').forEach((el) => { el.onclick = (e) => { if (e.target.closest('button,select')) return; sel = Number(el.dataset.tr); const b = boxAt(tracks[sel], current); if (!b && tracks[sel].keyframes.length) seekTo(tracks[sel].keyframes[0].t); drawTracks(); render(); }; });
+      $$v('[data-lab]').forEach((s) => { s.onchange = () => { tracks[Number(s.dataset.lab)].label = s.value; markDirty(wb); render(); }; });
+      $$v('[data-del-tr]').forEach((b) => { b.onclick = () => { tracks.splice(Number(b.dataset.delTr), 1); sel = -1; drawTracks(); render(); markDirty(wb); }; });
+      $$v('[data-del-kf]').forEach((b) => { b.onclick = () => { const tr = tracks[Number(b.dataset.delKf)]; const n = tr.keyframes.length; tr.keyframes = tr.keyframes.filter((f) => Math.abs(f.t - current) >= EPS); if (tr.keyframes.length === n) return toast('当前时间没有关键帧', 'warn'); if (!tr.keyframes.length) tracks.splice(Number(b.dataset.delKf), 1); drawTracks(); render(); markDirty(wb); }; });
       drawSegs();
     };
-    // 内置自动跟踪降级：用最近两个关键帧做匀速运动估计，把框传播到当前帧（可接 operator.track.url 换真实模型）
-    const autoTrack = (i) => {
-      const tr = tracks[i];
-      const list = (tr.keyframes || []).filter((k) => k.t < current).sort((a, b) => b.t - a.t);
-      if (!list.length) return toast('当前帧之前没有关键帧', 'warn');
-      let added;
-      if (list.length >= 2) {
-        const [k1, k2] = list; // k1 最新，k2 次新
-        const dt = k1.t - k2.t || 0.04;
-        const gap = current - k1.t;
-        added = {
-          t: current,
-          x: Math.min(0.98, Math.max(0, k1.x + ((k1.x - k2.x) / dt) * gap)),
-          y: Math.min(0.98, Math.max(0, k1.y + ((k1.y - k2.y) / dt) * gap)),
-          w: Math.max(0.01, k1.w + ((k1.w - k2.w) / dt) * gap),
-          h: Math.max(0.01, k1.h + ((k1.h - k2.h) / dt) * gap),
-        };
-      } else {
-        added = { ...list[0], t: current };
-      }
-      tr.keyframes = [...(tr.keyframes || []), added].sort((a, b) => a.t - b.t);
-      draw(); markDirty(wb);
-      toast(`已把「${tr.label || '目标'}」传播到 ${current.toFixed(2)}s`, 'ok');
+    const drawSegs = () => {
+      $v('#v-segments').innerHTML = segments.map((s, i) => `<div class="v-track"><span class="tag">${esc(s.label || '行为')}</span><span class="sub">${esc(s.subject || '')} ${Number(s.start).toFixed(1)}→${Number(s.end).toFixed(1)}s</span>
+        <button class="btn ghost sm" data-seg-go="${i}">定位</button>${canEdit ? `<button class="btn ghost sm danger" data-del-seg="${i}">删除</button>` : ''}</div>`).join('') || '<div class="empty">暂无行为区间</div>';
+      $$v('[data-del-seg]').forEach((b) => { b.onclick = () => { segments.splice(Number(b.dataset.delSeg), 1); drawSegs(); markDirty(wb); }; });
+      $$v('[data-seg-go]').forEach((b) => { b.onclick = () => seekTo(Number(segments[Number(b.dataset.segGo)].start)); });
     };
-    const addKeyframe = (i) => {
-      const tr = tracks[i];
-      const list = tr.keyframes || (tr.keyframes = []);
-      const last = list[list.length - 1] || { x: 0.1, y: 0.1, w: 0.3, h: 0.3 };
-      list.push({ t: current, x: last.x, y: last.y, w: last.w, h: last.h });
-      list.sort((a, b) => a.t - b.t);
-      tr.keyframes = list;
-      draw(); markDirty(wb);
-    };
-    const copyPrevKeyframe = (i) => {
-      const tr = tracks[i];
-      const list = (tr.keyframes || []).filter((k) => k.t < current).sort((a, b) => b.t - a.t);
-      if (!list.length) return toast('当前帧之前没有关键帧', 'warn');
-      const prev = list[0], added = { ...prev, t: current };
-      tr.keyframes = [...(tr.keyframes || []), added].sort((a, b) => a.t - b.t);
-      draw(); markDirty(wb);
-    };
-    const renderOverlay = () => {
-      const overlay = $v('#v-overlay');
-      if (!video || !overlay) return;
-      const rect = video.getBoundingClientRect();
-      const stage = $v('#v-stage').getBoundingClientRect();
-      overlay.innerHTML = tracks.map((tr) => {
-        const kf = (tr.keyframes || []).slice().sort((a, b) => Math.abs(a.t - current) - Math.abs(b.t - current))[0];
-        if (!kf || Math.abs(kf.t - current) > 1) return '';
-        return `<div style="position:absolute;left:${rect.left - stage.left + kf.x * rect.width}px;top:${rect.top - stage.top + kf.y * rect.height}px;width:${kf.w * rect.width}px;height:${kf.h * rect.height}px;border:2px solid #3B82F6;border-radius:2px"><span style="position:absolute;left:-1px;top:-18px;background:#3B82F6;color:#fff;font-size:10px;padding:1px 5px;border-radius:3px">${esc(tr.label || '目标')}</span></div>`;
-      }).join('');
-    };
-    const seekFrame = (delta) => {
-      if (!video) return;
-      video.pause();
-      video.currentTime = Math.max(0, Math.min(video.duration || 0, video.currentTime + delta / 25));
-      current = video.currentTime;
+
+    /* ---------- 播放控制 ---------- */
+    const seekTo = (t) => { if (!video) return; video.pause(); video.currentTime = Math.max(0, Math.min(video.duration || 0, t)); };
+    const seekFrame = (delta) => seekTo((video ? video.currentTime : 0) + delta / 25);
+    const syncTime = () => {
+      current = video ? video.currentTime : 0;
       $v('#v-time').textContent = fmtShort(current);
       $v('#v-seek').value = current;
-      renderOverlay();
+      render();
     };
-    $v('#v-add').onclick = () => {
-      tracks.push({ uid: Math.random().toString(36).slice(2, 8), label: $v('#v-label').value || '目标', keyframes: [{ t: current, x: 0.2, y: 0.25, w: 0.25, h: 0.25 }] });
-      draw(); markDirty(wb);
+    if (video) {
+      video.onloadedmetadata = () => { $v('#v-dur').textContent = fmtShort(video.duration); $v('#v-seek').max = video.duration || 0; fit(); render(); };
+      video.ontimeupdate = syncTime;
+      video.onseeked = syncTime;
+      video.onplay = () => { $v('#v-play').textContent = '暂停'; const tick = () => { if (video.paused || video.ended) return; syncTime(); requestAnimationFrame(tick); }; tick(); };
+      video.onpause = () => { $v('#v-play').textContent = '播放'; };
+      video.onended = () => { $v('#v-play').textContent = '播放'; };
+      $v('#v-seek').oninput = (e) => { video.currentTime = Number(e.target.value); };
+      $v('#v-play').onclick = () => (video.paused ? video.play() : video.pause());
+      const onResize = () => { fit(); render(); };
+      window.addEventListener('resize', onResize);
+      onCleanup(() => window.removeEventListener('resize', onResize));
+      setTimeout(() => { fit(); render(); }, 50);
+    }
+    $v('#v-rate').onchange = (e) => { if (video) video.playbackRate = Number(e.target.value); };
+    $v('#v-prev').onclick = () => seekFrame(-1);
+    $v('#v-next').onclick = () => seekFrame(1);
+    const up = $v('#v-upload');
+    if (up) {
+      up.onclick = () => $v('#v-file').click();
+      $v('#v-file').onchange = async (e) => {
+        const f = e.target.files[0]; if (!f) return;
+        const fd = new FormData(); fd.append('file', f);
+        toast('正在上传视频…');
+        try { await api(`/api/tasks/${wb.task.id}/media`, { method: 'POST', body: fd }); toast('视频已上传', 'ok'); setTimeout(() => pageAnnotate(wb.task.id), 400); }
+        catch (err) { toast(err.message, 'err'); }
+      };
+    }
+
+    /* ---------- AI：检测当前帧 / 跟踪 ---------- */
+    const info = (t) => { $v('#v-ai-info').textContent = t || ''; };
+    $v('#v-ai-detect').onclick = async (e) => {
+      const btn = e.currentTarget; btn.disabled = true; info('检测中…');
+      try {
+        if (video) video.pause();
+        const r = await api(`/api/tasks/${wb.task.id}/video/detect`, { method: 'POST', body: { t: current } });
+        let added = 0;
+        (r.boxes || []).forEach((b) => {
+          // 已有轨迹在当前帧覆盖同一位置则跳过，避免重复
+          const dup = tracks.some((tr) => { const o = boxAt(tr, current); return o && iou(o, b) > 0.5; });
+          if (dup) return;
+          const tr = { uid: Math.random().toString(36).slice(2, 8), label: b.cls, keyframes: [], source: 'ai', conf: b.conf };
+          tracks.push(tr); setKeyframe(tr, b); added++;
+        });
+        drawTracks(); render();
+        info(`${r.engine} · ${(r.elapsed_ms / 1000).toFixed(1)}s · 检出 ${(r.boxes || []).length} 个，新增 ${added} 条轨迹`);
+        toast(added ? `AI 在 ${current.toFixed(1)}s 新增 ${added} 条轨迹，请核对类别与框位` : '当前帧没有新目标', added ? 'ok' : 'warn');
+      } catch (err) { toast(err.message, 'err'); info(''); }
+      btn.disabled = false;
     };
-    $v('#v-interp').onclick = () => {
-      tracks.forEach((tr) => {
-        const kf = (tr.keyframes || []).slice().sort((a, b) => a.t - b.t);
-        if (kf.length < 2) return;
-        const out = [];
-        for (let i = 0; i < kf.length - 1; i++) {
-          const a = kf[i], b = kf[i + 1];
-          const steps = Math.max(1, Math.round(b.t - a.t));
-          for (let s = 0; s <= steps; s++) {
-            const r = s / steps;
-            out.push({ t: +(a.t + (b.t - a.t) * r).toFixed(2), x: a.x + (b.x - a.x) * r, y: a.y + (b.y - a.y) * r, w: a.w + (b.w - a.w) * r, h: a.h + (b.h - a.h) * r });
-          }
-        }
-        tr.keyframes = out;
-      });
-      draw(); markDirty(wb); toast('已按关键帧补齐逐帧框', 'ok');
+    $v('#v-ai-track').onclick = async (e) => {
+      const btn = e.currentTarget;
+      const span = Number($v('#v-ai-span').value) || 3;
+      const todo = (sel >= 0 ? [sel] : tracks.map((_, i) => i)).filter((i) => boxAt(tracks[i], current));
+      if (!todo.length) return toast('当前帧没有可跟踪的框：先画框或先 AI 检测', 'warn');
+      btn.disabled = true; if (video) video.pause();
+      let done = 0;
+      for (const i of todo) {
+        const tr = tracks[i];
+        const b = boxAt(tr, current);
+        info(`跟踪 ${done + 1}/${todo.length}：${tr.label}…`);
+        try {
+          const r = await api(`/api/tasks/${wb.task.id}/video/track`, { method: 'POST', body: { box: { x: b.x, y: b.y, w: b.w, h: b.h }, t0: current, t1: current + span, fps: 5 } });
+          const t0 = current, t1 = current + span;
+          tr.keyframes = tr.keyframes.filter((f) => f.t <= t0 + EPS || f.t > t1);
+          (r.keyframes || []).forEach((k) => { if (k.t > t0 + EPS) tr.keyframes.push(k); });
+          tr.keyframes.sort((a, b2) => a.t - b2.t);
+          if (r.lost) toast(`「${tr.label}」在 ${span}s 内跟丢，已保留跟到的部分`, 'warn');
+          done++;
+        } catch (err) { toast(err.message, 'err'); break; }
+      }
+      markDirty(wb); drawTracks(); render();
+      info(`已跟踪 ${done} 条轨迹到 ${(current + span).toFixed(1)}s，拖动进度条检查，偏了就直接拖框修正`);
+      btn.disabled = false;
     };
+    const iou = (a, b) => {
+      const x1 = Math.max(a.x, b.x), y1 = Math.max(a.y, b.y), x2 = Math.min(a.x + a.w, b.x + b.w), y2 = Math.min(a.y + a.h, b.y + b.h);
+      const inter = Math.max(0, x2 - x1) * Math.max(0, y2 - y1);
+      return inter / (a.w * a.h + b.w * b.h - inter || 1);
+    };
+
+    /* ---------- 行为与属性 ---------- */
     $v('#v-b-add').onclick = () => {
       const start = Number($v('#v-b-start').value) || current;
       const end = Number($v('#v-b-end').value) || Math.min(video ? video.duration : start + 1, start + 1);
@@ -894,31 +1051,22 @@
       $v('#v-b-start').value = ''; $v('#v-b-end').value = ''; $v('#v-b-subject').value = '';
       drawSegs(); markDirty(wb);
     };
-    $v('#v-cat').onchange = (e) => { category = e.target.value.trim(); };
-    $v('#v-attrs').onchange = (e) => { attrs = e.target.value.split(',').map((x) => x.trim()).filter(Boolean).join(','); };
-    $v('#v-rate').onchange = (e) => { if (video) video.playbackRate = Number(e.target.value); };
-    $v('#v-prev').onclick = () => seekFrame(-1);
-    $v('#v-next').onclick = () => seekFrame(1);
-    if (video) {
-      video.onloadedmetadata = () => { $v('#v-dur').textContent = fmtShort(video.duration); $v('#v-seek').max = video.duration || 0; };
-      video.ontimeupdate = () => {
-        current = video.currentTime;
-        $v('#v-time').textContent = fmtShort(current);
-        $v('#v-seek').value = current;
-        renderOverlay();
-      };
-      $v('#v-seek').oninput = (e) => { video.currentTime = Number(e.target.value); };
-    }
-    document.onkeydown = (e) => {
-      if (!document.getElementById('v-video')) return;
+    $v('#v-cat').onchange = (e) => { category = e.target.value.trim(); markDirty(wb); };
+    $v('#v-attrs').onchange = (e) => { attrs = e.target.value.split(',').map((x) => x.trim()).filter(Boolean).join(','); markDirty(wb); };
+
+    /* ---------- 快捷键（随页面清理） ---------- */
+    const onKey = (e) => {
+      if (!document.getElementById('v-stage')) return;
       if (['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return;
-      if (e.key === 'Enter') { e.preventDefault(); video && (video.paused ? video.play() : video.pause()); }
-      if (e.key === 'ArrowLeft') { e.preventDefault(); seekFrame((e.ctrlKey || e.metaKey) ? -10 : -1); }
-      if (e.key === 'ArrowRight') { e.preventDefault(); seekFrame((e.ctrlKey || e.metaKey) ? 10 : 1); }
-      if (e.key.toLowerCase() === 't') $v('#v-add').click();
-      if (e.key.toLowerCase() === 'b') $v('#v-b-add').click();
+      if (e.key === ' ') { e.preventDefault(); if (video) (video.paused ? video.play() : video.pause()); }
+      if (e.key === 'ArrowLeft') { e.preventDefault(); e.shiftKey ? seekTo(current - 1) : seekFrame(-1); }
+      if (e.key === 'ArrowRight') { e.preventDefault(); e.shiftKey ? seekTo(current + 1) : seekFrame(1); }
+      if (e.key === 'Delete' && sel >= 0 && canEdit) { tracks.splice(sel, 1); sel = -1; drawTracks(); render(); markDirty(wb); }
     };
-    draw();
+    document.addEventListener('keydown', onKey);
+    onCleanup(() => document.removeEventListener('keydown', onKey));
+    document.onkeydown = null;
+    drawTracks();
   };
 
   WB.text = (wb) => {
@@ -1182,6 +1330,18 @@
     const classes = (wb.labels && wb.labels['目标类别']) || ['轿车', '行人', '骑行者', '货车'];
     let points = (payload.sample || []).map((p) => [Number(p[0]) || 0, Number(p[1]) || 0, Number(p[2]) || 0]);
     let intensity = (payload.intensity || []).slice(0, points.length);
+    let cloudFile = '';
+    if (!points.length && /\.(bin|pcd|ply|txt|xyz)$/i.test(wb.mediaName || '')) {
+      // 任务媒体是点云文件：由服务端解析（numpy），不再要求标注员手动"加载点云"
+      try {
+        const r = await api(`/api/tasks/${wb.task.id}/points`);
+        const flat = r.points || [];
+        points = [];
+        for (let i = 0; i + 2 < flat.length; i += 3) points.push([flat[i], flat[i + 1], flat[i + 2]]);
+        intensity = (r.intensity || []).slice(0, points.length);
+        cloudFile = `${r.file} · ${r.count.toLocaleString()} / ${r.total.toLocaleString()} 点`;
+      } catch (err) { toast(`点云加载失败：${err.message}`, 'err'); }
+    }
     let boxes = payload.boxes || [];
     let keypoints = payload.keypoints || [];
     let lanes = payload.lanes || [];

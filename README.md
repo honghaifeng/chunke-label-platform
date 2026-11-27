@@ -215,7 +215,25 @@ pip install -r requirements.txt
 
 未安装时对应接口会返回明确错误或降级说明，其余功能不受影响。
 
-### 4.3 可选（AI 预识别与集成）
+### 4.3 内置轻量 AI（推荐：单机 CPU 即可，生产环境默认采用）
+
+`app/ai_builtin.py` 提供不依赖 torch / 外部 worker 的真实推理，2 核 4G 的云主机即可运行：
+
+| 能力 | 引擎 | 依赖 | 模型文件（放在 `data/models/`，可用 `CK_MODELS_DIR` 覆盖） |
+|---|---|---|---|
+| 图像检测（图片预识别、视频抽帧检测） | YOLOv8n · ONNX Runtime，COCO 80 类自动映射到项目业务类 | `onnxruntime`、`opencv-contrib-python-headless==4.10.0.84` | `yolov8n.onnx`（由 `yolo export format=onnx imgsz=640` 导出，约 12 MB） |
+| 语音识别（带时间戳分段、情感/事件标签） | SenseVoice · sherpa-onnx + Silero VAD 切分 | `sherpa-onnx`、ffmpeg | `silero_vad.onnx`、`sense-voice/model.onnx`、`sense-voice/tokens.txt`（sherpa-onnx 发布的 int8 版，约 230 MB） |
+| 视频目标跟踪 | OpenCV CSRT（跟踪到指定秒数，自动生成关键帧） | 同上 | 无 |
+| 点云加载 | numpy 解析 .bin / .pcd / .ply / .txt，工作台内置地面滤除 + 聚类 + PCA 预标注 | `numpy` | 无 |
+| 文档文本抽取（PDF 问答） | pypdf | `pypdf` | 无 |
+
+```bash
+pip install onnxruntime sherpa-onnx "opencv-contrib-python-headless==4.10.0.84" pypdf
+```
+
+模型缺失或依赖未装时，对应按钮会返回明确提示（不会伪造结果）；`GET /api/ai/status` 可查看各引擎就绪状态。`/api/tasks/{id}/prelabel` 优先走内置引擎，仅在内置引擎不可用时才回退到下面的外部 worker。
+
+### 4.4 可选（外部 AI worker 与集成）
 
 | 能力 | 依赖 | 说明 |
 |---|---|---|

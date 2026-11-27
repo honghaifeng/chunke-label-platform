@@ -64,3 +64,4 @@ prototype/**/dist/
 .mypy_cache/
 .pytest_cache/
 data/media/split-*
+data/models/

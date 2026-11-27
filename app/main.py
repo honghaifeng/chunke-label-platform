@@ -14,7 +14,7 @@ from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Upload
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import advanced, auth, db, editing, enterprise, extras, flow, ops, prelabel, serviceops, workbench
+from . import advanced, ai_api, auth, db, editing, enterprise, extras, flow, ops, prelabel, serviceops, workbench
 
 BASE_DIR = db.BASE_DIR
 STATIC_DIR = os.path.join(BASE_DIR, "app", "static")
@@ -27,6 +27,7 @@ app.include_router(extras.router)
 app.include_router(advanced.router)
 app.include_router(editing.router)
 app.include_router(serviceops.router)
+app.include_router(ai_api.router)
 
 
 @app.middleware("http")
@@ -359,9 +360,54 @@ def project_members(pid: int, user: dict = Depends(me)):
     return {"members": items}
 
 
+def _can_manage_members(user: dict, pid: int) -> bool:
+    return auth.is_admin(user) or user["platform_role"] == "tenant_admin" or auth.project_role(user, pid) == "manager"
+
+
+@app.get("/api/projects/{pid}/candidates")
+def member_candidates(pid: int, user: dict = Depends(me)):
+    """可加入本项目的人员：同租户（或未归属租户）的在职用户，排除已是成员的。项目经理无需 member.read 权限。"""
+    if not _can_manage_members(user, pid):
+        raise HTTPException(403, "仅项目经理可管理成员")
+    proj = db.row("SELECT tenant_id FROM projects WHERE id=?", (pid,))
+    if not proj:
+        raise HTTPException(404, "项目不存在")
+    tenant = proj.get("tenant_id") or user.get("tenant_id")
+    where, vals = "u.status='active' AND u.platform_role<>'client'", []
+    if tenant and not auth.is_admin(user):
+        where += (" AND (u.tenant_id=? OR EXISTS(SELECT 1 FROM tenant_members m WHERE m.user_id=u.id"
+                  " AND m.tenant_id=? AND m.status='active'))")
+        vals += [tenant, tenant]
+    rows_ = db.rows(
+        f"SELECT u.id,u.name,u.username,u.platform_role FROM users u WHERE {where}"
+        " AND NOT EXISTS(SELECT 1 FROM project_members pm WHERE pm.project_id=? AND pm.user_id=u.id)"
+        " ORDER BY CASE u.platform_role WHEN 'annotator' THEN 0 WHEN 'reviewer' THEN 1 WHEN 'acceptor' THEN 2 ELSE 3 END, u.name",
+        (*vals, pid),
+    )
+    labels = {"annotator": "标注员", "reviewer": "质检员", "acceptor": "验收员", "project_manager": "项目经理",
+              "tenant_admin": "租户管理员", "platform_admin": "平台管理员"}
+    for r in rows_:
+        r["role_label"] = labels.get(r["platform_role"], r["platform_role"])
+        r["suggest_role"] = r["platform_role"] if r["platform_role"] in ("annotator", "reviewer", "acceptor") else "manager"
+    return {"users": rows_}
+
+
+@app.delete("/api/projects/{pid}/members/{uid}")
+def remove_member(pid: int, uid: int, user: dict = Depends(me)):
+    if not _can_manage_members(user, pid):
+        raise HTTPException(403, "仅项目经理可管理成员")
+    if uid == user["id"]:
+        raise HTTPException(400, "不能移除自己")
+    busy = db.row("SELECT COUNT(*) c FROM tasks WHERE project_id=? AND deleted=0 AND status IN ('annotating','submitted','review')"
+                  " AND (assignee_id=? OR reviewer_id=?)", (pid, uid, uid))
+    db.execute("DELETE FROM project_members WHERE project_id=? AND user_id=?", (pid, uid))
+    db.log(user["id"], "remove_member", f"project:{pid}", f"user:{uid}")
+    return {"ok": True, "busy_tasks": (busy or {}).get("c", 0)}
+
+
 @app.post("/api/projects/{pid}/members")
 def add_member(pid: int, body: dict, user: dict = Depends(me)):
-    if not auth.is_admin(user) and auth.project_role(user, pid) != "manager":
+    if not _can_manage_members(user, pid):
         raise HTTPException(403, "仅项目经理可分配成员")
     uid = int(body.get("user_id") or 0)
     role = body.get("project_role") or "annotator"

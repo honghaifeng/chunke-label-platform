@@ -525,6 +525,14 @@ const PROJECT_NAV_BY_ROLE = {
     ['acceptance', '验收队列', 'check'],
     ['help', '帮助中心', 'search'],
   ],
+  client: [
+    ['dashboard', '工作台', 'dashboard'],
+    ['projects', '项目空间', 'projects'],
+    ['tasks', '任务进度', 'tasks'],
+    ['datasets', '数据集', 'database'],
+    ['stats', '数据统计', 'stats'],
+    ['help', '帮助中心', 'search'],
+  ],
 };
 
 // 执行类角色可见的扩展（CK_NAV）入口白名单，其余治理/运维类入口一律隐藏
@@ -532,6 +540,7 @@ const WORKER_EXTRA_ALLOW = {
   annotator: ['hall', 'issues', 'help'],
   reviewer: ['quality', 'issues', 'help'],
   acceptor: ['help'],
+  client: ['help'],
 };
 
 const NAV_GROUP = {
@@ -932,6 +941,8 @@ async function pageWorkerHome() {
 
 async function pageDashboard() {
   if (state.space === 'project' && WORKER_ROLES.includes((state.user || {}).platform_role)) return pageWorkerHome();
+  // 工作台首页的「工作台」在执行角色菜单里叫「我的工作台」，客户只读角色也走只读首页
+
   const [stats, b] = await Promise.all([api('/api/stats'), api('/api/bootstrap')]);
   state.projects = b.projects; state.engines = b.engines; state.counts = b.counts;
   const s = stats.summary || {};
@@ -2896,10 +2907,10 @@ function loadAudio(url, wb) {
         wb.peaks = calcPeaks(ab, Math.min(32768, Math.max(2000, Math.floor(ab.duration * 100))));
         wb.viewStart = 0;
         wb.viewEnd = wb.duration || ab.duration;
-        drawWave(wb);
+        if (wb._redraw) wb._redraw();
       });
     })
-    .catch(() => drawWave(wb));
+    .catch(() => { if (wb._redraw) wb._redraw(); });
 }
 
 function calcPeaks(buffer, n) {
@@ -3510,8 +3521,9 @@ function bindImageWorkbench(wb, classes) {
         // 同一位置重识别时沿用上次已填写的名称，避免重复劳动
         const prev = oldAI.find((o) => iouBox(o, b) > 0.5);
         // 保留 AI 判定的业务类；不在当前项目类别里才回退到第一个业务类
+        if (b.cls && !classes.includes(b.cls)) classes.push(b.cls);
         wb.boxes.push({
-          cls: classes.includes(b.cls) ? b.cls : bizCls,
+          cls: b.cls || bizCls,
           name: prev ? prev.name || '' : '',
           source: 'ai',
           auto_cls: b.auto_cls || b.cls,  // Grounding DINO 原始英文 label
@@ -4378,7 +4390,7 @@ async function pageErrors() {
   };
   let members = [];
   if (isManager) {
-    try { members = (await api('/api/members')).members || []; } catch (e) { members = []; }
+    try { members = can('member.read') ? (await api('/api/members')).members || [] : []; } catch (e) { members = []; }
   }
   const content = `
     <div class="page-head"><div><h1 class="page-title">错题本</h1><p class="page-sub">质检驳回按错误类型聚合，把每次返修变成可复习的资产</p></div>
@@ -4850,7 +4862,7 @@ async function pageProjects() {
         <div class="proj-foot">
           <button class="btn sm" data-members="${p.id}">${icon('members')} 成员</button>
           ${p.modality === 'editing' ? `${canManage(p) ? `<button class="btn sm" data-ed-import="${p.id}">样本目录导入</button>` : ''}<button class="btn sm" data-ed-audit="${p.id}">规范体检</button>` : ''}
-          ${p.engine_url ? `<a class="btn sm" href="${esc(p.engine_url)}" target="_blank" rel="noreferrer">${icon('arrow')} ${esc(p.engine || '标注引擎')}</a>` : ''}
+          <a class="btn sm" href="#/project/${p.id}/jobs?project=${p.id}">${icon('upload')} 导入数据</a>
           <a class="btn sm primary" href="#/tasks?project=${p.id}">${icon('tasks')} 任务</a>
         </div>
       </div>`).join('') || '<div class="empty">暂无项目</div>'}
@@ -4864,22 +4876,36 @@ async function pageProjects() {
 }
 
 async function projectMembers(pid) {
-  const [d, all] = await Promise.all([api(`/api/projects/${pid}/members`), api('/api/members').catch(() => ({ members: [] }))]);
-  const proj = state.projects.find((p) => p.id === pid);
-  const canManage = state.user.platform_role === 'platform_admin' || (proj && ['manager'].includes(proj.my_role));
+  const d = await api(`/api/projects/${pid}/members`);
+  let proj = state.projects.find((p) => p.id === pid);
+  if (!proj) { try { proj = ((await api('/api/projects')).projects || []).find((p) => p.id === pid); } catch (e) { proj = null; } }
+  const meRole = (d.members.find((m) => m.id === state.user.id) || {}).project_role;
+  const canManage = ['platform_admin', 'tenant_admin'].includes(state.user.platform_role) || meRole === 'manager' || (proj && proj.my_role === 'manager');
+  let cands = [];
+  if (canManage) { try { cands = (await api(`/api/projects/${pid}/candidates`)).users || []; } catch (e) { cands = []; } }
+  const ROLE_OPTS = [['annotator', '标注员'], ['reviewer', '质检员'], ['acceptor', '验收员'], ['manager', '项目经理'], ['viewer', '只读']];
+  const roleSel = (cur, attr) => `<select class="select" ${attr} style="width:110px;height:28px;padding:2px 6px">${ROLE_OPTS.map(([k, v]) => `<option value="${k}" ${k === cur ? 'selected' : ''}>${v}</option>`).join('')}</select>`;
+  const counts = { annotator: 0, reviewer: 0, acceptor: 0 };
+  d.members.forEach((m) => { if (m.project_role in counts) counts[m.project_role]++; });
+  const missing = [!counts.annotator && '标注员', !counts.reviewer && '质检员', !counts.acceptor && '验收员'].filter(Boolean);
   openModal(`
     <div class="modal-head"><h3>项目成员 · ${esc(proj ? proj.name : '')}</h3><button class="x" data-close>×</button></div>
     <div class="modal-body">
-      <div class="table-wrap"><table class="table"><thead><tr><th>成员</th><th>平台角色</th><th>项目角色</th></tr></thead>
+      ${missing.length && canManage ? `<div class="hint" style="margin-bottom:10px;color:var(--warning)">本项目还没有${missing.join('、')}：缺少质检员时送检任务将无人处理，缺少验收员则无法交付。</div>` : ''}
+      <div class="table-wrap"><table class="table"><thead><tr><th>成员</th><th>平台角色</th><th>项目角色</th>${canManage ? '<th class="right">操作</th>' : ''}</tr></thead>
       <tbody>${d.members.map((m) => `<tr><td><div class="name">${esc(m.name)}</div><div class="sub mono">${esc(m.username)}</div></td>
-        <td>${esc(m.platform_role)}</td><td><span class="chip info">${esc(m.project_role_label)}</span></td></tr>`).join('')}</tbody></table></div>
-      ${canManage ? `<div class="divider"></div><div class="form-grid">
-        <div class="field"><label>添加成员</label><select class="select" id="pm-user">${all.members.map((u) => `<option value="${u.id}">${esc(u.name)}（${esc(u.username)}）</option>`).join('')}</select></div>
-        <div class="field"><label>项目角色</label><select class="select" id="pm-role">
-          <option value="annotator">标注员</option><option value="reviewer">质检员</option><option value="acceptor">验收员</option><option value="manager">项目经理</option><option value="viewer">只读</option></select></div>
-      </div>` : ''}
+        <td>${esc(m.platform_role_label || m.platform_role)}</td>
+        <td>${canManage && m.id !== state.user.id ? roleSel(m.project_role, `data-pm-role="${m.id}"`) : `<span class="chip info">${esc(m.project_role_label)}</span>`}</td>
+        ${canManage ? `<td class="right">${m.id !== state.user.id ? `<button class="btn sm ghost danger" data-pm-del="${m.id}" data-name="${esc(m.name)}">移除</button>` : '<span class="hint">我</span>'}</td>` : ''}</tr>`).join('') || '<tr><td colspan="4" class="empty">还没有成员</td></tr>'}</tbody></table></div>
+      ${canManage ? `<div class="divider"></div>
+      ${cands.length ? `<div class="form-grid">
+        <div class="field"><label>添加成员</label><select class="select" id="pm-user">${cands.map((u) => `<option value="${u.id}" data-suggest="${u.suggest_role}">${esc(u.name)}（${esc(u.role_label)}）</option>`).join('')}</select></div>
+        <div class="field"><label>项目角色</label>${roleSel(cands[0].suggest_role, 'id="pm-role"')}</div>
+      </div><div class="hint" style="margin-top:6px">项目角色决定成员在本项目里能做什么；默认按其平台角色推荐。</div>` : '<div class="hint">没有可添加的人员：请先在「成员管理」中创建用户或邀请加入组织。</div>'}` : ''}
     </div>
-    <div class="modal-foot"><button class="btn ghost" data-close>关闭</button>${canManage ? '<button class="btn primary" id="pm-add">添加成员</button>' : ''}</div>`);
+    <div class="modal-foot"><button class="btn ghost" data-close>关闭</button>${canManage && cands.length ? '<button class="btn primary" id="pm-add">添加成员</button>' : ''}</div>`);
+  const userSel = $('#pm-user');
+  if (userSel) userSel.onchange = () => { const o = userSel.selectedOptions[0]; if (o && o.dataset.suggest) $('#pm-role').value = o.dataset.suggest; };
   const add = $('#pm-add');
   if (add) add.onclick = async () => {
     try {
@@ -4888,6 +4914,18 @@ async function projectMembers(pid) {
       projectMembers(pid);
     } catch (err) { toast(err.message, 'err'); }
   };
+  $$('[data-pm-role]').forEach((s) => (s.onchange = async () => {
+    try { await api(`/api/projects/${pid}/members`, { method: 'POST', body: { user_id: Number(s.dataset.pmRole), project_role: s.value } }); toast('项目角色已更新', 'ok'); }
+    catch (err) { toast(err.message, 'err'); }
+  }));
+  $$('[data-pm-del]').forEach((b) => (b.onclick = async () => {
+    if (!(await confirmModal('移除成员', `将「${b.dataset.name}」移出本项目？其未完成的任务需重新分派。`, '移除', true))) return projectMembers(pid);
+    try {
+      const r = await api(`/api/projects/${pid}/members/${b.dataset.pmDel}`, { method: 'DELETE' });
+      toast(r.busy_tasks ? `已移除，该成员还有 ${r.busy_tasks} 个进行中任务，请在任务中心重新分派` : '已移除', r.busy_tasks ? 'warn' : 'ok');
+    } catch (err) { toast(err.message, 'err'); }
+    projectMembers(pid);
+  }));
 }
 
 function editingImportModal(pid) {
@@ -4950,6 +4988,7 @@ function newProjectModal() {
         body: { name, code: $('#np-code').value.trim(), modality: $('#np-modality').value, engine: $('#np-engine').value.trim(), description: $('#np-desc').value.trim() },
       });
       closeModal(); toast('项目已创建', 'ok');
+      try { state.projects = (await api('/api/projects')).projects || state.projects; } catch (e) { /* ignore */ }
       projectSetupGuide(r.id, name);
     } catch (err) { toast(err.message, 'err'); }
   };
@@ -4972,7 +5011,7 @@ function projectSetupGuide(pid, name) {
   $$('[data-step]').forEach((b) => (b.onclick = () => {
     closeModal();
     if (b.dataset.step === 'members') return projectMembers(pid);
-    location.hash = `#/project/${pid}/${b.dataset.step}${b.dataset.step === 'tasks' ? `?project=${pid}` : ''}`;
+    location.hash = `#/project/${pid}/${b.dataset.step}?project=${pid}`;
   }));
   $('#modal-root').addEventListener('click', (e) => { if (e.target.hasAttribute('data-close')) pageProjects(); }, { once: true });
 }

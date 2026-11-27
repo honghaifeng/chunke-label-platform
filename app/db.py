@@ -30,6 +30,30 @@ def media_abspath(path: str) -> str:
     return os.path.join(MEDIA_DIR, os.path.basename(path))
 
 
+def _seed_ai_demo_media() -> None:
+    """给没有媒体的演示任务补上真实样例（幂等、只在文件存在时生效）：
+
+    - 点云：KITTI 激光雷达帧 000008（mmdetection3d 演示样本，xyzi float32）
+    - 视频：OpenCV 示例行人视频 vtest（Apache-2.0），便于演示 AI 检测与跟踪
+    """
+    pc = os.path.join(MEDIA_DIR, "kitti-000008.bin")
+    if os.path.exists(pc):
+        execute(
+            "UPDATE tasks SET media_path=? WHERE media_type='pointcloud' AND deleted=0 AND media_path=''"
+            " AND NOT EXISTS (SELECT 1 FROM annotations a WHERE a.task_id=tasks.id AND a.payload LIKE '%\"sample\"%')",
+            (pc,),
+        )
+    vid = os.path.join(MEDIA_DIR, "pedestrians-demo.mp4")
+    if os.path.exists(vid):
+        demo = os.path.join(MEDIA_DIR, "demo-video.mp4")
+        execute(
+            "UPDATE tasks SET media_path=?, duration=12 WHERE media_type='video' AND deleted=0"
+            " AND (media_path='' OR media_path=?)"
+            " AND NOT EXISTS (SELECT 1 FROM annotations a WHERE a.task_id=tasks.id AND a.payload LIKE '%\"tracks\": [{%')",
+            (vid, demo),
+        )
+
+
 def normalize_media_paths() -> None:
     """兼容历史数据：把任务与数据集条目中的相对媒体路径补全为绝对路径。"""
     for table in ("tasks", "dataset_items"):
@@ -837,6 +861,7 @@ def init_db() -> None:
         _migrate_v7()
         _migrate_v8()
         _migrate_v9()
+        _seed_ai_demo_media()
         normalize_media_paths()
         return
 
