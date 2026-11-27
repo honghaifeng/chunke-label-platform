@@ -1,0 +1,5 @@
+# 内置轻量 AI 引擎（CPU）：图像检测 / 语音识别 / 视频跟踪 / PDF 文本
+onnxruntime>=1.17
+sherpa-onnx>=1.10
+opencv-contrib-python-headless==4.10.0.84
+pypdf>=4.0
