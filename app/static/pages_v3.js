@@ -20,17 +20,13 @@
   const chip = (label, cls = 'plain') => `<span class="chip ${cls}">${label}</span>`;
   const bar = (p) => `<div class="progress" style="min-width:80px"><i style="width:${Math.max(0, Math.min(100, Number(p) || 0))}%"></i></div>`;
 
-  async function submitWb(wb) {
-    if (!confirm('确认提交质检？提交后将进入质检流程。')) return;
-    try {
-      await api(`/api/tasks/${wb.task.id}/submit`, { method: 'POST', body: { payload: payloadOf(wb) } });
-      toast('已提交质检', 'ok');
-      location.hash = '#/tasks';
-    } catch (err) { toast(err.message, 'err'); }
-  }
+  function submitWb(wb) { return ckSubmitTask(wb); }
 
   /* 渲染整页外壳（侧栏导航 + 顶栏）并重新绑定顶栏交互 */
   function mountPage(active, html, crumb) {
+    if (window.CK_CLEANUP && window.CK_CLEANUP.length) {
+      window.CK_CLEANUP.splice(0).forEach((fn) => { try { fn(); } catch (e) { /* ignore */ } });
+    }
     document.getElementById('app').innerHTML = shell(active, html, crumb);
     const nb = document.getElementById('notif-btn');
     if (nb) {
@@ -51,7 +47,7 @@
     mountPage('annotate', `
       <div class="wb">
         <div class="wb-head">
-          <button class="btn ghost" onclick="location.hash='#/tasks'">返回</button>
+          <button class="btn ghost" onclick="ckBack()">返回</button>
           <h1>${esc(title)}</h1>
           <div class="wb-meta">${meta}</div>
           <div class="wb-actions">
@@ -64,9 +60,17 @@
       </div>`, '标注工作台');
     $v('#wb-save').onclick = () => save(wb);
     $v('#wb-submit').onclick = () => submitWb(wb);
+    if (!wb.canEdit) ['#wb-save', '#wb-submit'].forEach((s) => { const b = $v(s); if (b) b.disabled = true; });
   }
 
   /* ------------------------------------------------------------------ 任务大厅 */
+  async function afterClaim(r) {
+    if (!r.count) return toast('没有领取到任务', 'warn');
+    const go = await confirmModal('领取成功', `已领取 ${r.count} 个任务，现在开始标注第一条？`, '开始标注');
+    if (go) location.hash = `#/annotate/${r.claimed[0]}`;
+    else await route();
+  }
+
   async function pageHall(query) {
     const pid = Number(query.get('project_id') || 0);
     const [data, pkgs] = await Promise.all([
@@ -90,26 +94,39 @@
         }).join('') || '<div class="empty">暂无开放任务包</div>'}
       </div>
       <div class="card" style="margin-top:14px"><div class="card-head"><h3 class="card-title">待领取任务</h3><span class="card-sub">共 ${data.tasks.length} 个</span></div>
-      ${table(['', '任务', '项目', '类型', '优先级', '批次', '创建时间'], data.tasks.map((x) => [
+      ${table(['', '任务', '项目', '类型', '优先级', '批次', '创建时间', ''], data.tasks.map((x) => [
         `<input type="checkbox" class="hall-ck" value="${x.id}">`, `<span class="name">${esc(x.name)}</span>`, esc(x.project_name),
-        chip(esc(x.modality)), esc(x.priority), esc(x.batch || '-'), time(x.created_at),
+        chip(esc(x.modality)), x.priority === 'high' ? chip('加急', 'danger') : '普通', esc(x.batch || '-'), time(x.created_at),
+        `<button class="btn sm primary" data-claim-go="${x.id}">领取并开始</button>`,
       ]), '暂无待领取任务')}</div>`, '任务大厅');
     $v('#hall-proj').onchange = (e) => { location.hash = `#/hall?project_id=${e.target.value}`; };
     $v('#hall-claim').onclick = async () => {
       const ids = $$v('.hall-ck:checked').map((x) => Number(x.value));
       if (!ids.length) return toast('请先勾选任务', 'err');
-      const r = await api('/api/task-hall/claim', { method: 'POST', body: { task_ids: ids } });
-      if (r.count > 0) toast(`已领取 ${r.count} 个任务`, 'ok');
+      let r;
+      try { r = await api('/api/task-hall/claim', { method: 'POST', body: { task_ids: ids } }); } catch (err) { return toast(err.message, 'err'); }
       if (r.skipped && r.skipped.length) {
         toast(`${r.skipped.length} 个未领取：${r.skipped.slice(0, 3).map((s) => s.reason).join('；')}`, 'warn');
       }
-      await route();
+      afterClaim(r);
     };
     $$v('[data-pkg]').forEach((b) => {
       b.onclick = async () => {
-        const r = await api('/api/task-hall/claim', { method: 'POST', body: { package_id: Number(b.dataset.pkg) } });
-        if (r.count > 0) toast(`已整包领取 ${r.count} 个任务`, 'ok');
-        else toast(r.skipped && r.skipped.length ? `未领取：${r.skipped[0].reason}` : '任务包暂无可领取任务', 'warn');
+        let r;
+        try { r = await api('/api/task-hall/claim', { method: 'POST', body: { package_id: Number(b.dataset.pkg) } }); } catch (err) { return toast(err.message, 'err'); }
+        if (!r.count) return toast(r.skipped && r.skipped.length ? `未领取：${r.skipped[0].reason}` : '任务包暂无可领取任务', 'warn');
+        afterClaim(r);
+      };
+    });
+    $$v('[data-claim-go]').forEach((b) => {
+      b.onclick = async () => {
+        b.disabled = true;
+        try {
+          const r = await api('/api/task-hall/claim', { method: 'POST', body: { task_ids: [Number(b.dataset.claimGo)] } });
+          if (r.count) { location.hash = `#/annotate/${r.claimed[0]}`; return; }
+          toast(r.skipped && r.skipped.length ? r.skipped[0].reason : '领取失败', 'warn');
+        } catch (err) { toast(err.message, 'err'); }
+        b.disabled = false;
         await route();
       };
     });
@@ -326,7 +343,7 @@
       };
     });
     $$v('[data-del-cmp]').forEach((b) => {
-      b.onclick = async () => { if (!confirm('确认删除该组件？')) return; await api(`/api/components/${b.dataset.delCmp}`, { method: 'DELETE' }); toast('已删除', 'ok'); await route(); };
+      b.onclick = async () => { if (!(await confirmModal('请确认', '确认删除该组件？', '确认', true))) return; await api(`/api/components/${b.dataset.delCmp}`, { method: 'DELETE' }); toast('已删除', 'ok'); await route(); };
     });
     const add = $v('#cmp-add');
     if (add) add.onclick = () => componentModal();
@@ -519,7 +536,7 @@
       b.onclick = async () => { await api(`/api/issues/${b.dataset.resolve}`, { method: 'PATCH', body: { status: 'resolved' } }); toast('已标记解决', 'ok'); await route(); };
     });
     $$v('[data-del-issue]').forEach((b) => {
-      b.onclick = async () => { if (!confirm('确认删除该问题？')) return; await api(`/api/issues/${b.dataset.delIssue}`, { method: 'DELETE' }); toast('已删除', 'ok'); await route(); };
+      b.onclick = async () => { if (!(await confirmModal('请确认', '确认删除该问题？', '确认', true))) return; await api(`/api/issues/${b.dataset.delIssue}`, { method: 'DELETE' }); toast('已删除', 'ok'); await route(); };
     });
   }
 
@@ -658,14 +675,14 @@
       $v('#bk-create').onclick = async () => { await api('/api/ops/backup', { method: 'POST', body: { note: '手动备份' } }); toast('备份完成', 'ok'); await route(); };
       $$v('[data-restore]').forEach((btn) => {
         btn.onclick = async () => {
-          if (!confirm('恢复将覆盖当前数据库，确认继续？')) return;
+          if (!(await confirmModal('请确认', '恢复将覆盖当前数据库，确认继续？', '确认', true))) return;
           await api(`/api/ops/backups/${btn.dataset.restore}/restore`, { method: 'POST', body: { confirm: 'RESTORE' } });
           toast('已恢复，建议重新登录', 'ok');
         };
       });
       $v('#up-run').onclick = async () => { const r = await api('/api/ops/upgrade', { method: 'POST', body: {} }); toast(`已应用 ${r.applied.length} 个迁移`, 'ok'); await route(); };
       $v('#up-rollback').onclick = async () => {
-        if (!confirm('将恢复最近一次备份，确认回滚？')) return;
+        if (!(await confirmModal('请确认', '将恢复最近一次备份，确认回滚？', '确认', true))) return;
         await api('/api/ops/rollback', { method: 'POST', body: { confirm: 'ROLLBACK' } });
         toast('已回滚', 'ok');
       };
@@ -2220,10 +2237,10 @@
         <div class="sub">${esc(it.note || '')}</div></div>`).join('') || '<div class="empty">暂无条目</div>';
       $$v('[data-del-mm]').forEach((b) => { b.onclick = () => { items.splice(Number(b.dataset.delMm), 1); draw(); }; });
     };
-    $v('#mm-add').onclick = () => {
-      const name = prompt('标注对象（媒体名称，可留空表示主媒体）', '');
+    $v('#mm-add').onclick = async () => {
+      const name = await promptModal('新增对齐条目', '标注对象（媒体名称，留空表示主媒体）', '', { required: false });
       if (name === null) return;
-      const label = prompt('标签', '目标');
+      const label = await promptModal('新增对齐条目', '标签', '目标');
       if (label === null) return;
       items.push({ media: name.trim(), label, note: '' });
       draw();
@@ -2485,9 +2502,9 @@
       cv.onmouseleave = () => { if (wb.edDrag) { wb.edDrag = null; redraw(); } };
     }
     const clear = $v('#ed-clear');
-    if (clear) clear.onclick = () => {
+    if (clear) clear.onclick = async () => {
       if (!wb.boxes.length) return;
-      if (!confirm('确认清空全部标注框？')) return;
+      if (!(await confirmModal('请确认', '确认清空全部标注框？', '确认', true))) return;
       wb.boxes = [];
       renderBoxes(); redraw(); markDirty(wb);
     };
@@ -2579,10 +2596,7 @@
           toast(first ? first.message : '校验未通过，无法提交', 'err');
           return;
         }
-        if (!confirm('规范校验通过，确认提交质检？')) return;
-        await api(`/api/tasks/${wb.task.id}/submit`, { method: 'POST', body: { payload: wb.customPayload() } });
-        toast('已提交质检', 'ok');
-        location.hash = '#/tasks';
+        await ckSubmitTask(wb, { summary: '规范校验已通过', payload: wb.customPayload() });
       } catch (err) { toast(err.message, 'err'); }
     };
     syncAttr();
@@ -2735,7 +2749,7 @@
       });
       $$v('[data-role-del]').forEach((b) => {
         b.onclick = async () => {
-          if (!confirm('确认删除该角色？已分配成员将退回默认权限。')) return;
+          if (!(await confirmModal('请确认', '确认删除该角色？已分配成员将退回默认权限。', '确认', true))) return;
           await api(`/api/roles/${b.dataset.roleDel}`, { method: 'DELETE' });
           toast('已删除', 'ok'); await route();
         };
@@ -2879,7 +2893,7 @@
     });
     $$v('[data-ex-restore]').forEach((b) => {
       b.onclick = async () => {
-        if (!confirm('恢复该版本将覆盖当前草稿，确认？')) return;
+        if (!(await confirmModal('请确认', '恢复该版本将覆盖当前草稿，确认？', '确认', true))) return;
         await api(`/api/tasks/${tid}/annotation/versions/${b.dataset.exRestore}/restore`, { method: 'POST', body: {} });
         toast('版本已恢复', 'ok'); location.reload();
       };

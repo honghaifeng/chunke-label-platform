@@ -14,6 +14,7 @@ import uuid
 import urllib.parse
 import urllib.request
 import zipfile
+from datetime import datetime, timedelta
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -357,6 +358,83 @@ def my_next(mode: str = "annotate", after: int = 0, project_id: int = 0, user: d
         f"SELECT t.id FROM tasks t WHERE {where} AND {base} AND t.status IN {status}"
         " ORDER BY t.priority='high' DESC, t.updated_at LIMIT 1", (*sargs, *args))
     return {"task_id": r["id"] if r else None}
+
+
+@router.get("/api/my/home")
+def my_home(user: dict = Depends(me)):
+    """执行类角色首页：只给「接下来做什么」——计数 + 待办清单（返修附驳回原因）。"""
+    where, args = auth.task_scope_sql(user)
+    role = user["platform_role"]
+    base = (
+        "SELECT t.id,t.name,t.status,t.rework_count,t.priority,t.updated_at,t.media_type,p.name project_name"
+        f" FROM tasks t JOIN projects p ON p.id=t.project_id WHERE {where} AND t.deleted=0 AND t.archived=0"
+    )
+
+    def q(cond: str, extra: tuple = (), limit: int = 8) -> list[dict]:
+        return db.rows(f"{base} AND {cond} ORDER BY t.priority='high' DESC, t.updated_at DESC LIMIT ?",
+                       (*args, *extra, limit))
+
+    def c(cond: str, extra: tuple = ()) -> int:
+        r = db.row(f"SELECT COUNT(*) c FROM tasks t WHERE {where} AND t.deleted=0 AND t.archived=0 AND {cond}",
+                   (*args, *extra))
+        return (r or {}).get("c", 0)
+
+    week = (datetime.now() - timedelta(days=7)).strftime("%Y-%m-%d")
+    today = datetime.now().strftime("%Y-%m-%d")
+    out: dict = {"role": role}
+    if role == "reviewer":
+        mine = db.row("SELECT COUNT(*) c, SUM(result='approved') ok FROM qc_records WHERE reviewer_id=? AND created_at>=?",
+                      (user["id"], week)) or {}
+        out["counts"] = {
+            "queue": c("t.status IN ('submitted','review')"),
+            "rework_round": c("t.status IN ('submitted','review') AND t.rework_count>0"),
+            "today": (db.row("SELECT COUNT(*) c FROM qc_records WHERE reviewer_id=? AND created_at>=?",
+                             (user["id"], today)) or {}).get("c", 0),
+            "pass_rate": round(100 * (mine.get("ok") or 0) / mine["c"]) if mine.get("c") else None,
+        }
+        out["lists"] = [{"key": "queue", "label": "待质检", "items": q("t.status IN ('submitted','review')", limit=10)}]
+        out["next_mode"] = "qc"
+    elif role == "acceptor":
+        out["counts"] = {
+            "queue": c("t.status='review_done'"),
+            "today": (db.row("SELECT COUNT(*) c FROM acceptance_records WHERE acceptor_id=? AND created_at>=?",
+                             (user["id"], today)) or {}).get("c", 0),
+            "done_week": c("t.status='done' AND t.updated_at>=?", (week,)),
+        }
+        out["lists"] = [{"key": "queue", "label": "待验收", "items": q("t.status='review_done'", limit=10)}]
+        out["next_mode"] = "accept"
+    else:
+        mine_cond = "t.assignee_id=?"
+        rework = q(f"{mine_cond} AND t.status='annotating' AND t.rework_count>0", (user["id"],))
+        for t in rework:
+            last = db.row(
+                "SELECT comment,error_types,created_at,'质检' src FROM qc_records WHERE task_id=? AND result='rejected'"
+                " UNION ALL SELECT comment,'[]',created_at,'验收' FROM acceptance_records WHERE task_id=? AND result='rejected'"
+                " ORDER BY created_at DESC LIMIT 1", (t["id"], t["id"]))
+            t["reject"] = {"comment": (last or {}).get("comment") or "", "src": (last or {}).get("src") or "",
+                           "error_types": _json((last or {}).get("error_types"), [])}
+        ids = auth.visible_project_ids(user)
+        hall = 0
+        if ids:
+            marks = ",".join("?" * len(ids))
+            hall = (db.row(f"SELECT COUNT(*) c FROM tasks WHERE project_id IN ({marks}) AND status='pending'"
+                           " AND deleted=0 AND COALESCE(assignee_id,0)=0", tuple(ids)) or {}).get("c", 0)
+        out["counts"] = {
+            "rework": c(f"{mine_cond} AND t.status='annotating' AND t.rework_count>0", (user["id"],)),
+            "doing": c(f"{mine_cond} AND t.status IN ('pending','annotating') AND t.rework_count=0", (user["id"],)),
+            "waiting": c(f"{mine_cond} AND t.status IN ('submitted','review','review_done')", (user["id"],)),
+            "done_week": c(f"{mine_cond} AND t.status='done' AND t.updated_at>=?", (user["id"], week)),
+            "hall": hall,
+        }
+        out["lists"] = [
+            {"key": "rework", "label": "需要返修", "items": rework},
+            {"key": "doing", "label": "进行中", "items": q(f"{mine_cond} AND t.status IN ('pending','annotating')"
+                                                          " AND t.rework_count=0", (user["id"],))},
+            {"key": "waiting", "label": "已提交 · 等待结果", "items": q(
+                f"{mine_cond} AND t.status IN ('submitted','review','review_done')", (user["id"],), 5)},
+        ]
+        out["next_mode"] = "annotate"
+    return out
 
 
 @router.get("/api/my/todo")

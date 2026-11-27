@@ -152,7 +152,7 @@
     $$('[data-test]').forEach((b) => { b.onclick = async () => { const r = await api(`/api/integrations/${b.dataset.test}/test`, { method: 'POST', body: {} }); toast(r.ok ? `连通正常（HTTP ${r.status}）` : `连接失败：${r.error}`, r.ok ? 'ok' : 'err'); }; });
     $$('[data-push]').forEach((b) => { b.onclick = async () => { const r = await api(`/api/integrations/${b.dataset.push}/push`, { method: 'POST', body: { project_id: (projects()[0] || {}).id } }); toast(`推送作业已提交 #${r.job_id}`, 'ok'); }; });
     $$('[data-pull]').forEach((b) => { b.onclick = async () => { const r = await api(`/api/integrations/${b.dataset.pull}/pull`, { method: 'POST', body: { project_id: (projects()[0] || {}).id } }); toast(`拉取作业已提交 #${r.job_id}`, 'ok'); }; });
-    $$('[data-del]').forEach((b) => { b.onclick = async () => { if (!confirm('删除该端点？')) return; await api(`/api/integrations/${b.dataset.del}`, { method: 'DELETE' }); reload(); }; });
+    $$('[data-del]').forEach((b) => { b.onclick = async () => { if (!(await confirmModal('请确认', '删除该端点？', '确认', true))) return; await api(`/api/integrations/${b.dataset.del}`, { method: 'DELETE' }); reload(); }; });
     $('#mn-save').onclick = async () => {
       await api('/api/monitoring/sinks', { method: 'POST', body: { prometheus_url: $('#mn-p').value, loki_url: $('#mn-l').value, datalake_url: $('#mn-d').value } });
       toast('监控配置已保存', 'ok');
@@ -550,9 +550,7 @@
         ev.preventDefault();
         if (window.save) window.save(wb);
       }
-      if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'z') {
-        ev.preventDefault(); undoVersion(wb.task.id);
-      }
+      // Ctrl+Z 交给各工作台的本地撤销；服务器历史版本回滚请在「历史版本」面板中操作
       if (/^[1-9]$/.test(ev.key) && wb.boxes && wb.boxes.length) {
         const cls = (wb.task && wb.task.id) ? null : null;
         const list = (wb.labels && wb.labels['目标类别']) || [];
@@ -569,7 +567,7 @@
     const h = await api(`/api/tasks/${tid}/annotation/history`);
     const v = (h.versions || [])[1] || (h.versions || [])[0];
     if (!v) return toast('暂无可撤销版本', 'warn');
-    if (!confirm(`撤销到 v${v.version}（${v.note || '历史快照'}）？`)) return;
+    if (!(await confirmModal('请确认', `撤销到 v${v.version}（${v.note || '历史快照'}）？`, '确认', true))) return;
     await api(`/api/tasks/${tid}/annotation/versions/${v.id}/restore`, { method: 'POST', body: {} });
     toast('已撤销', 'ok'); location.reload();
   }
@@ -1055,12 +1053,14 @@
       const r = await api(`/api/tasks/${taskId()}/qc/operators/run`, { method: 'POST', body: {} }).catch((err) => ({ error: err.message }));
       $('#vq-out').textContent = r.error || `得分 ${r.score} · 阈值 ${r.threshold} · ${r.passed ? '通过' : '未通过'}\n` + (r.issues.map((i) => `[${i.level}] ${i.message}`).join('\n') || '未发现问题');
     };
-    document.addEventListener('keydown', (ev) => {
+    const frameKey = (ev) => {
       const v = vid();
       if (!v || ev.target.matches('input,textarea,select')) return;
       if (ev.key === 'ArrowLeft') v.currentTime = Math.max(0, v.currentTime - 0.04);
       if (ev.key === 'ArrowRight') v.currentTime = Math.min(v.duration || 0, v.currentTime + 0.04);
-    });
+    };
+    document.addEventListener('keydown', frameKey);
+    onCleanup(() => document.removeEventListener('keydown', frameKey));
     drawEvents();
   }
 
@@ -1196,7 +1196,7 @@
       drawDialog();
     };
     $('#dl-clear').onclick = async () => {
-      if (!confirm('确认清空全部多轮对话？')) return;
+      if (!(await confirmModal('请确认', '确认清空全部多轮对话？', '确认', true))) return;
       await saveExtras({ dialog: [] });
       drawDialog();
     };
@@ -1329,7 +1329,7 @@
   function pdfWorkbench(wb) {
     const media = wb.mediaName ? `/media/${encodeURIComponent(wb.mediaName)}` : '';
     mount('tasks', '标注工作台', `<div class="wb" id="wb">
-      <div class="wb-head"><a class="btn ghost sm" href="#/tasks">← 返回</a>
+      <div class="wb-head"><a class="btn ghost sm" href="javascript:ckBack()">← 返回</a>
         <div><h1>${e(wb.task.name)}</h1><div class="wb-meta">${e(wb.project ? wb.project.name : '')} · <span class="tag">PDF 文档</span></div></div>
         <div class="wb-actions"><span id="save-ind" class="hint"></span>
           <button class="btn" id="pd-save">保存草稿</button><button class="btn primary" id="pd-submit">提交质检</button></div></div>
@@ -1443,16 +1443,8 @@
         toast('草稿已保存', 'ok');
       } catch (err) { toast(err.message, 'err'); }
     };
-    $('#pd-submit').onclick = async () => {
-      if (!confirm('确认提交质检？提交后将进入质检流程。')) return;
-      try {
-        const payload = await pdfPayload();
-        await api(`/api/tasks/${wb.task.id}/annotation`, { method: 'POST', body: { payload } });
-        await api(`/api/tasks/${wb.task.id}/submit`, { method: 'POST', body: { payload } });
-        toast('已提交质检', 'ok');
-        location.hash = '#/tasks';
-      } catch (err) { toast(err.message, 'err'); }
-    };
+    wb.payloadAsync = pdfPayload;
+    $('#pd-submit').onclick = () => ckSubmitTask(wb);
     draw();
   }
 

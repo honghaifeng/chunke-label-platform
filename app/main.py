@@ -1489,7 +1489,8 @@ def stats(user: dict = Depends(me)):
         f" SUM(CASE WHEN status='annotating' THEN 1 ELSE 0 END) annotating,"
         f" SUM(CASE WHEN status IN ('submitted','review') THEN 1 ELSE 0 END) reviewing,"
         f" SUM(CASE WHEN status='review_done' THEN 1 ELSE 0 END) accepting,"
-        f" SUM(CASE WHEN status='done' THEN 1 ELSE 0 END) done"
+        f" SUM(CASE WHEN status='done' THEN 1 ELSE 0 END) done,"
+        f" SUM(CASE WHEN rework_count>0 THEN 1 ELSE 0 END) reworked"
         f" FROM tasks WHERE {in_scope}",
         scope_args,
     ) or {}

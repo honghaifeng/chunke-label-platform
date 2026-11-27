@@ -76,7 +76,7 @@ const I18N = {
     'brand.tag': '春科标注', 'brand.full': '春科数据标注平台', 'brand.space': '项目平台',
     'nav.dashboard': '工作台', 'nav.tasks': '我的任务', 'nav.hall': '任务大厅', 'nav.qc': '质检中心',
     'nav.acceptance': '验收中心', 'nav.issues': '问题清单', 'nav.errors': '我的错题', 'nav.help': '帮助中心', 'nav.settlements': '结算中心',
-    'nav.prefs': '个人偏好', 'nav.projects': '项目空间', 'nav.datasets': '数据管理', 'nav.templates': '模板中心',
+    'nav.prefs': '个人偏好', 'nav.projects': '项目空间', 'nav.datasets': '数据集', 'nav.templates': '模板中心',
     'nav.workflows': '工作流', 'nav.stats': '数据统计', 'nav.members': '成员管理', 'nav.benchAudio': '语音工作台',
     'nav.benchImage': '图像工作台', 'nav.benchPc': '点云工作台', 'nav.datahub': '数据管理', 'nav.appeals': '申诉仲裁',
     'login.title': '登录春科数据标注平台', 'login.username': '请输入账号', 'login.password': '请输入密码', 'login.submit': '进入平台',
@@ -110,7 +110,7 @@ const I18N = {
     'brand.tag': 'Chunke Label', 'brand.full': 'Chunke Data Labeling Platform', 'brand.space': 'Project Space',
     'nav.dashboard': 'Dashboard', 'nav.tasks': 'My Tasks', 'nav.hall': 'Task Hall', 'nav.qc': 'QC Center',
     'nav.acceptance': 'Acceptance', 'nav.issues': 'Issues', 'nav.errors': 'My Mistakes', 'nav.help': 'Help', 'nav.settlements': 'Settlements',
-    'nav.prefs': 'Preferences', 'nav.projects': 'Projects', 'nav.datasets': 'Data Management', 'nav.templates': 'Templates',
+    'nav.prefs': 'Preferences', 'nav.projects': 'Projects', 'nav.datasets': 'Datasets', 'nav.templates': 'Templates',
     'nav.workflows': 'Workflows', 'nav.stats': 'Statistics', 'nav.members': 'Members', 'nav.benchAudio': 'Audio Workbench',
     'nav.benchImage': 'Image Workbench', 'nav.benchPc': 'Point Cloud Workbench', 'nav.datahub': 'Data Management', 'nav.appeals': 'Appeals',
     'login.title': 'Sign in to Chunke Labeling', 'login.username': 'Username', 'login.password': 'Password', 'login.submit': 'Sign in',
@@ -287,11 +287,11 @@ function openModal(inner, cls = '') {
 
 function closeModal() { $('#modal-root').innerHTML = ''; }
 
-function confirmModal(title, text, okText = '确认', danger = false) {
+function confirmModal(title, text, okText = '确认', danger = false, html = false) {
   return new Promise((resolve) => {
     openModal(
       `<div class="modal-head"><h3>${esc(title)}</h3><button class="x" data-close>×</button></div>
-       <div class="modal-body"><p style="margin:0;color:var(--muted);line-height:1.8">${esc(text)}</p></div>
+       <div class="modal-body">${html ? text : `<p style="margin:0;color:var(--muted);line-height:1.8">${esc(text)}</p>`}</div>
        <div class="modal-foot"><button class="btn ghost" data-close>取消</button>
        <button class="btn ${danger ? 'danger' : 'primary'}" id="m-ok">${esc(okText)}</button></div>`,
       'sm'
@@ -301,6 +301,34 @@ function confirmModal(title, text, okText = '确认', danger = false) {
     const orig = root.onclick;
     root.onclick = (e) => {
       if (e.target.classList.contains('modal-backdrop') || e.target.hasAttribute('data-close')) resolve(false);
+      if (orig) orig(e);
+    };
+  });
+}
+
+/* 输入框弹窗：替代原生 prompt()，返回字符串或 null */
+function promptModal(title, label, value = '', { multiline = false, okText = '确定', required = true } = {}) {
+  return new Promise((resolve) => {
+    const field = multiline
+      ? `<textarea class="input" id="m-input" rows="4" style="width:100%">${esc(value)}</textarea>`
+      : `<input class="input" id="m-input" style="width:100%" value="${esc(value)}">`;
+    openModal(
+      `<div class="modal-head"><h3>${esc(title)}</h3><button class="x" data-close>×</button></div>
+       <div class="modal-body"><label class="field"><span>${esc(label)}</span>${field}</label></div>
+       <div class="modal-foot"><button class="btn ghost" data-close>取消</button>
+       <button class="btn primary" id="m-ok">${esc(okText)}</button></div>`, 'sm');
+    const input = $('#m-input');
+    setTimeout(() => input && input.focus(), 30);
+    const done = () => {
+      const v = input.value.trim();
+      if (required && !v) { input.focus(); return toast(`请填写${label}`, 'warn'); }
+      closeModal(); resolve(v);
+    };
+    $('#m-ok').onclick = done;
+    if (!multiline) input.onkeydown = (e) => { if (e.key === 'Enter') done(); };
+    const root = $('#modal-root'); const orig = root.onclick;
+    root.onclick = (e) => {
+      if (e.target.classList.contains('modal-backdrop') || e.target.hasAttribute('data-close')) resolve(null);
       if (orig) orig(e);
     };
   });
@@ -477,40 +505,46 @@ const NAV_PERM = {
 // 项目平台执行类角色的精简导航：标注员/质检员/验收员只需与本职工作相关的入口
 const PROJECT_NAV_BY_ROLE = {
   annotator: [
-    ['dashboard', '工作台', 'dashboard'],
-    ['bench-audio', '语音工作台', 'audio', '', '#/bench?m=audio'],
-    ['bench-image', '图像工作台', 'image', '', '#/bench?m=image'],
-    ['bench-pc', '点云工作台', 'cloud', '', '#/bench?m=pointcloud'],
+    ['dashboard', '我的工作台', 'dashboard'],
     ['tasks', '我的任务', 'tasks'],
     ['hall', '任务大厅', 'tasks'],
-    ['issues', '问题清单', 'qc'],
     ['errors', '我的错题', 'qc'],
+    ['issues', '问题清单', 'qc'],
     ['help', '帮助中心', 'search'],
-    ['preferences', '个人偏好', 'members'],
   ],
   reviewer: [
-    ['dashboard', '工作台', 'dashboard'],
-    ['qc', '质检中心', 'qc'],
-    ['quality', '规则质检', 'shield'],
-    ['issues', '问题清单', 'qc'],
+    ['dashboard', '我的工作台', 'dashboard'],
+    ['qc', '质检队列', 'qc'],
     ['errors', '团队错题', 'qc'],
+    ['issues', '问题清单', 'qc'],
+    ['quality', '规则质检', 'shield'],
     ['help', '帮助中心', 'search'],
-    ['preferences', '个人偏好', 'members'],
   ],
   acceptor: [
-    ['dashboard', '工作台', 'dashboard'],
-    ['acceptance', '验收中心', 'check'],
+    ['dashboard', '我的工作台', 'dashboard'],
+    ['acceptance', '验收队列', 'check'],
     ['help', '帮助中心', 'search'],
-    ['preferences', '个人偏好', 'members'],
   ],
 };
 
 // 执行类角色可见的扩展（CK_NAV）入口白名单，其余治理/运维类入口一律隐藏
 const WORKER_EXTRA_ALLOW = {
-  annotator: ['hall', 'issues', 'help', 'preferences'],
-  reviewer: ['quality', 'issues', 'help', 'preferences'],
-  acceptor: ['help', 'preferences'],
+  annotator: ['hall', 'issues', 'help'],
+  reviewer: ['quality', 'issues', 'help'],
+  acceptor: ['help'],
 };
+
+const NAV_GROUP = {
+  dashboard: '生产', tasks: '生产', hall: '生产', qc: '生产', acceptance: '生产', appeals: '生产',
+  projects: '项目与数据', datasets: '项目与数据', datahub: '项目与数据', jobs: '项目与数据',
+  templates: '项目与数据', workflows: '项目与数据', studio: '项目与数据',
+  quality: '质量', issues: '质量', errors: '质量',
+  stats: '运营与组织', members: '运营与组织', org: '运营与组织', service: '运营与组织',
+  settlements: '运营与组织', governance: '运营与组织',
+  components: '高级', operators: '高级', openapi: '高级', ops: '高级', console: '高级', settings: '高级',
+  help: '', preferences: '',
+};
+const NAV_GROUP_ORDER = ['生产', '项目与数据', '质量', '运营与组织', '高级', ''];
 
 function navDef() {
   const workerNav = state.space === 'project' ? PROJECT_NAV_BY_ROLE[state.user && state.user.platform_role] : null;
@@ -521,7 +555,7 @@ function navDef() {
       .filter(([key]) => !base.some(([k]) => k === key))
       .filter(([key]) => !workerNav || (WORKER_EXTRA_ALLOW[state.user.platform_role] || []).includes(key))
     : [];
-  return base.concat(extras).filter(([key, , , perm]) => {
+  return base.concat(extras).filter(([key]) => key !== 'preferences').filter(([key, , , perm]) => {
     const need = perm || NAV_PERM[key];
     return !need || can(need);
   });
@@ -547,7 +581,22 @@ function shell(active, content, crumb = '') {
     ctx.org && ctx.org.name,
     ctx.team && ctx.team.name,
   ].filter(Boolean).join(' · ');
-  const navHtml = navDef().map(([key, label, ico, , href]) => {
+  const items = navDef();
+  const worker = state.space === 'project' && !!PROJECT_NAV_BY_ROLE[state.user && state.user.platform_role];
+  const ordered = worker ? items : NAV_GROUP_ORDER.flatMap((g) => items.filter(([k]) => (NAV_GROUP[k] ?? '运营与组织') === g));
+  const advOpen = localStorage.getItem('ck_nav_adv') === '1' || NAV_GROUP[active] === '高级';
+  let lastGroup = null;
+  const navHtml = ordered.map(([key, label, ico, , href]) => {
+    let header = '';
+    if (!worker) {
+      const g = NAV_GROUP[key] ?? '运营与组织';
+      if (g !== lastGroup) {
+        lastGroup = g;
+        if (g === '高级') header = `<button class="nav-group adv ${advOpen ? 'open' : ''}" id="nav-adv-toggle" type="button">高级设置<i>›</i></button>`;
+        else if (g) header = `<div class="nav-group">${esc(g)}</div>`;
+        else header = '<div class="nav-sep"></div>';
+      }
+    }
     const badge = key === 'qc'
       ? '<b class="tag" id="nav-qc-count">0</b>'
       : key === 'acceptance' ? '<b class="tag" id="nav-accept-count">0</b>' : '';
@@ -556,8 +605,11 @@ function shell(active, content, crumb = '') {
       preferences: 'nav.prefs', projects: 'nav.projects', datasets: 'nav.datasets', templates: 'nav.templates',
       workflows: 'nav.workflows', stats: 'nav.stats', members: 'nav.members', appeals: 'nav.appeals', settlements: 'nav.settlements',
       'bench-audio': 'nav.benchAudio', 'bench-image': 'nav.benchImage', 'bench-pc': 'nav.benchPc' }[key];
-    const text = navKey ? T(navKey) : label;
-    return `<a class="nav-item ${active === key ? 'active' : ''}" href="${href || hrefFor(key)}" title="${esc(text)}" aria-current="${active === key ? 'page' : 'false'}">${icon(ico)}<span>${esc(text)}</span>${badge}</a>`;
+    const custom = worker && ['errors', 'qc', 'acceptance', 'dashboard'].includes(key) && lang() === 'zh';
+    let text = navKey && !custom ? T(navKey) : label;
+    if (!worker && key === 'tasks' && lang() === 'zh') text = '任务中心';
+    const hidden = !worker && NAV_GROUP[key] === '高级' && !advOpen ? ' nav-hidden' : '';
+    return `${header}<a class="nav-item${hidden} ${NAV_GROUP[key] === '高级' ? 'nav-adv' : ''} ${active === key ? 'active' : ''}" href="${href || hrefFor(key)}" title="${esc(text)}" aria-current="${active === key ? 'page' : 'false'}">${icon(ico)}<span>${esc(text)}</span>${badge}</a>`;
   }).join('');
   return `
   <div class="layout">
@@ -699,6 +751,16 @@ async function tenantSwitcher() {
   });
 }
 
+/* 侧栏「高级设置」分组折叠（对 mount / mountPage 两种外壳都生效） */
+document.addEventListener('click', (e) => {
+  const t = e.target.closest && e.target.closest('#nav-adv-toggle');
+  if (!t) return;
+  const open = !t.classList.contains('open');
+  t.classList.toggle('open', open);
+  localStorage.setItem('ck_nav_adv', open ? '1' : '0');
+  $$('.nav-item.nav-adv').forEach((a) => a.classList.toggle('nav-hidden', !open));
+});
+
 async function userMenu() {
   const r = await api('/api/me');
   openModal(`
@@ -709,7 +771,8 @@ async function userMenu() {
       <div class="kv"><span>平台角色</span><b>${esc(r.role_label)}</b></div>
       <div class="kv"><span>数据权限</span><b>按项目隔离</b></div>
     </div>
-    <div class="modal-foot"><button class="btn ghost" data-close>关闭</button><button class="btn danger" id="logout-btn">退出登录</button></div>`, 'sm');
+    <div class="modal-foot"><button class="btn ghost" id="prefs-btn">个人偏好</button><button class="btn ghost" data-close>关闭</button><button class="btn danger" id="logout-btn">退出登录</button></div>`, 'sm');
+  $('#prefs-btn').onclick = () => { closeModal(); location.hash = hrefFor('preferences'); };
   $('#logout-btn').onclick = async () => {
     await api('/api/logout', { method: 'POST' });
     state.user = null;
@@ -803,7 +866,72 @@ async function route() {
 window.addEventListener('hashchange', route);
 
 /* ---------------- 工作台 ---------------- */
+/* ================= 执行类角色首页：只回答「我接下来做什么」 ================= */
+const WORKER_ROLES = ['annotator', 'reviewer', 'acceptor'];
+
+function homeTaskRow(t, mode) {
+  const rej = t.reject && (t.reject.comment || (t.reject.error_types || []).length)
+    ? `<div class="home-reject">${esc(t.reject.src || '驳回')}：${(t.reject.error_types || []).map((e) => `<span class="chip danger">${esc(e)}</span>`).join('')} ${esc(t.reject.comment || '')}</div>` : '';
+  const action = mode === 'waiting' ? '' : `<a class="btn sm ${mode === 'rework' ? 'danger' : 'primary'}" href="#/annotate/${t.id}">${mode === 'rework' ? '去返修' : mode === 'queue' ? '去处理' : '继续'}</a>`;
+  return `<div class="home-row">
+    <div class="home-row-main">
+      <a class="home-row-title" href="#/annotate/${t.id}">${esc(t.name)}</a>
+      <div class="home-row-meta">${esc(t.project_name || '')} · ${esc(MODALITY_LABEL_OF(t.media_type))} · ${statusChip(t.status)}${t.rework_count ? ` · 返修 ${t.rework_count} 次` : ''}${t.priority === 'high' ? ' · <span class="chip danger">加急</span>' : ''}</div>
+      ${rej}
+    </div>
+    ${action}
+  </div>`;
+}
+
+function MODALITY_LABEL_OF(m) {
+  return ({ audio: '语音', image: '图像', video: '视频', text: '文本', pointcloud: '点云', llm: '大模型', multimodal: '多模态', pdf: '文档', timeseries: '时序', editing: '图像编辑' })[m] || m || '';
+}
+
+async function pageWorkerHome() {
+  const h = await api('/api/my/home');
+  const c = h.counts || {};
+  const role = h.role;
+  const name = (state.user || {}).name || '';
+  let hero, kpis;
+  if (role === 'reviewer') {
+    hero = { title: c.queue ? `有 ${c.queue} 条任务等你质检` : '质检队列已清空', sub: c.rework_round ? `其中 ${c.rework_round} 条是返修后再次送检` : '新的送检任务会自动分配给你', btn: c.queue ? '开始质检' : '' };
+    kpis = [['待质检', c.queue, 'blue'], ['今日已质检', c.today, 'green'], ['近 7 天通过率', c.pass_rate == null ? '—' : c.pass_rate + '%', 'purple']];
+  } else if (role === 'acceptor') {
+    hero = { title: c.queue ? `有 ${c.queue} 条任务等你验收` : '验收队列已清空', sub: '质检通过的任务会进入这里，验收通过即交付', btn: c.queue ? '开始验收' : '' };
+    kpis = [['待验收', c.queue, 'blue'], ['今日已验收', c.today, 'green'], ['近 7 天交付', c.done_week, 'purple']];
+  } else {
+    const todo = (c.rework || 0) + (c.doing || 0);
+    hero = {
+      title: c.rework ? `${c.rework} 条任务需要返修` : todo ? `你还有 ${todo} 条任务在进行中` : c.hall ? `任务大厅有 ${c.hall} 条任务可领取` : '暂时没有可做的任务',
+      sub: c.rework ? '优先处理返修，驳回原因已列在下方' : todo ? '点「继续工作」直接打开下一条，提交后自动续接' : c.hall ? '点「继续工作」系统会为你自动领取一条' : '有新任务时会通知你',
+      btn: todo || c.hall ? '继续工作' : '',
+    };
+    kpis = [['需要返修', c.rework, 'red'], ['进行中', c.doing, 'blue'], ['等待结果', c.waiting, 'orange'], ['近 7 天完成', c.done_week, 'green'], ['大厅可领取', c.hall, 'gray']];
+  }
+  const lists = (h.lists || []).filter((l) => l.items && l.items.length);
+  const content = `
+    <div class="home-hero">
+      <div>
+        <div class="home-hi">${esc(name)}，你好</div>
+        <h1>${esc(hero.title)}</h1>
+        <p>${esc(hero.sub)}</p>
+      </div>
+      ${hero.btn ? `<button class="btn primary lg" id="home-go">${esc(hero.btn)} →</button>` : ''}
+    </div>
+    <div class="home-kpis">${kpis.map(([k, v, tone]) => `<div class="home-kpi ${tone}"><b>${v ?? 0}</b><span>${esc(k)}</span></div>`).join('')}</div>
+    ${lists.length ? lists.map((l) => `
+      <div class="card home-list">
+        <div class="card-head"><div class="card-title">${esc(l.label)}<span class="hint"> · ${l.items.length}</span></div></div>
+        <div class="card-body flush">${l.items.map((t) => homeTaskRow(t, l.key)).join('')}</div>
+      </div>`).join('') : `<div class="card"><div class="empty"><b>这里还没有任务</b>${role === 'annotator' ? '去任务大厅看看，或等待项目经理分派' : '有新任务时会出现在这里'}</div></div>`}
+    ${role === 'annotator' || !WORKER_ROLES.includes(role) ? `<div class="home-links"><a href="${hrefFor('hall')}">任务大厅</a><a href="${hrefFor('tasks')}">全部任务</a><a href="${hrefFor('errors')}">我的错题</a></div>` : ''}`;
+  mount('dashboard', '我的工作台', content);
+  const go = document.getElementById('home-go');
+  if (go) go.onclick = () => { go.disabled = true; ckGoNext(h.next_mode || 'annotate', 0); };
+}
+
 async function pageDashboard() {
+  if (state.space === 'project' && WORKER_ROLES.includes((state.user || {}).platform_role)) return pageWorkerHome();
   const [stats, b] = await Promise.all([api('/api/stats'), api('/api/bootstrap')]);
   state.projects = b.projects; state.engines = b.engines; state.counts = b.counts;
   const s = stats.summary || {};
@@ -845,7 +973,7 @@ async function pageDashboard() {
     <div class="grid kpi-grid" style="margin-bottom:14px">
       <div class="kpi"><div class="kpi-label">${T('dash.total')}</div><div class="kpi-value">${s.total || 0}</div><div class="kpi-delta">${stats.projects.length} ${T('dash.cover')}</div></div>
       <div class="kpi"><div class="kpi-label">${T('dash.todo')}</div><div class="kpi-value">${s.pending || 0}</div><div class="kpi-delta warn">${T('dash.hello')}${T('dash.todo')}</div></div>
-      <div class="kpi"><div class="kpi-label">${T('dash.review')}</div><div class="kpi-value">${(s.submitted || 0) + (s.reviewing || 0)}</div><div class="kpi-delta">${T('dash.reworkrate')} 8.4%</div></div>
+      <div class="kpi"><div class="kpi-label">${T('dash.review')}</div><div class="kpi-value">${(s.submitted || 0) + (s.reviewing || 0)}</div><div class="kpi-delta">${T('dash.reworkrate')} ${s.total ? Math.round(100 * (s.reworked || 0) / s.total) : 0}%</div></div>
       <div class="kpi"><div class="kpi-label">${T('dash.passrate')}</div><div class="kpi-value">${s.qc_pass_rate || 0}<small style="font-size:14px">%</small></div><div class="kpi-delta up">${T('dash.review')} ${s.qc_total || 0}</div></div>
     </div>
     <div class="grid two-col" style="margin-bottom:14px">
@@ -938,8 +1066,16 @@ async function pageTasks(query) {
         <a class="btn sm ghost" href="${hrefFor('tasks')}">查看全部</a>` : ''}
       <span class="tag">${tasks.length} ${T('task.count')}</span>
     </div>
+    ${canManage ? `<div class="bulk-bar" id="bulk-bar" hidden>
+      <span>已选 <b id="bulk-n">0</b> 项</span>
+      <button class="btn sm primary" data-bulk="assign">批量分派</button>
+      <button class="btn sm" data-bulk="pause">暂停</button>
+      <button class="btn sm" data-bulk="resume">恢复</button>
+      <button class="btn sm danger" data-bulk="end">终止</button>
+      <button class="btn sm ghost" data-bulk="clear">取消选择</button>
+    </div>` : ''}
     <div class="card"><div class="table-wrap">
-      <table class="table"><thead><tr><th style="width:30px"></th><th>任务名称</th><th>项目</th><th class="hide-lg">模态</th><th class="hide-lg">批次</th><th>标注员</th><th class="hide-md">质检员</th><th>状态</th><th class="hide-md">优先级</th><th class="right">操作</th></tr></thead>
+      <table class="table"><thead><tr><th style="width:30px">${canManage ? '<input type="checkbox" id="ck-all" title="全选当前可见">' : ''}</th><th>任务名称</th><th>项目</th><th class="hide-lg">模态</th><th class="hide-lg">批次</th><th>标注员</th><th class="hide-md">质检员</th><th>状态</th><th class="hide-md">优先级</th><th class="right">操作</th></tr></thead>
       <tbody id="task-body">${taskRows(tasks, canManage)}</tbody></table>
     </div></div>`;
   mount('tasks', '任务中心', content);
@@ -955,7 +1091,8 @@ async function pageTasks(query) {
       tr.style.display = statusOk && reworkOk ? '' : 'none';
     });
   }));
-  $('#filter-project').onchange = (e) => { location.hash = `#/tasks?project=${e.target.value}`; };
+  $('#filter-project').onchange = (e) => { location.hash = `${hrefFor('tasks')}?project=${e.target.value}`; };
+  if (canManage) bindBulkActions(tasks);
   $('#btn-export').onclick = () => exportTasks(tasks);
   const nt = $('#btn-new-task');
   if (nt) nt.onclick = newTaskModal;
@@ -967,7 +1104,7 @@ async function pageTasks(query) {
 
 function taskRows(tasks, canAssign = false) {
   return tasks.map((t) => `<tr data-status="${t.status}" data-rework="${(t.rework_count || 0) > 0 ? 1 : 0}" onclick="location.hash='#/annotate/${t.id}'">
-    <td>${icon(MODALITY_ICON[t.modality] || 'tasks')}</td>
+    <td onclick="event.stopPropagation()">${canAssign ? `<input type="checkbox" class="task-ck" value="${t.id}" data-pid="${t.project_id}">` : icon(MODALITY_ICON[t.modality] || 'tasks')}</td>
     <td><div class="name">${esc(t.name)}</div><div class="sub">#${t.id} · ${fmtShort(t.duration)}</div></td>
     <td>${esc(t.project_name)}</td><td class="hide-lg"><span class="tag">${esc(t.modality_label)}</span></td>
     <td class="mono hide-lg">${esc(t.batch || '—')}</td><td style="white-space:nowrap">${esc(t.assignee_name || '未分配')}</td><td class="hide-md">${esc(t.reviewer_name || '—')}</td>
@@ -975,7 +1112,7 @@ function taskRows(tasks, canAssign = false) {
     <td class="hide-md">${t.priority === 'high' ? '<span class="chip danger">高</span>' : t.priority === 'low' ? '<span class="chip plain">低</span>' : '<span class="chip plain">普通</span>'}</td>
     <td class="right"><div style="display:flex;gap:4px;justify-content:flex-end">
       ${canAssign ? `<button class="btn sm ghost" data-assign="${t.id}" data-pid="${t.project_id}">${T('task.assign')}</button>` : ''}
-      <a class="btn sm" href="#/annotate/${t.id}" onclick="event.stopPropagation()">${t.status === 'submitted' ? T('task.reviewAct') : T('task.annotate')}</a></div></td></tr>`).join('')
+      <a class="btn sm" href="#/annotate/${t.id}" onclick="event.stopPropagation()">${['submitted', 'review'].includes(t.status) ? T('task.reviewAct') : t.status === 'review_done' ? '验收' : ['pending', 'annotating'].includes(t.status) ? T('task.annotate') : '查看'}</a></div></td></tr>`).join('')
     || '<tr><td colspan="10" class="empty"><b>没有符合条件的任务</b>调整筛选条件或新建任务</td></tr>';
 }
 
@@ -1044,6 +1181,60 @@ function newTaskModal() {
       if (r.id) location.hash = `#/annotate/${r.id}`;
     } catch (err) { toast(err.message, 'err'); }
   };
+}
+
+/* 任务中心批量操作：分派 / 暂停 / 恢复 / 终止，逐条返回失败原因 */
+function bindBulkActions(tasks) {
+  const bar = $('#bulk-bar');
+  const picked = () => $$('.task-ck:checked').filter((c) => c.closest('tr').style.display !== 'none');
+  const sync = () => { const n = picked().length; bar.hidden = !n; $('#bulk-n').textContent = n; };
+  $$('.task-ck').forEach((c) => (c.onchange = sync));
+  const all = $('#ck-all');
+  if (all) all.onchange = () => { $$('.task-ck').forEach((c) => { if (c.closest('tr').style.display !== 'none') c.checked = all.checked; }); sync(); };
+  const report = (r, verb) => {
+    const failed = r.failed || [];
+    toast(`${verb} ${(r.done || []).length} 项${failed.length ? `，${failed.length} 项未处理：${failed.slice(0, 2).map((f) => f.reason).join('；')}` : ''}`, failed.length ? 'warn' : 'ok');
+  };
+  const each = async (ids, path, verb) => {
+    const done = [], failed = [];
+    for (const id of ids) {
+      try { await api(`/api/tasks/${id}/${path}`, { method: 'POST', body: {} }); done.push(id); } catch (err) { failed.push({ id, reason: err.message }); }
+    }
+    report({ done, failed }, verb);
+    await pageTasks(parseHash().query);
+  };
+  $$('[data-bulk]').forEach((b) => (b.onclick = async () => {
+    const cks = picked();
+    const ids = cks.map((c) => Number(c.value));
+    const act = b.dataset.bulk;
+    if (act === 'clear') { $$('.task-ck').forEach((c) => (c.checked = false)); if (all) all.checked = false; return sync(); }
+    if (!ids.length) return;
+    if (act === 'pause') return each(ids, 'pause', '已暂停');
+    if (act === 'resume') return each(ids, 'resume', '已恢复');
+    if (act === 'end') {
+      if (!(await confirmModal('终止任务', `确认终止选中的 ${ids.length} 个任务？终止后不可恢复。`, '终止', true))) return;
+      return each(ids, 'end', '已终止');
+    }
+    const pids = [...new Set(cks.map((c) => Number(c.dataset.pid)))];
+    if (pids.length > 1) return toast('批量分派需选择同一项目的任务', 'warn');
+    const d = await api(`/api/projects/${pids[0]}/members`);
+    const opt = (roles) => '<option value="">保持不变</option><option value="0">清空</option>' + d.members.filter((m) => roles.includes(m.project_role)).map((m) => `<option value="${m.id}">${esc(m.name)}（${esc(m.project_role_label)}）</option>`).join('');
+    openModal(`
+      <div class="modal-head"><h3>批量分派 · ${ids.length} 个任务</h3><button class="x" data-close>×</button></div>
+      <div class="modal-body"><div class="form-grid">
+        <div class="field"><label>标注员</label><select class="select" id="ba-a">${opt(['annotator', 'manager'])}</select></div>
+        <div class="field"><label>质检员</label><select class="select" id="ba-r">${opt(['reviewer', 'manager'])}</select></div>
+      </div><div class="hint" style="margin-top:8px">指派标注员后任务直接进入「标注中」，并通知对方。</div></div>
+      <div class="modal-foot"><button class="btn ghost" data-close>取消</button><button class="btn primary" id="ba-ok">分派</button></div>`, 'sm');
+    $('#ba-ok').onclick = async () => {
+      const a = $('#ba-a').value, r = $('#ba-r').value;
+      try {
+        const res = await api('/api/tasks/batch-assign', { method: 'POST', body: { task_ids: ids, assignee_id: a === '' ? null : Number(a), reviewer_id: r === '' ? null : Number(r) } });
+        closeModal(); report(res, '已分派');
+        await pageTasks(parseHash().query);
+      } catch (err) { toast(err.message, 'err'); }
+    };
+  }));
 }
 
 async function assignTaskModal(tid, pid) {
@@ -1134,8 +1325,8 @@ function mountAppealUI(task) {
   wb.insertAdjacentHTML('afterbegin', `<div id="appeal-banner" style="margin:0 0 10px;text-align:right">
     <button class="btn sm ghost" id="btn-appeal">申请仲裁</button></div>`);
   document.getElementById('btn-appeal').onclick = async () => {
-    const reason = prompt('申诉理由（验收驳回后可申请仲裁）：');
-    if (!reason || !reason.trim()) return;
+    const reason = await promptModal('申请仲裁', '申诉理由', '', { multiline: true, okText: '提交申诉' });
+    if (!reason) return;
     try {
       await api(`/api/tasks/${task.id}/appeal`, { method: 'POST', body: { reason: reason.trim() } });
       toast('已提交申诉，任务进入仲裁流程', 'ok');
@@ -1169,23 +1360,33 @@ function payloadOf(wb) {
   return base;
 }
 
-async function save(wb) {
-  if (!wb || wb.saving) return;
+async function wbPayload(wb) {
+  return typeof wb.payloadAsync === 'function' ? await wb.payloadAsync() : payloadOf(wb);
+}
+
+function setSaveInd(text, tone) {
+  const el = document.getElementById('save-ind');
+  if (!el) return;
+  el.textContent = text;
+  el.dataset.tone = tone || '';
+}
+
+async function save(wb, { silent = false } = {}) {
+  if (!wb || wb.saving || !wb.canEdit) return;
   wb.saving = true;
   const btn = document.getElementById('btn-save') || document.getElementById('wb-save');
   if (btn) btn.disabled = true;
+  if (silent) setSaveInd('自动保存中…', 'muted');
   try {
-    const r = await api(`/api/tasks/${wb.task.id}/annotation`, { method: 'POST', body: { payload: payloadOf(wb) } });
+    const r = await api(`/api/tasks/${wb.task.id}/annotation`, { method: 'POST', body: { payload: await wbPayload(wb) } });
     wb.dirty = false;
-    const el = document.getElementById('save-ind');
-    if (el) {
-      el.textContent = `${T('common.saved')}${r.saved_at ? ' · ' + String(r.saved_at).slice(11, 19) : ''}`;
-      el.style.color = '#16A34A';
-    }
-    toast(T('common.saved'), 'ok');
+    setSaveInd(`${silent ? '已自动保存' : T('common.saved')}${r.saved_at ? ' · ' + String(r.saved_at).slice(11, 16) : ''}`, 'ok');
+    if (r.violations && r.violations.length && typeof renderViolations === 'function') renderViolations(r.violations);
+    if (!silent) toast(T('common.saved'), 'ok');
     return r;
   } catch (err) {
-    toast(err.message, 'err');
+    setSaveInd('保存失败，请检查网络', 'err');
+    if (!silent) toast(err.message, 'err');
     throw err;
   } finally {
     wb.saving = false;
@@ -1271,6 +1472,11 @@ async function pageAnnotate(id) {
   } else {
     renderOtherWorkbench(wb);
   }
+  setTimeout(() => {
+    if (state.wb !== wb) return;
+    ckInstallAutosave(wb);
+    ckMountReviewBar(data);
+  }, 0);
 }
 
 function renderOtherWorkbench(wb) {
@@ -1283,7 +1489,7 @@ function renderOtherWorkbench(wb) {
   const content = `
   <div class="wb" id="wb">
     <div class="wb-head">
-      <a class="btn ghost sm" href="#/tasks">← 返回</a>
+      <a class="btn ghost sm" href="javascript:ckBack()">← 返回</a>
       <div><h1>${esc(task.name)}</h1>
         <div class="wb-meta">${esc(project ? project.name : '')} · <span class="tag">${typeLabel}</span> ${statusChip(task.status)}</div></div>
     </div>
@@ -1335,7 +1541,7 @@ function renderAudioWorkbench(wb, labels, qc, mediaName) {
   const content = `
   <div class="wb light" id="wb">
     <div class="wb-head">
-      <a class="btn ghost sm" href="#/bench?m=audio">← 返回</a>
+      <a class="btn ghost sm" href="javascript:ckBack()">← 返回</a>
       <div><h1>${esc(task.name)} <span class="hint">(${fmtShort(wb.duration || task.duration || 0)})</span></h1>
         <div class="wb-meta">${esc(project.name)} · <span class="tag">语音</span> ${statusChip(task.status)}
         ${task.priority === 'high' ? '<span class="chip danger">高优</span>' : ''}</div></div>
@@ -1954,7 +2160,7 @@ async function bindAudioWB(wb, mediaName, labels, qc) {
   $id('aw-next-draft').onclick = () => nextOf('draft');
 
   /* ---------- 说话人 ---------- */
-  const bodyClick = (e) => {
+  const bodyClick = async (e) => {
     const playBtn = e.target.closest('[data-spk-play]');
     if (playBtn) {
       const sp = playBtn.dataset.spkPlay;
@@ -1967,7 +2173,7 @@ async function bindAudioWB(wb, mediaName, labels, qc) {
       selectSeg(list[0].i, false);
     }
     if (e.target.id === 'aw-spk-new') {
-      const name = prompt('新说话人名称（如 S3 / 客户B）：');
+      const name = await promptModal('新增说话人', '说话人名称（如 S3 / 客户B）');
       if (name && name.trim()) { wb.customSpk.push(name.trim()); markDirty(wb); renderList(); }
     }
   };
@@ -2235,16 +2441,10 @@ async function bindAudioWB(wb, mediaName, labels, qc) {
     } catch (err) { toast(err.message, 'err'); }
   };
   $id('btn-save').onclick = () => save(wb);
-  $id('btn-submit').onclick = async () => {
+  $id('btn-submit').onclick = () => {
     if (!wb.segments.length) return toast('至少需要一个标注结果', 'warn');
     const unlabeled = wb.segments.filter((s) => awStatusOf(s) !== 'labeled').length;
-    const ok = await confirmModal('提交质检？', `共 ${wb.segments.length} 段（已标注 ${wb.segments.length - unlabeled} / 未确认 ${unlabeled}）。提交后进入质检队列。`, '提交质检');
-    if (!ok) return;
-    try {
-      await submitWithRuleGuard(`/api/tasks/${wb.task.id}/submit`, payloadOf(wb));
-      toast('已提交质检', 'ok');
-      setTimeout(() => (location.hash = '#/bench?m=audio'), 500);
-    } catch (err) { toast(err.message, 'err'); }
+    ckSubmitTask(wb, { summary: `共 ${wb.segments.length} 段（已标注 ${wb.segments.length - unlabeled} / 未确认 ${unlabeled}）` });
   };
 
   /* ---------- 播放跟随 ---------- */
@@ -2320,7 +2520,7 @@ function renderImageWorkbench(wb, classes, qc) {
   const content = `
   <div class="wb" id="wb">
     <div class="wb-head">
-      <a class="btn ghost sm" href="#/tasks">← 返回</a>
+      <a class="btn ghost sm" href="javascript:ckBack()">← 返回</a>
       <div><h1>${esc(task.name)}</h1>
         <div class="wb-meta">${esc(project.name)} · <span class="tag">图片</span> ${statusChip(task.status)}
         ${task.priority === 'high' ? '<span class="chip danger">高优</span>' : ''}</div></div>
@@ -2716,7 +2916,38 @@ function calcPeaks(buffer, n) {
 }
 
 /* ------------ 图片标注 ------------ */
+/* 顶栏按钮与上传：与画布无关，即使任务还没有图片也必须可用（否则无法上传、保存、提交） */
+function bindImageHeader(wb) {
+  // 顶部按钮
+  $('#btn-save').onclick = () => save(wb);
+  $('#btn-export-boxes').onclick = () => exportBoxes(wb);
+  $('#btn-submit').onclick = () => {
+    if (!wb.boxes.length) return toast('至少需要一个标注目标才能提交', 'warn');
+    const ai = wb.boxes.filter((b) => b.source === 'ai').length;
+    ckSubmitTask(wb, { summary: `共 ${wb.boxes.length} 个目标（AI ${ai} 个 / 人工 ${wb.boxes.length - ai} 个）` });
+  };
+
+  // 上传 / 更换图片
+  const imgUpBtn = $('#btn-img-upload');
+  if (imgUpBtn) {
+    const input = $('#img-file-input');
+    imgUpBtn.onclick = () => input.click();
+    input.onchange = async () => {
+      const f = input.files[0]; if (!f) return;
+      const fd = new FormData(); fd.append('file', f);
+      toast('正在上传图片…');
+      try {
+        await api(`/api/tasks/${wb.task.id}/media`, { method: 'POST', body: fd });
+        toast('图片已上传', 'ok');
+        setTimeout(() => pageAnnotate(wb.task.id), 400);
+      } catch (err) { toast(err.message, 'err'); }
+    };
+  }
+
+}
+
 function bindImageWorkbench(wb, classes) {
+  bindImageHeader(wb);
   const imgEl = $('#work-img');
   const cvs = $('#box-canvas');
   const stage = $('#img-stage');
@@ -3257,42 +3488,6 @@ function bindImageWorkbench(wb, classes) {
     }
   };
 
-  // 顶部按钮
-  $('#btn-save').onclick = () => save(wb);
-  $('#btn-export-boxes').onclick = () => exportBoxes(wb);
-  $('#btn-submit').onclick = async () => {
-    if (!wb.boxes.length) return toast('至少需要一个标注目标才能提交', 'warn');
-    const ai = wb.boxes.filter((b) => b.source === 'ai').length;
-    const ok = await confirmModal(
-      '提交质检？',
-      `共 ${wb.boxes.length} 个目标（AI ${ai} 个 / 人工 ${wb.boxes.length - ai} 个），提交后将进入质检队列。`,
-      '提交质检'
-    );
-    if (!ok) return;
-    try {
-      await submitWithRuleGuard(`/api/tasks/${wb.task.id}/submit`, payloadOf(wb));
-      toast('已提交质检', 'ok');
-      setTimeout(() => (location.hash = '#/tasks'), 500);
-    } catch (err) { toast(err.message, 'err'); }
-  };
-
-  // 上传 / 更换图片
-  const imgUpBtn = $('#btn-img-upload');
-  if (imgUpBtn) {
-    const input = $('#img-file-input');
-    imgUpBtn.onclick = () => input.click();
-    input.onchange = async () => {
-      const f = input.files[0]; if (!f) return;
-      const fd = new FormData(); fd.append('file', f);
-      toast('正在上传图片…');
-      try {
-        await api(`/api/tasks/${wb.task.id}/media`, { method: 'POST', body: fd });
-        toast('图片已上传', 'ok');
-        setTimeout(() => pageAnnotate(wb.task.id), 400);
-      } catch (err) { toast(err.message, 'err'); }
-    };
-  }
-
   // AI 预识别
   $('#btn-img-prelabel').onclick = async (e) => {
     const btn = e.currentTarget;
@@ -3733,13 +3928,160 @@ async function submitWithRuleGuard(path, payload, okText = '提交质检') {
     if (err.status === 428 && err.data && err.data.confirm_required) {
       const vs = err.data.violations || [];
       renderViolations(vs);
-      const html = vs.map((v) => `<div style="font-size:12px;line-height:1.8;color:${v.level === 'error' ? '#FECACA' : '#B45309'}">[${v.level === 'error' ? '错误' : '警告'}] ${esc(v.message)}</div>`).join('');
-      const ok = await confirmModal('存在规范违规', `<div style="text-align:left">${html}<div class="hint" style="margin-top:8px">修正后提交，或强制提交由质检环节复核。</div></div>`, '强制提交');
-      if (!ok) throw err;
+      const html = vs.map((v) => `<div class="violation ${v.level === 'error' ? 'err' : 'warn'}">${v.level === 'error' ? '错误' : '提醒'} · ${esc(v.message)}</div>`).join('');
+      const ok = await confirmModal('存在规范违规', `<div class="violation-list">${html}</div><div class="hint" style="margin-top:10px">建议先修正；也可强制提交，由质检环节复核。</div>`, '仍然提交', true, true);
+      if (!ok) { err.cancelled = true; throw err; }
       return api(path, { method: 'POST', body: { payload, force: true } });
     }
     throw err;
   }
+}
+
+/* ================= 工作台统一流程：提交即下一条 / 自动保存 / 审核操作条 ================= */
+
+/* 返回：回到进入工作台之前的列表页（而不是固定跳任务中心） */
+let CK_LAST_LIST = '';
+window.addEventListener('hashchange', (e) => {
+  const old = new URL(e.oldURL).hash;
+  if (old && !/^#\/annotate\//.test(old)) CK_LAST_LIST = old;
+});
+function ckBack() { location.hash = CK_LAST_LIST || hrefFor('dashboard'); }
+
+/* 下一条：annotate 自动续接我的任务或领取新任务；qc / accept 取下一条待处理 */
+async function ckGoNext(mode, after) {
+  try {
+    const r = await api(`/api/my/next?mode=${mode}&after=${after || 0}`);
+    if (r.task_id) {
+      if (r.claimed) toast('已为你领取下一条任务', 'ok');
+      location.hash = `#/annotate/${r.task_id}`;
+      return;
+    }
+    if (r.reason) toast(r.reason, 'warn');
+    else toast(mode === 'annotate' ? '暂无可做的任务，辛苦了' : '队列已清空', 'ok');
+  } catch (err) { toast(err.message, 'err'); }
+  location.hash = mode === 'qc' ? '#/qc' : mode === 'accept' ? '#/acceptance' : '#/dashboard';
+}
+
+/* 统一提交：确认 → 规范守卫（428 可强制）→ 自动保存 → 跳到下一条 */
+async function ckSubmitTask(wb, { summary = '', payload = null, validate = null } = {}) {
+  if (!wb || !wb.canEdit) return;
+  try {
+    if (validate) { const ok = await validate(); if (!ok) return; }
+    const body = payload || await wbPayload(wb);
+    const ok = await confirmModal('提交并进入下一条？',
+      `${summary ? summary + '。' : ''}提交后任务进入质检，本页将自动打开你的下一条任务。`, '提交');
+    if (!ok) return;
+    const r = await submitWithRuleGuard(`/api/tasks/${wb.task.id}/submit`, body);
+    wb.dirty = false;
+    toast(r && r.message ? r.message : '已提交', 'ok');
+    setTimeout(() => ckGoNext('annotate', wb.task.id), 300);
+  } catch (err) {
+    if (!err.cancelled) toast(err.message, 'err');
+  }
+}
+
+/* 自动保存：工作区内有操作即标脏，停顿 8 秒静默保存；离开页面前补存 */
+function ckInstallAutosave(wb) {
+  if (!wb) return;
+  if (!wb.canEdit) { setSaveInd('只读', 'muted'); return; }
+  const root = document.getElementById('app');
+  let timer = null;
+  const schedule = () => {
+    wb.dirty = true;
+    if (!wb.saving) setSaveInd('有未保存的修改', 'warn');
+    clearTimeout(timer);
+    timer = setTimeout(() => { if (wb.dirty && state.wb === wb) save(wb, { silent: true }).catch(() => {}); }, 8000);
+  };
+  const onEdit = (e) => {
+    if (!e.target.closest || !e.target.closest('.wb, #wb')) return;
+    if (e.target.closest('.wb-head, .ck-review-bar, .modal')) return;
+    schedule();
+  };
+  ['input', 'change', 'pointerup'].forEach((ev) => root.addEventListener(ev, onEdit, true));
+  const onKey = (e) => {
+    if (state.wb !== wb) return;
+    if (['Delete', 'Backspace', 'Enter'].includes(e.key) || /^[0-9]$/.test(e.key)) schedule();
+  };
+  document.addEventListener('keydown', onKey, true);
+  const flush = () => {
+    if (!wb.dirty || state.wb !== wb) return;
+    wbPayload(wb).then((payload) => fetch(`/api/tasks/${wb.task.id}/annotation`, {
+      method: 'POST', credentials: 'same-origin', keepalive: true,
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ payload, note: '离开页面自动保存' }),
+    })).catch(() => {});
+    wb.dirty = false;
+  };
+  const onUnload = (e) => { if (wb.dirty) { flush(); e.preventDefault(); e.returnValue = ''; } };
+  window.addEventListener('beforeunload', onUnload);
+  window.addEventListener('hashchange', flush, { once: true });
+  onCleanup(() => {
+    clearTimeout(timer);
+    ['input', 'change', 'pointerup'].forEach((ev) => root.removeEventListener(ev, onEdit, true));
+    document.removeEventListener('keydown', onKey, true);
+    window.removeEventListener('beforeunload', onUnload);
+  });
+}
+
+/* 质检 / 验收操作条：在同一个工作台里查看并直接给结论，处理完自动到下一条 */
+let CK_META = null;
+async function ckMeta() {
+  if (!CK_META) { try { CK_META = await api('/api/meta'); } catch (e) { CK_META = { error_types: [], status_label: {} }; } }
+  return CK_META;
+}
+
+async function ckMountReviewBar(data) {
+  const { task } = data;
+  const perms = state.permissions || [];
+  const role = (state.user || {}).platform_role;
+  const manager = ['platform_admin', 'tenant_admin', 'project_manager'].includes(role);
+  let mode = null;
+  if (['submitted', 'review'].includes(task.status) && (role === 'reviewer' || manager || perms.includes('task.review'))) mode = 'qc';
+  if (task.status === 'review_done' && (role === 'acceptor' || manager || perms.includes('task.accept'))) mode = 'accept';
+  if (!mode) return;
+  const meta = await ckMeta();
+  const prev = document.getElementById('ck-review-bar');
+  if (prev) prev.parentNode.removeChild(prev);
+  const isQc = mode === 'qc';
+  const bar = document.createElement('div');
+  bar.id = 'ck-review-bar';
+  bar.className = 'ck-review-bar';
+  bar.innerHTML = `
+    <div class="rb-title"><b>${isQc ? '质检' : '验收'}</b><span>${esc(task.name)}${task.rework_count ? ` · 已返修 ${task.rework_count} 次` : ''}</span></div>
+    <div class="rb-errs">${isQc ? (meta.error_types || []).map((t) => `<label class="rb-err"><input type="checkbox" value="${esc(t)}">${esc(t)}</label>`).join('') : `
+      <label class="rb-err"><input type="radio" name="rb-target" value="annotating" checked>退回标注员返修</label>
+      <label class="rb-err"><input type="radio" name="rb-target" value="review">仅需质检复核</label>`}</div>
+    <input class="input rb-comment" id="rb-comment" placeholder="${isQc ? '质检意见（驳回时建议填写）' : '验收意见'}">
+    ${isQc ? '<input class="input rb-score" id="rb-score" type="number" min="0" max="100" value="95" title="得分">' : ''}
+    <div class="rb-actions">
+      <button class="btn danger" id="rb-reject">${isQc ? '驳回返修' : '驳回'}</button>
+      <button class="btn primary" id="rb-pass">${isQc ? '通过' : '验收通过'}</button>
+    </div>`;
+  document.body.appendChild(bar);
+  document.body.classList.add('has-review-bar');
+  onCleanup(() => { if (bar.parentNode) bar.parentNode.removeChild(bar); document.body.classList.remove('has-review-bar'); });
+  const go = async (result) => {
+    const comment = $('#rb-comment').value.trim();
+    const body = { result, comment };
+    if (isQc) {
+      body.score = Number(($('#rb-score') || {}).value || (result === 'approved' ? 95 : 60));
+      body.error_types = $$('.rb-errs input:checked', bar).map((i) => i.value);
+      if (result === 'rejected' && !body.error_types.length && !comment) return toast('请勾选错误类型或填写意见，方便标注员返修', 'warn');
+    } else {
+      body.target = ($('input[name=rb-target]:checked', bar) || {}).value || 'annotating';
+      if (result === 'rejected' && !comment) return toast('请填写驳回原因', 'warn');
+    }
+    $$('button', bar).forEach((b) => (b.disabled = true));
+    try {
+      await api(`/api/tasks/${task.id}/${isQc ? 'review' : 'accept'}`, { method: 'POST', body });
+      toast(result === 'approved' ? '已通过' : '已驳回', 'ok');
+      ckGoNext(mode, task.id);
+    } catch (err) {
+      toast(err.message, 'err');
+      $$('button', bar).forEach((b) => (b.disabled = false));
+    }
+  };
+  $('#rb-pass').onclick = () => go('approved');
+  $('#rb-reject').onclick = () => go('rejected');
 }
 
 function drawOneBox(ctx, b, i, sw, sh, alpha = 1, selected = false) {
@@ -3872,6 +4214,11 @@ async function openReview(tid) {
   const payload = (ann && ann.payload) || {};
   const pre = (ann && ann.prelabel) || {};
   const mediaType = d.task.media_type || payload.media_type || 'audio';
+  // 文本 / 视频 / 点云 / 大模型 / 文档等：弹窗无法呈现，直接在工作台中只读查看并用底部操作条质检
+  if (!['audio', 'image'].includes(mediaType) || (d.project && d.project.modality === 'editing')) {
+    location.hash = `#/annotate/${tid}`;
+    return;
+  }
   const isImage = mediaType === 'image';
   const segs = payload.segments || [];
   const preSegs = pre.segments || [];
@@ -4583,7 +4930,7 @@ function editingImportModal(pid) {
 }
 
 function newProjectModal() {
-  const labels = { audio: '语音', image: '图片', video: '视频', pointcloud: '点云', editing: '图像编辑指令' };
+  const labels = { audio: '语音', image: '图片', video: '视频', text: '文本', pointcloud: '点云', llm: '大模型对话', multimodal: '多模态', pdf: '文档 / PDF', timeseries: '时序', editing: '图像编辑指令' };
   openModal(`
     <div class="modal-head"><h3>新建项目</h3><button class="x" data-close>×</button></div>
     <div class="modal-body"><div class="form-grid">
@@ -4596,13 +4943,38 @@ function newProjectModal() {
     <div class="modal-foot"><button class="btn ghost" data-close>取消</button><button class="btn primary" id="np-ok">创建项目</button></div>`);
   $('#np-ok').onclick = async () => {
     try {
-      await api('/api/projects', {
+      const name = $('#np-name').value.trim();
+      if (!name) return toast('请填写项目名称', 'warn');
+      const r = await api('/api/projects', {
         method: 'POST',
-        body: { name: $('#np-name').value.trim(), code: $('#np-code').value.trim(), modality: $('#np-modality').value, engine: $('#np-engine').value.trim(), description: $('#np-desc').value.trim() },
+        body: { name, code: $('#np-code').value.trim(), modality: $('#np-modality').value, engine: $('#np-engine').value.trim(), description: $('#np-desc').value.trim() },
       });
-      closeModal(); toast('项目已创建', 'ok'); pageProjects();
+      closeModal(); toast('项目已创建', 'ok');
+      projectSetupGuide(r.id, name);
     } catch (err) { toast(err.message, 'err'); }
   };
+}
+
+/* 新项目上手清单：把「建项目 → 配成员 → 导数据 → 定模板 → 派任务」串起来 */
+function projectSetupGuide(pid, name) {
+  const steps = [
+    ['members', '1. 添加项目成员', '标注员、质检员、验收员按项目授权；送检会自动分配给本项目质检员', '添加成员'],
+    ['jobs', '2. 导入数据', '本地上传 / ZIP / URL / 对象存储，长音频可一键切分成子任务', '去导入'],
+    ['templates', '3. 确认标注模板与规范', '已按数据类型套用默认模板与标准流程，可在模板中心调整标签与质检阈值', '查看模板'],
+    ['tasks', '4. 分派或开放领取', '在任务中心勾选任务批量分派；未分派的任务会出现在任务大厅供领取', '去分派'],
+  ];
+  openModal(`
+    <div class="modal-head"><h3>「${esc(name)}」已创建 · 接下来</h3><button class="x" data-close>×</button></div>
+    <div class="modal-body"><div class="setup-steps">${steps.map(([k, t, d, b]) => `
+      <div class="setup-step"><div><b>${esc(t)}</b><p>${esc(d)}</p></div><button class="btn sm ${k === 'members' ? 'primary' : ''}" data-step="${k}">${esc(b)}</button></div>`).join('')}
+    </div></div>
+    <div class="modal-foot"><button class="btn ghost" data-close>稍后再说</button></div>`);
+  $$('[data-step]').forEach((b) => (b.onclick = () => {
+    closeModal();
+    if (b.dataset.step === 'members') return projectMembers(pid);
+    location.hash = `#/project/${pid}/${b.dataset.step}${b.dataset.step === 'tasks' ? `?project=${pid}` : ''}`;
+  }));
+  $('#modal-root').addEventListener('click', (e) => { if (e.target.hasAttribute('data-close')) pageProjects(); }, { once: true });
 }
 
 /* ---------------- 成员管理 ---------------- */
