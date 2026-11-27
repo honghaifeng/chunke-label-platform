@@ -19,7 +19,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 
-from . import auth, db, workbench
+from . import auth, db, flow, workbench
 
 router = APIRouter()
 
@@ -149,7 +149,9 @@ def init_schema() -> None:
 
 
 def task_can_edit(user: dict, task: dict) -> bool:
-    """任务级授权：标注员/质检/验收等角色按任务单独授权。"""
+    """能否修改标注：与 save_annotation 的判定保持一致（状态可编辑 + 标注负责人或管理者）。"""
+    if task.get("status") not in flow.EDITABLE:
+        return False
     if user["platform_role"] in ("platform_admin", "project_manager"):
         return True
     if task.get("assignee_id") == user["id"]:
@@ -157,7 +159,7 @@ def task_can_edit(user: dict, task: dict) -> bool:
     if auth.project_role(user, task["project_id"]) == "manager":
         return True
     hit = db.row(
-        "SELECT 1 ok FROM task_roles WHERE task_id=? AND user_id=? AND role IN ('annotator','acceptor')",
+        "SELECT 1 ok FROM task_roles WHERE task_id=? AND user_id=? AND role='annotator'",
         (task["id"], user["id"]),
     )
     return bool(hit)
@@ -193,6 +195,9 @@ def sampling_decision(task: dict, policy: dict) -> tuple[bool, int, str]:
             elif last and float(last["score"] or 0) < low:
                 rate = max(rate, min(100, int(risk.get("rate", 100))))
                 reason = f"历史低分风险抽审 {rate}%"
+    if int(task.get("rework_count") or 0) > 0:
+        # 被人工驳回过的任务必须复检，不能靠随机抽样「蒙混」进入验收
+        return True, 100, "返修任务必检"
     return random.randint(1, 100) <= rate, rate, reason
 
 
@@ -309,6 +314,51 @@ def revoke_task_role(tid: int, user_id: int, role: str = "", user: dict = Depend
 # 我的待办
 # ---------------------------------------------------------------------------
 
+@router.get("/api/meta")
+def meta(user: dict = Depends(me)):
+    """前端共享字典：状态名、质检错误类型（单一来源，避免前后端各写一份）。"""
+    return {"status_label": flow.STATUS_LABEL, "error_types": flow.ERROR_TYPES}
+
+
+@router.get("/api/my/next")
+def my_next(mode: str = "annotate", after: int = 0, project_id: int = 0, user: dict = Depends(me)):
+    """下一条可做的任务：提交后直接「做下一条」，不必回列表找。
+
+    annotate：我的返修 > 我的标注中 > 自动领取一条待领取；qc：待我质检；accept：待验收。
+    """
+    ids = auth.visible_project_ids(user)
+    if project_id:
+        ids = [i for i in ids if i == project_id]
+    if not ids:
+        return {"task_id": None}
+    marks = ",".join("?" * len(ids))
+    base = f"t.project_id IN ({marks}) AND t.deleted=0 AND t.archived=0 AND t.id<>?"
+    args: tuple = (*ids, after)
+    if mode == "annotate":
+        r = db.row(
+            f"SELECT t.id FROM tasks t WHERE {base} AND t.assignee_id=? AND t.status IN ('pending','annotating')"
+            " ORDER BY t.rework_count>0 DESC, t.priority='high' DESC, t.updated_at LIMIT 1", (*args, user["id"]))
+        if r:
+            return {"task_id": r["id"], "claimed": False}
+        cand = db.rows(
+            f"SELECT t.id FROM tasks t WHERE {base} AND t.status='pending' AND COALESCE(t.assignee_id,0)=0"
+            " ORDER BY t.priority='high' DESC, t.id LIMIT 5", args)
+        for c in cand:
+            try:
+                res = workbench.claim_tasks({"task_ids": [c["id"]]}, user)
+            except HTTPException as e:
+                return {"task_id": None, "reason": e.detail}
+            if res.get("claimed"):
+                return {"task_id": c["id"], "claimed": True}
+        return {"task_id": None}
+    where, sargs = auth.task_scope_sql(user)
+    status = "('submitted','review')" if mode == "qc" else "('review_done')"
+    r = db.row(
+        f"SELECT t.id FROM tasks t WHERE {where} AND {base} AND t.status IN {status}"
+        " ORDER BY t.priority='high' DESC, t.updated_at LIMIT 1", (*sargs, *args))
+    return {"task_id": r["id"] if r else None}
+
+
 @router.get("/api/my/todo")
 def my_todo(user: dict = Depends(me)):
     role = user["platform_role"]
@@ -319,7 +369,7 @@ def my_todo(user: dict = Depends(me)):
     args = tuple(mine) + (user["id"],)
     annotating = db.rows(
         f"SELECT t.*,p.name project_name FROM tasks t JOIN projects p ON p.id=t.project_id"
-        f" WHERE t.project_id IN ({marks}) AND t.deleted=0 AND t.assignee_id=? AND t.status IN ('pending','annotating','rework')"
+        f" WHERE t.project_id IN ({marks}) AND t.deleted=0 AND t.assignee_id=? AND t.status IN ('pending','annotating')"
         f" ORDER BY t.updated_at DESC LIMIT 20", args
     )
     reviewing = db.rows(

@@ -15,7 +15,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse, Response
 
-from . import auth, db
+from . import auth, db, flow
 
 router = APIRouter()
 
@@ -1254,10 +1254,9 @@ def v1_submit(task_id: int, key: dict = Depends(v1_key)):
     ann = db.row("SELECT * FROM annotations WHERE task_id=? ORDER BY id DESC LIMIT 1", (task_id,))
     if not ann:
         raise HTTPException(400, "请先写入标注结果")
+    flow.transition(task_id, "submitted", sets={"qc_required": 1, "qc_round": (task.get("qc_round") or 0) + 1})
+    flow.ensure_reviewer(task)
     db.execute("UPDATE annotations SET status='submitted', version=version+1, updated_at=? WHERE id=?", (db.now(), ann["id"]))
-    db.execute(
-        "UPDATE tasks SET status='submitted', qc_required=1, updated_at=? WHERE id=?", (db.now(), task_id)
-    )
     db.log(None, "api_submit", f"task:{task_id}", f"key:{key['name']}")
     return {"ok": True, "status": "submitted"}
 
@@ -1274,19 +1273,8 @@ def v1_review(task_id: int, body: dict, key: dict = Depends(v1_key)):
     ann = db.row("SELECT * FROM annotations WHERE task_id=? ORDER BY id DESC LIMIT 1", (task_id,))
     if not ann:
         raise HTTPException(400, "任务尚未提交标注")
-    db.execute(
-        "INSERT INTO qc_records(task_id,annotation_id,reviewer_id,result,score,comment,created_at) VALUES(?,?,?,?,?,?,?)",
-        (task_id, ann["id"], 0, result, float(body.get("score") or 0), body.get("comment") or "", db.now()),
-    )
-    if result == "approved":
-        db.execute("UPDATE annotations SET status='approved', updated_at=? WHERE id=?", (db.now(), ann["id"]))
-        db.execute("UPDATE tasks SET status='review_done', updated_at=? WHERE id=?", (db.now(), task_id))
-    else:
-        db.execute("UPDATE annotations SET status='rejected', updated_at=? WHERE id=?", (db.now(), ann["id"]))
-        db.execute(
-            "UPDATE tasks SET status='annotating', rework_count=rework_count+1, updated_at=? WHERE id=?",
-            (db.now(), task_id),
-        )
+    flow.apply_review(task, ann, 0, result, score=float(body.get("score") or 0),
+                      comment=str(body.get("comment") or ""), error_types=body.get("error_types"))
     db.log(None, "api_review", f"task:{task_id}", f"key:{key['name']} · {result}")
     return {"ok": True, "result": result}
 

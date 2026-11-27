@@ -265,7 +265,9 @@ def task_scope_sql(user: dict) -> tuple[str, tuple]:
         if not ids:
             return "1=0", ()
         marks = ",".join("?" * len(ids))
-        return f"t.reviewer_id=? AND t.project_id IN ({marks})", (user["id"], *ids)
+        # 分给我的 + 本项目尚未分配质检员的（领取制项目下送检任务不再「无人可见」）
+        return (f"t.project_id IN ({marks}) AND (t.reviewer_id=? OR COALESCE(t.reviewer_id,0)=0)",
+                (*ids, user["id"]))
     return "1=0", ()
 
 

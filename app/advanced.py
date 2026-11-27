@@ -24,7 +24,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 
-from . import auth, db, ops, workbench
+from . import auth, db, flow, ops, workbench
 from . import ai_local
 
 router = APIRouter()
@@ -722,8 +722,10 @@ def package_rework(pid: int, body: dict, user: dict = Depends(me)):
                         (pkg["project_id"], pkg["name"]))
     reason = str(body.get("reason") or "包级退回")
     for t in tasks:
-        db.execute("UPDATE tasks SET status='rework', rework_count=COALESCE(rework_count,0)+1, updated_at=? WHERE id=?",
-                   (db.now(), t["id"]))
+        if t["status"] not in ("submitted", "review", "review_done", "done", "annotating"):
+            continue  # 未提交 / 已暂停 / 已终止的任务不参与包级退回
+        db.execute("UPDATE tasks SET status='annotating', progress=0, rework_count=COALESCE(rework_count,0)+1,"
+                   " updated_at=? WHERE id=?", (db.now(), t["id"]))
         db.execute(
             "INSERT INTO rework_events(task_id,package_id,scope,reason,actor_id,created_at) VALUES(?,?,?,?,?,?)",
             (t["id"], pid, "package", reason, user["id"], db.now()),

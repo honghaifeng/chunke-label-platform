@@ -20,7 +20,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 
-from . import auth, db
+from . import auth, db, flow
 
 router = APIRouter()
 
@@ -782,6 +782,12 @@ def claim_tasks(body: dict, user: dict = Depends(me)):
         if not t:
             skipped.append({"id": tid, "reason": "任务不存在"})
             continue
+        if t["assignee_id"] == user["id"] and t["status"] in ("pending", "annotating"):
+            # 已指派给我的任务：「领取」即直接开工，不再报「已被他人领取」
+            if t["status"] == "pending":
+                flow.transition(tid, "annotating", frm=("pending",))
+            claimed.append(tid)
+            continue
         if t["status"] != "pending" or t["assignee_id"]:
             skipped.append({"id": tid, "reason": "已被他人领取或不在待领取状态"})
             continue
@@ -882,12 +888,17 @@ def package_detail(pkg_id: int, user: dict = Depends(me)):
     return pkg
 
 
+def _assert_manage(user: dict, task: dict) -> None:
+    if not (auth.is_admin(user) or user["platform_role"] in ("tenant_admin", "project_manager")
+            or auth.project_role(user, task["project_id"]) == "manager"):
+        raise HTTPException(403, "仅项目管理者可暂停 / 恢复 / 终止任务")
+
+
 @router.post("/api/tasks/{tid}/pause")
 def pause_task(tid: int, user: dict = Depends(me)):
     task = _task(tid, user)
-    if task["status"] in ("done", "ended"):
-        raise HTTPException(400, "任务已结束，无法暂停")
-    db.execute("UPDATE tasks SET status='paused',paused_at=?,updated_at=? WHERE id=?", (db.now(), db.now(), tid))
+    _assert_manage(user, task)
+    flow.transition(tid, "paused", sets={"paused_at": db.now(), "paused_from": task["status"]})
     db.notify(task["assignee_id"], "任务已暂停", task["name"], "pause", f"#/annotate/{tid}")
     db.log(user["id"], "pause_task", f"task:{tid}")
     return {"ok": True}
@@ -896,7 +907,10 @@ def pause_task(tid: int, user: dict = Depends(me)):
 @router.post("/api/tasks/{tid}/resume")
 def resume_task(tid: int, user: dict = Depends(me)):
     task = _task(tid, user)
-    db.execute("UPDATE tasks SET status='annotating',paused_at=NULL,updated_at=? WHERE id=?", (db.now(), tid))
+    _assert_manage(user, task)
+    # 恢复到暂停前的状态，而不是一律打回「标注中」
+    back = task.get("paused_from") or "annotating"
+    flow.transition(tid, back, frm=("paused",), sets={"paused_at": None, "paused_from": None})
     db.notify(task["assignee_id"], "任务已恢复", task["name"], "resume", f"#/annotate/{tid}")
     db.log(user["id"], "resume_task", f"task:{tid}")
     return {"ok": True}
@@ -905,9 +919,8 @@ def resume_task(tid: int, user: dict = Depends(me)):
 @router.post("/api/tasks/{tid}/end")
 def end_task(tid: int, body: dict | None = None, user: dict = Depends(me)):
     task = _task(tid, user)
-    if not (auth.is_admin(user) or auth.project_role(user, task["project_id"]) == "manager"):
-        raise HTTPException(403, "仅项目管理者可结束任务")
-    db.execute("UPDATE tasks SET status='ended',ended_at=?,updated_at=? WHERE id=?", (db.now(), db.now(), tid))
+    _assert_manage(user, task)
+    flow.transition(tid, "ended", sets={"ended_at": db.now()})
     db.notify(task["assignee_id"], "任务已结束", task["name"], "end", f"#/tasks")
     db.log(user["id"], "end_task", f"task:{tid}", (body or {}).get("reason") or "")
     return {"ok": True}

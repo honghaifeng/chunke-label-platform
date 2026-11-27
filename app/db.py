@@ -789,6 +789,7 @@ def init_db() -> None:
         _ensure_column(conn, "tasks", "package_id", "INTEGER")
         _ensure_column(conn, "tasks", "progress", "INTEGER NOT NULL DEFAULT 0")
         _ensure_column(conn, "tasks", "paused_at", "TEXT")
+        _ensure_column(conn, "tasks", "paused_from", "TEXT")
         _ensure_column(conn, "tasks", "ended_at", "TEXT")
         _ensure_column(conn, "tasks", "source", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(conn, "annotations", "source", "TEXT NOT NULL DEFAULT 'manual'")

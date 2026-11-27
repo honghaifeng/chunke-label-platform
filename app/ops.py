@@ -830,9 +830,15 @@ def v1_update_task(task_id: int, body: dict, key: dict = Depends(enterprise.v1_k
     task = enterprise._v1_task(task_id)
     if task["project_id"] not in _v1_ids(key):
         raise HTTPException(403, "密钥无权访问该任务")
+    status = body.get("status") or task["status"]
+    if status != task["status"]:
+        from . import flow
+        if status not in flow.ALLOWED_FROM:
+            raise HTTPException(400, f"不支持通过 PATCH 变更为状态 {status}")
+        flow.transition(task_id, status)
     db.execute(
         "UPDATE tasks SET name=?,status=?,priority=?,batch=?,assignee_id=?,reviewer_id=?,updated_at=? WHERE id=?",
-        (body.get("name") or task["name"], body.get("status") or task["status"], body.get("priority") or task["priority"],
+        (body.get("name") or task["name"], status, body.get("priority") or task["priority"],
          body.get("batch", task["batch"]), body.get("assignee_id", task["assignee_id"]),
          body.get("reviewer_id", task["reviewer_id"]), db.now(), task_id),
     )

@@ -14,7 +14,7 @@ from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Upload
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import advanced, auth, db, editing, enterprise, extras, ops, prelabel, serviceops, workbench
+from . import advanced, auth, db, editing, enterprise, extras, flow, ops, prelabel, serviceops, workbench
 
 BASE_DIR = db.BASE_DIR
 STATIC_DIR = os.path.join(BASE_DIR, "app", "static")
@@ -60,6 +60,7 @@ def _startup() -> None:
     db.init_db()
     extras.init_schema()
     advanced.init_schema()
+    flow.migrate()
     advanced.seed_demo_v4()
     editing.seed()
 
@@ -472,7 +473,17 @@ def task_detail(tid: int, user: dict = Depends(me)):
 
 @app.post("/api/tasks/{tid}/assign")
 def assign_task(tid: int, body: dict, user: dict = Depends(me)):
-    task = _get_task(tid, user)
+    return _assign_one(_get_task(tid, user), user, body)
+
+
+@app.post("/api/tasks/batch-assign")
+def batch_assign(body: dict, user: dict = Depends(me)):
+    """批量分派：逐条走与单条相同的成员角色校验与状态流转。"""
+    return _batch(body, user, _assign_one)
+
+
+def _assign_one(task: dict, user: dict, body: dict) -> dict:
+    tid = task["id"]
     if not (
         auth.is_admin(user)
         or auth.project_role(user, task["project_id"]) == "manager"
@@ -505,6 +516,14 @@ def assign_task(tid: int, body: dict, user: dict = Depends(me)):
         "UPDATE tasks SET assignee_id=?, reviewer_id=?, updated_at=? WHERE id=?",
         (assignee, reviewer, db.now(), tid),
     )
+    if assignee and task["status"] == "pending":
+        # 指派即进入「标注中」：不再出现「已指派却仍显示待领取、领取按钮又报错」的矛盾
+        flow.transition(tid, "annotating", frm=("pending",))
+    elif not assignee and task["status"] == "annotating" and not db.row(
+            "SELECT 1 ok FROM annotations WHERE task_id=? LIMIT 1", (tid,)):
+        # 取消指派且尚未开工：退回任务大厅
+        db.execute("UPDATE tasks SET status='pending', updated_at=? WHERE id=? AND status='annotating'",
+                   (db.now(), tid))
     if assignee and assignee != task["assignee_id"]:
         db.notify(assignee, "收到新任务", f"{task['project_name']} · {task['name']}", "assign", f"#/annotate/{tid}")
     db.log(user["id"], "assign_task", f"task:{tid}", f"assignee:{assignee or 0} reviewer:{reviewer or 0}")
@@ -814,8 +833,8 @@ def save_annotation(tid: int, body: dict, user: dict = Depends(me)):
         or auth.project_role(user, task["project_id"]) == "manager"
     ):
         raise HTTPException(403, "仅任务标注员可保存标注")
-    if task["status"] in ("submitted", "review", "review_done", "done", "appeal"):
-        raise HTTPException(400, "当前任务状态不可修改标注")
+    if task["status"] not in flow.EDITABLE:
+        raise HTTPException(400, f"任务「{flow.STATUS_LABEL.get(task['status'], task['status'])}」，当前不可修改标注")
     payload = body.get("payload") or {}
     if task.get("modality") == editing.MODALITY:
         # 图像编辑指令：保存时归一化结构，提交时再做硬校验
@@ -970,30 +989,30 @@ def submit_annotation(tid: int, body: dict, user: dict = Depends(me)):
         )
     ann = db.row("SELECT * FROM annotations WHERE task_id=? ORDER BY id DESC LIMIT 1", (tid,))
     if not ann:
-        raise HTTPException(400, "请先保存标注草稿")
+        # 未手动保存也可直接提交：以提交内容建立草稿，避免「请先保存」的无效往返
+        aid = db.execute(
+            "INSERT INTO annotations(task_id,user_id,payload,prelabel,status,version,created_at,updated_at)"
+            " VALUES(?,?,?,?,?,?,?,?)",
+            (tid, user["id"], json.dumps(payload, ensure_ascii=False), "{}", "draft", 1, db.now(), db.now()),
+        )
+        ann = db.row("SELECT * FROM annotations WHERE id=?", (aid,))
     wf, policy = _task_qc_policy(task)
     required, sample, sample_reason = extras.sampling_decision(task, policy)
-    db.execute(
-        "UPDATE annotations SET payload=?, status='submitted', version=version+1, updated_at=? WHERE id=?",
-        (json.dumps(payload, ensure_ascii=False), db.now(), ann["id"]),
-    )
     if required:
-        db.execute(
-            "UPDATE tasks SET status='submitted', qc_required=1, qc_round=qc_round+1, updated_at=? WHERE id=?",
-            (db.now(), tid),
-        )
+        flow.transition(tid, "submitted", sets={"qc_required": 1, "qc_round": (task.get("qc_round") or 0) + 1})
+        flow.ensure_reviewer(task)
     else:
-        db.execute(
-            "UPDATE annotations SET status='approved', updated_at=? WHERE id=?", (db.now(), ann["id"])
-        )
+        flow.transition(tid, "review_done", frm=flow.EDITABLE,
+                        sets={"qc_required": 0, "qc_round": (task.get("qc_round") or 0) + 1, "progress": 90})
+    db.execute(
+        "UPDATE annotations SET payload=?, status=?, version=version+1, updated_at=? WHERE id=?",
+        (json.dumps(payload, ensure_ascii=False), "submitted" if required else "approved", db.now(), ann["id"]),
+    )
+    if not required:
         db.execute(
             "INSERT INTO qc_records(task_id,annotation_id,reviewer_id,result,score,comment,created_at)"
             " VALUES(?,?,?,?,?,?,?)",
             (tid, ann["id"], user["id"], "auto_approved", 100, f"按抽审策略自动通过（{sample_reason}）", db.now()),
-        )
-        db.execute(
-            "UPDATE tasks SET status='review_done', qc_required=0, qc_round=qc_round+1, updated_at=? WHERE id=?",
-            (db.now(), tid),
         )
     db.log(
         user["id"],
@@ -1012,107 +1031,99 @@ def submit_annotation(tid: int, body: dict, user: dict = Depends(me)):
     }
 
 
-@app.post("/api/tasks/batch-review")
-def batch_review(body: dict, user: dict = Depends(me)):
-    """批量质检：逐任务套用与单条 review 相同的状态与记录逻辑。"""
-    if user["platform_role"] not in ("platform_admin", "reviewer", "project_manager"):
+def _can_review(user: dict, task: dict) -> bool:
+    return user["platform_role"] in ("platform_admin", "reviewer", "project_manager") or auth.project_role(
+        user, task["project_id"]) in ("reviewer", "manager")
+
+
+def _can_accept(user: dict, task: dict) -> bool:
+    return bool(
+        auth.is_admin(user)
+        or user["platform_role"] in ("tenant_admin", "project_manager")
+        or auth.project_role(user, task["project_id"]) in ("manager", "acceptor")
+        or db.row("SELECT 1 ok FROM task_roles WHERE task_id=? AND user_id=? AND role='acceptor'", (task["id"], user["id"]))
+    )
+
+
+def _review_one(task: dict, user: dict, body: dict) -> dict:
+    """单条与批量质检共用：校验 → 编辑类硬校验 → 状态机流转 + 记录 + 通知 + 升级。"""
+    if not _can_review(user, task):
         raise HTTPException(403, "仅质检员可执行质检")
-    ids = [int(x) for x in (body.get("task_ids") or [])][:100]
-    if not ids:
-        raise HTTPException(400, "请选择要批量处理的任务")
     result = body.get("result") or ""
     if result not in ("approved", "rejected"):
         raise HTTPException(400, "质检结论必须为 approved 或 rejected")
+    ann = db.row("SELECT * FROM annotations WHERE task_id=? ORDER BY id DESC LIMIT 1", (task["id"],))
+    if not ann or ann["status"] not in ("submitted", "approved"):
+        raise HTTPException(400, "标注尚未提交质检")
+    if task["status"] not in ("submitted", "review"):
+        raise HTTPException(400, "当前任务状态不可质检")
+    if result == "approved" and task.get("modality") == editing.MODALITY:
+        editing.assert_valid(json.loads(ann["payload"] or "{}"), task["id"])
     score = float(body.get("score") or 0)
+    dims = body.get("dims") or {}
+    if dims:
+        try:
+            dims = {k: float(v) for k, v in dims.items() if v is not None}
+        except (TypeError, ValueError):
+            raise HTTPException(400, "维度评分格式错误")
+        if dims and not score:
+            score = round(sum(dims.values()) / len(dims), 1)
+    _, policy = _task_qc_policy(task)
+    out = flow.apply_review(
+        task, ann, user["id"], result, score=score, comment=(body.get("comment") or "").strip(),
+        error_types=body.get("error_types"), dims=dims, item_index=int(body.get("item_index", -1)), policy=policy,
+    )
+    db.log(user["id"], "review", f"task:{task['id']}",
+           f"{result} {score}" + (" · 超返修上限升级" if out["escalated"] else ""))
+    return out
+
+
+def _accept_one(task: dict, user: dict, body: dict) -> str:
+    if not _can_accept(user, task):
+        raise HTTPException(403, "仅验收员可执行验收")
+    if task["status"] != "review_done":
+        raise HTTPException(400, "任务不在待验收状态")
+    result = body.get("result") or ""
+    if result not in ("approved", "rejected"):
+        raise HTTPException(400, "验收结论必须为 approved 或 rejected")
+    if result == "approved" and task.get("modality") == editing.MODALITY:
+        ann = db.row("SELECT payload FROM annotations WHERE task_id=? ORDER BY updated_at DESC, id DESC LIMIT 1",
+                     (task["id"],))
+        if not ann:
+            raise HTTPException(400, "任务尚无标注结果，无法验收")
+        editing.assert_valid(json.loads(ann["payload"] or "{}"), task["id"])
     comment = (body.get("comment") or "").strip()
-    error_types = [x for x in (body.get("error_types") or []) if isinstance(x, str)]
+    score = body.get("score")
+    nxt = flow.apply_accept(task, user["id"], result, score=float(score) if score not in (None, "") else None,
+                            comment=comment, target=body.get("target") or "annotating")
+    db.log(user["id"], "accept", f"task:{task['id']}", f"{result}" + (f" · {comment[:60]}" if comment else ""))
+    return nxt
+
+
+def _batch(body: dict, user: dict, fn) -> dict:
+    ids = [int(x) for x in (body.get("task_ids") or [])][:100]
+    if not ids:
+        raise HTTPException(400, "请选择要批量处理的任务")
     done, failed = [], []
     for tid in ids:
         try:
-            task = _get_task(tid, user)
-            if user["platform_role"] not in ("platform_admin", "reviewer", "project_manager") and auth.project_role(
-                user, task["project_id"]
-            ) != "reviewer":
-                failed.append({"id": tid, "reason": "无质检权限"})
-                continue
-            ann = db.row("SELECT * FROM annotations WHERE task_id=? ORDER BY id DESC LIMIT 1", (tid,))
-            if not ann or ann["status"] not in ("submitted", "approved") or task["status"] not in ("submitted", "review"):
-                failed.append({"id": tid, "reason": "状态不可质检"})
-                continue
-            _, policy = _task_qc_policy(task)
-            if result == "rejected" and policy.get("require_comment") and not comment:
-                failed.append({"id": tid, "reason": "该流程要求返修时填写质检意见"})
-                continue
-            db.execute(
-                "INSERT INTO qc_records(task_id,annotation_id,reviewer_id,result,score,comment,error_types,created_at)"
-                " VALUES(?,?,?,?,?,?,?,?)",
-                (tid, ann["id"], user["id"], result, score, comment, json.dumps(error_types, ensure_ascii=False), db.now()),
-            )
-            if result == "approved":
-                db.execute("UPDATE annotations SET status='approved', updated_at=? WHERE id=?", (db.now(), ann["id"]))
-                db.execute("UPDATE tasks SET status='review_done', progress=90, updated_at=? WHERE id=?", (db.now(), tid))
-                db.notify(task["assignee_id"], "任务质检通过", f"{task['name']} · {score} 分 · 待验收", "qc", f"#/annotate/{tid}")
-            else:
-                db.execute("UPDATE annotations SET status='rejected', updated_at=? WHERE id=?", (db.now(), ann["id"]))
-                reworks = (task.get("rework_count") or 0) + 1
-                db.execute(
-                    "UPDATE tasks SET status='annotating', rework_count=?, updated_at=? WHERE id=?",
-                    (reworks, db.now(), tid),
-                )
-                db.notify(task["assignee_id"], "任务需要返修", f"{task['name']} · {comment[:60] or '请按质检意见修改'}", "rework", f"#/annotate/{tid}")
-            db.log(user["id"], "batch_review", f"task:{tid}", f"{result} {score}")
+            fn(_get_task(tid, user), user, body)
             done.append(tid)
         except HTTPException as e:
             failed.append({"id": tid, "reason": e.detail})
     return {"ok": True, "done": done, "failed": failed}
+
+
+@app.post("/api/tasks/batch-review")
+def batch_review(body: dict, user: dict = Depends(me)):
+    """批量质检：逐条走与单条完全相同的 _review_one。"""
+    return _batch(body, user, _review_one)
 
 
 @app.post("/api/tasks/batch-accept")
 def batch_accept(body: dict, user: dict = Depends(me)):
-    """批量验收：通过或驳回（驳回统一原因 + 目标阶段）。"""
-    ids = [int(x) for x in (body.get("task_ids") or [])][:100]
-    if not ids:
-        raise HTTPException(400, "请选择要批量处理的任务")
-    result = body.get("result") or ""
-    if result not in ("approved", "rejected"):
-        raise HTTPException(400, "验收结论必须为 approved 或 rejected")
-    comment = (body.get("comment") or "").strip()
-    score = float(body.get("score") or (100 if result == "approved" else 0))
-    done, failed = [], []
-    for tid in ids:
-        try:
-            task = _get_task(tid, user)
-            if not (
-                auth.is_admin(user)
-                or user["platform_role"] in ("tenant_admin", "project_manager")
-                or auth.project_role(user, task["project_id"]) in ("manager", "acceptor")
-                or db.row("SELECT 1 ok FROM task_roles WHERE task_id=? AND user_id=? AND role='acceptor'", (tid, user["id"]))
-            ):
-                failed.append({"id": tid, "reason": "无验收权限"})
-                continue
-            if task["status"] != "review_done":
-                failed.append({"id": tid, "reason": "不在待验收状态"})
-                continue
-            db.execute(
-                "INSERT INTO acceptance_records(task_id,acceptor_id,result,score,comment,created_at) VALUES(?,?,?,?,?,?)",
-                (tid, user["id"], result, score, comment, db.now()),
-            )
-            if result == "approved":
-                db.execute("UPDATE tasks SET status='done', progress=100, updated_at=? WHERE id=?", (db.now(), tid))
-                db.notify(task["assignee_id"], "任务验收通过", f"{task['name']} · 已交付", "accept", f"#/annotate/{tid}")
-            else:
-                next_status = "review" if body.get("target") == "review" else "annotating"
-                db.execute(
-                    "UPDATE tasks SET status=?, progress=0, rework_count=rework_count+1, updated_at=? WHERE id=?",
-                    (next_status, db.now(), tid),
-                )
-                who = task["reviewer_id"] if next_status == "review" else task["assignee_id"]
-                db.notify(who, "任务验收驳回", f"{task['name']} · {comment[:60] or '请按验收意见整改'}", "rework", f"#/annotate/{tid}")
-            db.log(user["id"], "batch_accept", f"task:{tid}", f"{result} {score}")
-            done.append(tid)
-        except HTTPException as e:
-            failed.append({"id": tid, "reason": e.detail})
-    return {"ok": True, "done": done, "failed": failed}
+    """批量验收：逐条走与单条完全相同的 _accept_one。"""
+    return _batch(body, user, _accept_one)
 
 
 @app.get("/api/qc")
@@ -1166,98 +1177,8 @@ def quality_error_types(user: dict = Depends(me)):
 
 @app.post("/api/tasks/{tid}/review")
 def review(tid: int, body: dict, user: dict = Depends(me)):
-    task = _get_task(tid, user)
-    if user["platform_role"] not in ("platform_admin", "reviewer", "project_manager") and auth.project_role(
-        user, task["project_id"]
-    ) != "reviewer":
-        raise HTTPException(403, "仅质检员可执行质检")
-    result = body.get("result") or ""
-    if result not in ("approved", "rejected"):
-        raise HTTPException(400, "质检结论必须为 approved 或 rejected")
-    ann = db.row("SELECT * FROM annotations WHERE task_id=? ORDER BY id DESC LIMIT 1", (tid,))
-    if not ann:
-        raise HTTPException(400, "任务尚未提交标注")
-    if ann["status"] not in ("submitted", "approved"):
-        raise HTTPException(400, "标注尚未提交质检")
-    if task["status"] not in ("submitted", "review"):
-        raise HTTPException(400, "当前任务状态不可质检")
-    if result == "approved" and task.get("modality") == editing.MODALITY:
-        editing.assert_valid(json.loads(ann["payload"] or "{}"), tid)
-    score = float(body.get("score") or 0)
-    dims = body.get("dims") or {}
-    item_index = int(body.get("item_index", -1))
-    if dims:
-        try:
-            valid = {k: float(v) for k, v in dims.items() if v is not None}
-        except (TypeError, ValueError):
-            raise HTTPException(400, "维度评分格式错误")
-        if valid and not score:
-            score = round(sum(valid.values()) / len(valid), 1)
-        dims = valid
-    _, policy = _task_qc_policy(task)
-    comment = (body.get("comment") or "").strip()
-    if result == "rejected" and policy.get("require_comment") and not comment:
-        raise HTTPException(400, "该流程要求返修时填写质检意见")
-    error_types = body.get("error_types") or []
-    if not isinstance(error_types, list):
-        error_types = []
-    allowed_errors = {"漏标", "错标", "框选偏差", "标签错误", "属性错误", "其他"}
-    error_types = [x for x in error_types if isinstance(x, str) and x in allowed_errors]
-    db.execute(
-        "INSERT INTO qc_records(task_id,annotation_id,reviewer_id,result,score,comment,dims,item_index,error_types,created_at)"
-        " VALUES(?,?,?,?,?,?,?,?,?,?)",
-        (tid, ann["id"], user["id"], result, score, comment, json.dumps(dims, ensure_ascii=False), item_index,
-         json.dumps(error_types, ensure_ascii=False), db.now()),
-    )
-    if result == "approved":
-        db.execute(
-            "UPDATE annotations SET status='approved', updated_at=? WHERE id=?", (db.now(), ann["id"])
-        )
-        db.execute(
-            "UPDATE tasks SET status='review_done', progress=90, updated_at=? WHERE id=?",
-            (db.now(), tid),
-        )
-        escalated = False
-        db.notify(task["assignee_id"], "任务质检通过", f"{task['name']} · {score} 分 · 待验收", "qc", f"#/annotate/{tid}")
-    else:
-        db.execute(
-            "UPDATE annotations SET status='rejected', updated_at=? WHERE id=?", (db.now(), ann["id"])
-        )
-        reworks = (task.get("rework_count") or 0) + 1
-        escalated = reworks > int(policy.get("max_rework") or 99)
-        db.execute(
-            "UPDATE tasks SET status='annotating', rework_count=?, priority=? , updated_at=? WHERE id=?",
-            (reworks, "high" if escalated else task.get("priority") or "normal", db.now(), tid),
-        )
-        db.notify(
-            task["assignee_id"], "任务需要返修",
-            f"{task['name']} · {comment[:60] or '请按质检意见修改'}", "rework", f"#/annotate/{tid}",
-        )
-        if escalated:
-            # 超返修上限升级：同步告警项目经理/负责人，避免任务卡在返修循环
-            managers = db.rows(
-                "SELECT user_id FROM project_members WHERE project_id=? AND project_role='manager'",
-                (task["project_id"],),
-            ) or []
-            owner = db.row("SELECT owner_id FROM projects WHERE id=?", (task["project_id"],))
-            recipients = {m["user_id"] for m in managers}
-            if owner and owner.get("owner_id"):
-                recipients.add(owner["owner_id"])
-            recipients.discard(user["id"])
-            recipients.discard(task["assignee_id"])
-            for mid in recipients:
-                db.notify(
-                    mid, "任务返修超次升级",
-                    f"{task['name']} · 已返修 {reworks} 次（上限 {int(policy.get('max_rework') or 99)}），请介入处理",
-                    "rework", f"#/annotate/{tid}",
-                )
-    db.log(
-        user["id"],
-        "review",
-        f"task:{tid}",
-        f"{result} {score}" + (" · 超返修上限升级" if escalated else ""),
-    )
-    return {"ok": True, "escalated": escalated, "max_rework": policy.get("max_rework")}
+    out = _review_one(_get_task(tid, user), user, body)
+    return {"ok": True, **out}
 
 
 # ---------------------------------------------------------------------------
@@ -1296,67 +1217,7 @@ def acceptance_queue(user: dict = Depends(me)):
 
 @app.post("/api/tasks/{tid}/accept")
 def accept_task(tid: int, body: dict, user: dict = Depends(me)):
-    task = _get_task(tid, user)
-    project_ok = auth.project_role(user, task["project_id"]) in ("manager", "acceptor")
-    task_ok = db.row(
-        "SELECT 1 ok FROM task_roles WHERE task_id=? AND user_id=? AND role='acceptor'",
-        (tid, user["id"]),
-    )
-    if not (
-        auth.is_admin(user)
-        or user["platform_role"] in ("tenant_admin", "project_manager")
-        or project_ok
-        or task_ok
-    ):
-        raise HTTPException(403, "仅验收员可执行验收")
-    if task["status"] not in ("review_done", "done"):
-        raise HTTPException(400, "任务尚未进入验收阶段")
-    result = body.get("result") or ""
-    if result not in ("approved", "rejected"):
-        raise HTTPException(400, "验收结论必须为 approved 或 rejected")
-    if result == "approved" and task.get("modality") == editing.MODALITY:
-        ann = db.row(
-            "SELECT payload FROM annotations WHERE task_id=? ORDER BY updated_at DESC, id DESC LIMIT 1",
-            (tid,),
-        )
-        if not ann:
-            raise HTTPException(400, "任务尚无标注结果，无法验收")
-        editing.assert_valid(json.loads(ann["payload"] or "{}"), tid)
-    comment = (body.get("comment") or "").strip()
-    score = float(body.get("score") or (100 if result == "approved" else 0))
-    db.execute(
-        "INSERT INTO acceptance_records(task_id,acceptor_id,result,score,comment,created_at)"
-        " VALUES(?,?,?,?,?,?)",
-        (tid, user["id"], result, score, comment, db.now()),
-    )
-    if result == "approved":
-        db.execute(
-            "UPDATE tasks SET status='done', progress=100, updated_at=? WHERE id=?", (db.now(), tid)
-        )
-        db.notify(task["assignee_id"], "任务验收通过", f"{task['name']} · 已交付", "accept", f"#/annotate/{tid}")
-        next_status = "done"
-    else:
-        next_status = "review" if body.get("target") == "review" else "annotating"
-        db.execute(
-            "UPDATE tasks SET status=?, progress=0, rework_count=rework_count+1, updated_at=? WHERE id=?",
-            (next_status, db.now(), tid),
-        )
-        if next_status == "review":
-            # 仅需复检：通知质检员重新质检，标注员无需重标
-            db.notify(
-                task["reviewer_id"], "任务验收驳回 · 需复检",
-                f"{task['name']} · {comment[:60] or '请按验收意见复核'}", "rework", f"#/annotate/{tid}",
-            )
-        else:
-            db.notify(
-                task["assignee_id"], "任务验收驳回",
-                f"{task['name']} · {comment[:60] or '请按验收意见整改'}", "rework", f"#/annotate/{tid}",
-            )
-    db.log(
-        user["id"], "accept", f"task:{tid}",
-        f"{result} {score}" + (f" · {comment[:60]}" if comment else ""),
-    )
-    return {"ok": True, "status": next_status}
+    return {"ok": True, "status": _accept_one(_get_task(tid, user), user, body)}
 
 
 # ---------------------------------------------------------------------------
@@ -1482,7 +1343,7 @@ def appeal_task(tid: int, body: dict, user: dict = Depends(me)):
         "INSERT INTO appeal_records(task_id,applicant_id,reason,status,created_at) VALUES(?,?,?,'pending',?)",
         (tid, user["id"], reason, db.now()),
     )
-    db.execute("UPDATE tasks SET status='appeal', updated_at=? WHERE id=?", (db.now(), tid))
+    flow.transition(tid, "appeal")
     managers = db.rows(
         "SELECT user_id FROM project_members WHERE project_id=? AND project_role='manager'",
         (task["project_id"],),
@@ -1537,10 +1398,11 @@ def arbitrate(aid: int, body: dict, user: dict = Depends(me)):
         (result, user["id"], comment, db.now(), aid),
     )
     if result == "overturned":
-        db.execute("UPDATE tasks SET status='done', progress=100, updated_at=? WHERE id=?", (db.now(), task["id"]))
-        db.notify(task["assignee_id"], "申诉改判通过", f"{task['name']} · 仲裁结论：通过", "accept", f"#/annotate/{task['id']}")
+        # 改判后回到待验收，由验收员重新确认交付，保留完整验收记录
+        flow.transition(task["id"], "review_done", frm=("appeal",), sets={"progress": 90})
+        db.notify(task["assignee_id"], "申诉改判通过", f"{task['name']} · 已回到待验收", "accept", f"#/annotate/{task['id']}")
     else:
-        db.execute("UPDATE tasks SET status='annotating', progress=0, updated_at=? WHERE id=?", (db.now(), task["id"]))
+        flow.transition(task["id"], "annotating", frm=("appeal",), sets={"progress": 0})
         db.notify(task["assignee_id"], "申诉未获支持", f"{task['name']} · {comment[:60] or '请按质检意见继续返修'}", "rework", f"#/annotate/{task['id']}")
     db.log(user["id"], "arbitrate", f"task:{task['id']}", f"{result} {comment[:60]}")
     return {"ok": True, "result": result}
