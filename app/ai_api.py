@@ -45,6 +45,24 @@ def ai_status(user: dict = Depends(me)):
     return {"items": ai_builtin.status() + ai_local.ai_status(), "models": ai_builtin.models_status()}
 
 
+@router.post("/api/ai/llm/test")
+def llm_test(body: dict | None = None, user: dict = Depends(me)):
+    """大模型连通性测试：发一条极短消息，返回模型回复与耗时。"""
+    from . import ai_local
+    import time
+    ai_local.llm_reset_cache()
+    svc = ai_local.llm_service()
+    if not svc:
+        raise HTTPException(400, "尚未配置大模型服务")
+    started = time.time()
+    try:
+        reply = ai_local.llm_chat([{"role": "user", "content": "请只回复两个字：你好"}], temperature=0, timeout=30)
+    except Exception as exc:
+        raise HTTPException(502, f"连接失败：{str(exc)[:200]}")
+    return {"ok": True, "model": svc["model"], "base": svc["base"], "reply": reply.strip()[:80],
+            "elapsed_ms": int((time.time() - started) * 1000)}
+
+
 @router.get("/api/tasks/{tid}/points")
 def task_points(tid: int, max_points: int = 60000, user: dict = Depends(me)):
     """把任务媒体（.bin/.pcd/.ply/.txt）解析为点数组，供点云工作台直接加载。"""

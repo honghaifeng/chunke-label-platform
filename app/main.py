@@ -1762,15 +1762,25 @@ def get_settings(user: dict = Depends(me)):
     data = {r["key"]: r["value"] for r in db.rows("SELECT key,value FROM settings")}
     data["worker_ready"] = prelabel.worker_ready()
     data["engines"] = prelabel.engine_status()
+    key = data.pop("operator.llm.key", "") or ""
+    data["llm"] = {"url": data.get("operator.llm.url") or "", "model": data.get("operator.llm.model") or "",
+                   "key_set": bool(key), "key_mask": (key[:6] + "…" + key[-4:]) if len(key) > 12 else ("已设置" if key else "")}
     return data
 
 
 @app.post("/api/settings")
 def save_settings(body: dict, user: dict = Depends(me)):
     auth.require(user, "platform_admin")
-    for key in ("hotwords", "spk_num", "auto_prelabel", "asr_engine"):
+    for key in ("hotwords", "spk_num", "auto_prelabel", "asr_engine", "operator.llm.url", "operator.llm.model"):
         if key in body:
-            db.execute("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)", (key, str(body[key])))
+            db.execute("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)", (key, str(body[key]).strip()))
+    # 密钥：留空表示不改；传 "" 以外的值才覆盖；返回给前端时只给掩码
+    if body.get("operator.llm.key"):
+        db.execute("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)", ("operator.llm.key", str(body["operator.llm.key"]).strip()))
+    if body.get("operator.llm.clear_key"):
+        db.execute("DELETE FROM settings WHERE key='operator.llm.key'")
+    from . import ai_local
+    ai_local.llm_reset_cache()
     db.log(user["id"], "save_settings", "system", ",".join(body.keys()))
     return {"ok": True}
 

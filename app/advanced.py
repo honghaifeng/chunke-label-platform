@@ -979,7 +979,7 @@ def _operator_catalog() -> list[dict]:
     cfg = {r["name"]: r for r in rows}
     out = []
     for key, label in OP_LABELS.items():
-        url = ops.get_setting(f"operator.{key}.url")
+        url = ops.get_setting(f"operator.{key}.url") if key != "llm" else ""
         out.append({"key": key, "label": label, "external_url": url,
                     "provider": "external" if url else "builtin",
                     "configured": bool(url) or key in ("sam", "track", "qa", "open_vocab", "asr"),
@@ -1463,7 +1463,8 @@ def run_operator(body: dict, user: dict = Depends(me)):
     tid = int(body.get("task_id") or 0)
     task = _task(tid, user)
     data = body.get("input") or {}
-    url = ops.get_setting(f"operator.{key}.url")
+    # operator.llm.url 是大模型服务地址（OpenAI 兼容），不是通用外部算子端点，llm 算子始终走内置实现
+    url = ops.get_setting(f"operator.{key}.url") if key != "llm" else ""
     started = time.time()
     if url:
         try:

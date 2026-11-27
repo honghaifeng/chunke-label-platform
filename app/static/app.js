@@ -699,7 +699,7 @@ function bindAssistant() {
     panel.style.display = panel.style.display === 'none' ? 'flex' : 'none';
     $('#ai-ctx').textContent = tid() ? `任务 #${tid()}` : '未在任务页';
     if (panel.style.display === 'flex' && !$('#ai-msgs').children.length) {
-      $('#ai-msgs').innerHTML = '<div class="hint">我是标注助手，能基于当前任务的规范条文与历史质检意见回答问题。配置 operator.llm.url 后可接入大模型。</div>';
+      $('#ai-msgs').innerHTML = '<div class="hint">我是标注助手，能基于当前任务的规范条文与历史质检意见回答问题。</div>';
     }
   };
   $('#ai-close').onclick = () => { panel.style.display = 'none'; };
@@ -5268,7 +5268,7 @@ async function pageSettings() {
             </div>
             <div class="divider"></div>
             <button class="btn primary" id="set-save" ${isAdmin ? '' : 'disabled'}>保存配置</button>
-            <span class="hint" style="margin-left:10px">模型路径：/Volumes/ORICO/voice-ai/models</span>
+            <span class="hint" style="margin-left:10px">内置引擎模型目录：data/models（YOLOv8n、SenseVoice、Silero VAD）</span>
           </div></div>
         <div class="card"><div class="card-head"><h3 class="card-title">操作审计</h3><span class="card-sub">最近 60 条</span></div>
           <div class="card-body audit" style="max-height:300px;overflow:auto">
@@ -5280,21 +5280,37 @@ async function pageSettings() {
           <div>${cfg.engines.map((e) => `<div class="engine"><i class="dot ${e.online ? 'online' : 'offline'}"></i>
             <div class="engine-info"><b>${esc(e.name)}</b><span>${esc(e.desc)}</span></div>
             <a href="${esc(e.url)}" target="_blank" rel="noreferrer">${e.online ? '打开' : '离线'}</a></div>`).join('')}</div></div>
-        <div class="card"><div class="card-head"><h3 class="card-title">本地模型</h3></div>
+        <div class="card"><div class="card-head"><h3 class="card-title">大模型服务</h3><span class="card-sub">${cfg.llm && cfg.llm.url ? '云端 OpenAI 兼容接口' : '未配置'}</span></div>
           <div class="card-body">
-            <div class="kv"><span>中文 ASR</span><b>Paraformer-large</b></div>
-            <div class="kv"><span>多语种 / 情绪</span><b>SenseVoiceSmall</b></div>
-            <div class="kv"><span>端点检测</span><b>FSMN-VAD</b></div>
-            <div class="kv"><span>说话人</span><b>CAM++ + 层次聚类</b></div>
-            <div class="kv"><span>重叠语音</span><b>pyannote seg-3.0 (ONNX)</b></div>
-            <div class="kv"><span>人声分离</span><b>UVR5 MDX</b></div>
-            <div class="hint" style="margin-top:8px">音频预识别在本地 CPU 运行，数据不出内网。</div>
+            <div class="form-grid">
+              <div class="field full"><label>接口地址（填到 /v1 为止）</label><input class="input" id="llm-url" value="${esc((cfg.llm || {}).url || '')}" placeholder="https://api.deepseek.com/v1" ${isAdmin ? '' : 'disabled'}></div>
+              <div class="field"><label>模型</label><input class="input" id="llm-model" value="${esc((cfg.llm || {}).model || '')}" placeholder="deepseek-chat" ${isAdmin ? '' : 'disabled'}></div>
+              <div class="field"><label>API Key ${cfg.llm && cfg.llm.key_set ? `<span class="hint">（已设置 ${esc(cfg.llm.key_mask)}，留空不修改）</span>` : ''}</label><input class="input" id="llm-key" type="password" placeholder="sk-…" autocomplete="new-password" ${isAdmin ? '' : 'disabled'}></div>
+            </div>
+            <div class="hint" style="margin:8px 0">用于 AI 助手问答、文本润色、问答对生成、文档问答。DeepSeek：地址 https://api.deepseek.com/v1，模型 deepseek-chat。密钥只保存在服务器，前端不回显。</div>
+            <button class="btn primary" id="llm-save" ${isAdmin ? '' : 'disabled'}>保存</button>
+            <button class="btn" id="llm-test">测试连接</button>
+            <span class="hint" id="llm-test-out" style="margin-left:8px"></span>
           </div></div>
       </div>
     </div>`;
   mount('settings', '系统设置', content);
   const auto = $('#set-auto');
   auto.onclick = () => auto.classList.toggle('on');
+  $('#llm-save').onclick = async () => {
+    try {
+      await api('/api/settings', { method: 'POST', body: { 'operator.llm.url': $('#llm-url').value.trim(), 'operator.llm.model': $('#llm-model').value.trim(), 'operator.llm.key': $('#llm-key').value.trim() } });
+      toast('大模型配置已保存', 'ok'); pageSettings();
+    } catch (err) { toast(err.message, 'err'); }
+  };
+  $('#llm-test').onclick = async (e) => {
+    e.currentTarget.disabled = true; $('#llm-test-out').textContent = '连接中…';
+    try {
+      const r = await api('/api/ai/llm/test', { method: 'POST', body: {} });
+      $('#llm-test-out').textContent = `${r.model} · ${r.elapsed_ms} ms · 回复「${r.reply}」`;
+    } catch (err) { $('#llm-test-out').textContent = err.message; }
+    e.currentTarget.disabled = false;
+  };
   $('#set-save').onclick = async () => {
     try {
       await api('/api/settings', { method: 'POST', body: {

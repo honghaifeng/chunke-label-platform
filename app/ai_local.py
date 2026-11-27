@@ -27,12 +27,13 @@ def llm_service() -> dict | None:
     if _llm_cache and time.time() - _llm_cache_at < 60:
         return _llm_cache
     svc = None
-    url = (db.row("SELECT value FROM settings WHERE key='operator.llm.url'") or {}).get("value")
-    if not url:
-        url = os.environ.get("CK_LLM_URL") or os.environ.get("CK_OPENAI_BASE_URL")
+    cfg = {r["key"]: r["value"] for r in db.rows("SELECT key,value FROM settings WHERE key LIKE 'operator.llm.%'")}
+    url = cfg.get("operator.llm.url") or os.environ.get("CK_LLM_URL") or os.environ.get("CK_OPENAI_BASE_URL")
     if url:
+        # 云端 OpenAI 兼容服务（DeepSeek / 通义 / OpenAI 等）：base 填到 /v1 为止
         svc = {"kind": "openai", "base": url.rstrip("/"),
-               "model": os.environ.get("CK_LLM_MODEL") or _first_ollama_model() or "qwen3"}
+               "model": cfg.get("operator.llm.model") or os.environ.get("CK_LLM_MODEL") or "deepseek-chat",
+               "key": cfg.get("operator.llm.key") or os.environ.get("CK_LLM_KEY") or ""}
     else:
         model = _first_ollama_model()
         if model:
@@ -57,8 +58,7 @@ def llm_chat(messages: list[dict], temperature: float = 0.3, json_mode: bool = F
              timeout: int = 180) -> str:
     svc = llm_service()
     if not svc:
-        raise RuntimeError("无可用大模型服务：请安装 Ollama 并拉取模型（如 qwen3），"
-                           "或在系统设置填写 operator.llm.url（OpenAI 兼容地址）")
+        raise RuntimeError("无可用大模型服务：请在「系统设置 → 大模型服务」填写 DeepSeek 等 OpenAI 兼容地址与密钥")
     if svc["kind"] == "ollama":
         body = {"model": svc["model"], "messages": messages, "stream": False,
                 "options": {"temperature": temperature}}
@@ -75,11 +75,20 @@ def llm_chat(messages: list[dict], temperature: float = 0.3, json_mode: bool = F
         body["response_format"] = {"type": "json_object"}
     req = urllib.request.Request(
         f"{svc['base'].rstrip('/')}/chat/completions", data=json.dumps(body).encode(),
-        headers={"Content-Type": "application/json", "Authorization": f"Bearer {os.environ.get('CK_LLM_KEY', 'ollama')}"},
+        headers={"Content-Type": "application/json", "Authorization": f"Bearer {svc.get('key') or 'none'}"},
         method="POST")
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        data = json.loads(resp.read().decode())
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode())
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode(errors="ignore")[:200]
+        raise RuntimeError(f"大模型服务返回 {exc.code}：{detail or exc.reason}")
     return (data.get("choices") or [{}])[0].get("message", {}).get("content") or ""
+
+
+def llm_reset_cache() -> None:
+    global _llm_cache, _llm_cache_at
+    _llm_cache, _llm_cache_at = None, 0.0
 
 
 # ---------------------------------------------------------------- OCR（RapidOCR，真实识别）
@@ -191,10 +200,11 @@ def ai_status() -> list[dict]:
     svc = llm_service()
     items = []
     if svc:
-        label = "Ollama · " + svc["model"] if svc["kind"] == "ollama" else "OpenAI 兼容 · " + svc["model"]
+        host = svc["base"].split("//")[-1].split("/")[0]
+        label = "Ollama · " + svc["model"] if svc["kind"] == "ollama" else f"{host} · {svc['model']}"
         items.append({"name": "大模型服务", "desc": label, "kind": "llm", "online": True})
     else:
-        items.append({"name": "大模型服务", "desc": "未检测到：安装 Ollama 或配置 operator.llm.url",
+        items.append({"name": "大模型服务", "desc": "未配置：在系统设置填写 DeepSeek 等云端服务的地址与密钥",
                       "kind": "llm", "online": False})
     items.append({"name": "OCR 识别", "desc": "RapidOCR（ONNX 本地）", "kind": "ocr", "online": ocr_ready()})
     items.append({"name": "图像分割", "desc": "GrabCut / 区域生长（OpenCV）", "kind": "cv", "online": cv_ready()})
