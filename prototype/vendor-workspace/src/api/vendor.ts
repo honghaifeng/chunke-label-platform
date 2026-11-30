@@ -177,6 +177,74 @@ export const vendorApi = {
   updateNode: (pid: number, nid: number, body: { name?: string; tasks?: number; hours?: number; acceptorId?: number | null }) =>
     http.patch<{ ok: boolean; node: any }>(`/api/vendor/projects/${pid}/deliveries/nodes/${nid}`, body),
 
+  // ---- G4：组织设置 / 服务商 / 合作申请 ----
+  orgSettings: () => http.get<{ org: any }>('/api/vendor/org/settings'),
+  saveOrgSettings: (body: { name?: string; description?: string; industry?: string }) =>
+    http.put<{ ok: boolean; org: any }>('/api/vendor/org/settings', body),
+  saveThreshold: (threshold: number) =>
+    http.put<{ ok: boolean; threshold: number }>('/api/vendor/org/settings/threshold', { threshold }),
+  addIp: (body: { ip: string; remark?: string }) =>
+    http.post<{ ok: boolean; ip: any }>('/api/vendor/org/ip-whitelist', body),
+  deleteIp: (iid: number) => http.del<{ ok: boolean }>(`/api/vendor/org/ip-whitelist/${iid}`),
+
+  partners: () => http.get<{ partners: any[] }>('/api/vendor/partners'),
+  endPartner: (id: number) => http.del<{ ok: boolean }>(`/api/vendor/partners/${id}`),
+  partnerRequests: (box: 'inbox' | 'mine' = 'inbox') =>
+    http.get<{ requests: any[]; mine: boolean }>(`/api/vendor/partner-requests?box=${box}`),
+  createPartnerRequest: (body: { orgCode: string; message?: string }) =>
+    http.post<{ ok: boolean; id: number; toOrg: string }>('/api/vendor/partner-requests', body),
+  decidePartnerRequest: (id: number, result: 'approved' | 'rejected') =>
+    http.post<{ ok: boolean; status: string; statusLabel: string }>(
+      `/api/vendor/partner-requests/${id}/decide`, { result }
+    ),
+
+  // ---- G5：我的标注 / 审核工作台 / AI 质检 ----
+  myAnnotations: (params: {
+    projectId?: number; status?: string; qcStatus?: string; node?: string
+    scope?: string; page?: number; size?: number
+  } = {}) => {
+    const q = new URLSearchParams()
+    if (params.projectId) q.set('project_id', String(params.projectId))
+    if (params.status) q.set('status', params.status)
+    if (params.qcStatus) q.set('qc_status', params.qcStatus)
+    if (params.node) q.set('node', params.node)
+    if (params.scope) q.set('scope', params.scope)
+    if (params.page) q.set('page', String(params.page))
+    if (params.size) q.set('size', String(params.size))
+    const s = q.toString()
+    return http.get<{ items: any[]; total: number; page: number; size: number }>(
+      `/api/vendor/my-annotations${s ? `?${s}` : ''}`
+    )
+  },
+  annotationNodes: () => http.get<{ nodes: string[] }>('/api/vendor/my-annotations/nodes'),
+  auditWorkbench: (projectId = 0) =>
+    http.get<any>(`/api/vendor/audit/workbench${projectId ? `?project_id=${projectId}` : ''}`),
+  auditSubmit: (nodeIds: number[]) =>
+    http.post<{ ok: boolean; submitted: number }>('/api/vendor/audit/submit', { nodeIds }),
+  deleteNode: (pid: number, nid: number) =>
+    http.del<{ ok: boolean }>(`/api/vendor/projects/${pid}/deliveries/nodes/${nid}`),
+  aiValidate: (tid: number, useLlm = false) =>
+    http.post<{ ok: boolean; validation: any }>(`/api/vendor/tasks/${tid}/ai-validate`, { useLlm }),
+  aiValidateBatch: (projectId = 0) =>
+    http.post<{ ok: boolean; count: number; passed: number; failed: number }>(
+      `/api/vendor/ai-validate/batch${projectId ? `?project_id=${projectId}` : ''}`
+    ),
+  aiValidations: (params: { status?: string; projectId?: number } = {}) => {
+    const q = new URLSearchParams()
+    if (params.status) q.set('status', params.status)
+    if (params.projectId) q.set('project_id', String(params.projectId))
+    const s = q.toString()
+    return http.get<{ items: any[] }>(`/api/vendor/ai-validations${s ? `?${s}` : ''}`)
+  },
+  importRecordings: (pid: number, files: File[], batch = '') => {
+    const form = new FormData()
+    form.set('project_id', String(pid))
+    form.set('target', 'tasks')
+    if (batch) form.set('batch', batch)
+    files.forEach((f) => form.append('files', f, f.name))
+    return http.upload<{ ok: boolean; count: number; tasks: number[] }>('/api/import', form)
+  },
+
   preferences: () => http.get<{ preferences: any }>('/api/preferences'),
   savePreferences: (preferences: any) =>
     http.put<{ ok: boolean; preferences: any }>('/api/preferences', { preferences })

@@ -2494,3 +2494,709 @@ def vendor_delivery_acceptors(pid: int, user: dict = Depends(me)):
          "roleLabel": auth.PLATFORM_ROLES.get(u["platform_role"], u["platform_role"])}
         for u in items
     ]}
+
+
+# ---------------------------------------------------------------------------
+# G4：组织设置 / 服务商 / 合作申请
+# ---------------------------------------------------------------------------
+
+PARTNER_STATUS_LABEL = {"pending": "待处理", "approved": "已通过", "rejected": "已拒绝"}
+PARTNER_REL_LABEL = {"active": "合作中", "ended": "已解除"}
+
+
+def _org_config(org_id: int) -> dict:
+    row = db.row("SELECT * FROM org_configs WHERE org_id=?", (org_id,))
+    if row:
+        return row
+    db.execute(
+        "INSERT INTO org_configs(org_id,description,industry,completion_threshold,updated_at)"
+        " VALUES(?,?,?,?,?)",
+        (org_id, "", "", 30, db.now()),
+    )
+    return db.row("SELECT * FROM org_configs WHERE org_id=?", (org_id,))
+
+
+def _org_ips(org_id: int) -> list[dict]:
+    return [
+        {"id": r["id"], "ip": r["ip"], "remark": r["remark"] or "", "createdAt": r["created_at"]}
+        for r in db.rows("SELECT * FROM org_ip_whitelist WHERE org_id=? ORDER BY id DESC", (org_id,))
+    ]
+
+
+@router.get("/api/vendor/org/settings")
+def vendor_org_settings(user: dict = Depends(me)):
+    org_id = _my_org_id(user)
+    org = db.row("SELECT * FROM orgs WHERE id=?", (org_id,)) if org_id else None
+    if not org:
+        raise HTTPException(404, "当前账号未归属组织")
+    cfg = _org_config(org_id)
+    return {
+        "org": {
+            "id": org["id"],
+            "code": org["code"],
+            "name": org["name"],
+            "description": cfg.get("description") or "",
+            "industry": cfg.get("industry") or "",
+            "threshold": cfg.get("completion_threshold") or 30,
+            "ips": _org_ips(org_id),
+        }
+    }
+
+
+@router.put("/api/vendor/org/settings")
+def vendor_save_org_settings(body: dict, user: dict = Depends(me)):
+    org_id = _my_org_id(user)
+    _assert_org_admin(user, org_id)
+    org = db.row("SELECT * FROM orgs WHERE id=?", (org_id,))
+    name = (body.get("name") or "").strip()
+    if name and name != org["name"]:
+        if db.row("SELECT 1 FROM orgs WHERE tenant_id=? AND name=? AND id<>?",
+                  (org["tenant_id"], name, org_id)):
+            raise HTTPException(400, "同租户下已存在同名组织")
+        db.execute("UPDATE orgs SET name=? WHERE id=?", (name, org_id))
+    cfg = _org_config(org_id)
+    db.execute(
+        "UPDATE org_configs SET description=?,industry=?,updated_at=? WHERE org_id=?",
+        ((body.get("description") if body.get("description") is not None
+          else cfg.get("description") or ""),
+         (body.get("industry") if body.get("industry") is not None
+          else cfg.get("industry") or ""),
+         db.now(), org_id),
+    )
+    db.log(user["id"], "org_settings_save", f"org:{org_id}", name or "basic")
+    return {"ok": True, "org": vendor_org_settings(user)["org"]}
+
+
+@router.put("/api/vendor/org/settings/threshold")
+def vendor_save_threshold(body: dict, user: dict = Depends(me)):
+    org_id = _my_org_id(user)
+    _assert_org_admin(user, org_id)
+    try:
+        threshold = int(body.get("threshold"))
+    except (TypeError, ValueError):
+        raise HTTPException(400, "完成率门槛必须为整数")
+    if not 1 <= threshold <= 100:
+        raise HTTPException(400, "完成率门槛需在 1-100 之间")
+    _org_config(org_id)
+    db.execute("UPDATE org_configs SET completion_threshold=?,updated_at=? WHERE org_id=?",
+               (threshold, db.now(), org_id))
+    db.log(user["id"], "org_threshold_save", f"org:{org_id}", str(threshold))
+    return {"ok": True, "threshold": threshold}
+
+
+@router.post("/api/vendor/org/ip-whitelist")
+def vendor_add_ip(body: dict, user: dict = Depends(me)):
+    import ipaddress
+    org_id = _my_org_id(user)
+    _assert_org_admin(user, org_id)
+    raw = (body.get("ip") or "").strip()
+    if not raw:
+        raise HTTPException(400, "IP 不能为空")
+    try:
+        ipaddress.ip_address(raw)
+    except ValueError:
+        raise HTTPException(400, "IP 格式不正确")
+    if db.row("SELECT 1 FROM org_ip_whitelist WHERE org_id=? AND ip=?", (org_id, raw)):
+        raise HTTPException(400, "该 IP 已在白名单中")
+    iid = db.execute(
+        "INSERT INTO org_ip_whitelist(org_id,ip,remark,created_at) VALUES(?,?,?,?)",
+        (org_id, raw, (body.get("remark") or "手动添加").strip(), db.now()),
+    )
+    db.log(user["id"], "org_ip_add", f"org:{org_id}", raw)
+    return {"ok": True, "ip": {"id": iid, "ip": raw,
+                               "remark": (body.get("remark") or "手动添加").strip(),
+                               "createdAt": db.now()}}
+
+
+@router.delete("/api/vendor/org/ip-whitelist/{iid}")
+def vendor_delete_ip(iid: int, user: dict = Depends(me)):
+    org_id = _my_org_id(user)
+    _assert_org_admin(user, org_id)
+    row = db.row("SELECT * FROM org_ip_whitelist WHERE id=? AND org_id=?", (iid, org_id))
+    if not row:
+        raise HTTPException(404, "IP 记录不存在")
+    db.execute("DELETE FROM org_ip_whitelist WHERE id=?", (iid,))
+    db.log(user["id"], "org_ip_delete", f"org:{org_id}", row["ip"])
+    return {"ok": True}
+
+
+def _partner_out(r: dict) -> dict:
+    return {
+        "id": r["id"],
+        "partnerOrgId": r["partner_org_id"],
+        "name": r.get("partner_name") or "",
+        "contact": r.get("contact") or "",
+        "status": PARTNER_REL_LABEL.get(r.get("status"), r.get("status") or ""),
+        "statusKey": r.get("status") or "active",
+        "createdAt": r.get("created_at"),
+    }
+
+
+@router.get("/api/vendor/partners")
+def vendor_partners(user: dict = Depends(me)):
+    org_id = _my_org_id(user)
+    rows = db.rows(
+        "SELECT * FROM partners WHERE org_id=? AND status='active' ORDER BY id DESC", (org_id,)
+    )
+    return {"partners": [_partner_out(r) for r in rows]}
+
+
+@router.delete("/api/vendor/partners/{pid}")
+def vendor_end_partner(pid: int, user: dict = Depends(me)):
+    org_id = _my_org_id(user)
+    _assert_org_admin(user, org_id)
+    row = db.row("SELECT * FROM partners WHERE id=? AND org_id=? AND status='active'", (pid, org_id))
+    if not row:
+        raise HTTPException(404, "合作服务商不存在")
+    db.execute("UPDATE partners SET status='ended',updated_at=? WHERE id=?", (db.now(), pid))
+    db.log(user["id"], "partner_end", f"partner:{pid}", row.get("partner_name") or "")
+    return {"ok": True}
+
+
+def _resolve_target_org(user: dict, body: dict) -> dict:
+    key = (body.get("orgCode") or body.get("org_code") or body.get("code")
+           or body.get("orgName") or "").strip()
+    if not key:
+        raise HTTPException(400, "请填写对方的组织编码")
+    org = db.row("SELECT * FROM orgs WHERE code=?", (key,)) or db.row(
+        "SELECT * FROM orgs WHERE name=? AND tenant_id IS ?", (key, user.get("tenant_id"))
+    )
+    if not org:
+        raise HTTPException(404, "未找到该组织，请确认组织编码")
+    if org["id"] == _my_org_id(user):
+        raise HTTPException(400, "不能向自己所在组织发起合作申请")
+    if user.get("tenant_id") and org.get("tenant_id") and org["tenant_id"] != user["tenant_id"]:
+        raise HTTPException(400, "跨租户合作暂不支持")
+    return org
+
+
+@router.post("/api/vendor/partner-requests")
+def vendor_create_partner_request(body: dict, user: dict = Depends(me)):
+    from_org = _my_org_id(user)
+    _assert_org_admin(user, from_org)
+    target = _resolve_target_org(user, body)
+    if db.row("SELECT 1 FROM partner_requests WHERE from_org_id=? AND to_org_id=? AND status='pending'",
+              (from_org, target["id"])):
+        raise HTTPException(400, "已有待处理的申请，请等待对方审核")
+    if db.row("SELECT 1 FROM partners WHERE org_id=? AND partner_org_id=? AND status='active'",
+              (from_org, target["id"])):
+        raise HTTPException(400, "该组织已是合作服务商")
+    rid = db.execute(
+        "INSERT INTO partner_requests(from_org_id,to_org_id,message,status,created_at)"
+        " VALUES(?,?,?,?,?)",
+        (from_org, target["id"], (body.get("message") or "").strip(), "pending", db.now()),
+    )
+    db.log(user["id"], "partner_request_create", f"request:{rid}", target["name"])
+    return {"ok": True, "id": rid, "toOrg": target["name"]}
+
+
+@router.get("/api/vendor/partner-requests")
+def vendor_partner_requests(box: str = "inbox", user: dict = Depends(me)):
+    org_id = _my_org_id(user)
+    field = "to_org_id" if box != "mine" else "from_org_id"
+    rows = db.rows(
+        "SELECT r.*, f.name from_name, t.name to_name FROM partner_requests r"
+        " JOIN orgs f ON f.id=r.from_org_id JOIN orgs t ON t.id=r.to_org_id"
+        f" WHERE r.{field}=? ORDER BY r.id DESC",
+        (org_id,),
+    )
+    items = [{
+        "id": r["id"],
+        "fromOrg": r["from_name"],
+        "toOrg": r["to_name"],
+        "message": r["message"] or "",
+        "status": PARTNER_STATUS_LABEL.get(r["status"], r["status"]),
+        "statusKey": r["status"],
+        "createdAt": r["created_at"],
+        "decidedAt": r.get("decided_at"),
+    } for r in rows]
+    return {"requests": items, "mine": box == "mine"}
+
+
+@router.post("/api/vendor/partner-requests/{rid}/decide")
+def vendor_decide_partner_request(rid: int, body: dict, user: dict = Depends(me)):
+    req = db.row("SELECT * FROM partner_requests WHERE id=?", (rid,))
+    if not req:
+        raise HTTPException(404, "合作申请不存在")
+    org_id = _my_org_id(user)
+    if req["to_org_id"] != org_id:
+        raise HTTPException(403, "只有接收方组织可以处理该申请")
+    _assert_org_admin(user, org_id)
+    if req["status"] != "pending":
+        raise HTTPException(400, "该申请已处理")
+    result = body.get("result")
+    if result not in ("approved", "rejected"):
+        raise HTTPException(400, "结论必须为 approved 或 rejected")
+    ts = db.now()
+    db.execute("UPDATE partner_requests SET status=?,decided_at=?,decided_by=? WHERE id=?",
+               (result, ts, user["id"], rid))
+    if result == "approved":
+        other = db.row("SELECT * FROM orgs WHERE id=?", (req["from_org_id"],))
+        me_org = db.row("SELECT * FROM orgs WHERE id=?", (org_id,))
+        for a, b in ((org_id, req["from_org_id"]), (req["from_org_id"], org_id)):
+            name = other["name"] if a == org_id else me_org["name"]
+            db.execute(
+                "INSERT INTO partners(org_id,partner_org_id,partner_name,contact,status,created_at,updated_at)"
+                " VALUES(?,?,?,?,?,?,?)"
+                " ON CONFLICT(org_id,partner_org_id) DO UPDATE SET status='active',updated_at=excluded.updated_at",
+                (a, b, name, "", "active", ts, ts),
+            )
+    db.log(user["id"], "partner_request_decide", f"request:{rid}", result)
+    return {"ok": True, "status": result, "statusLabel": PARTNER_STATUS_LABEL[result]}
+
+
+# ---------------------------------------------------------------------------
+# G5：我的标注 / 审核工作台 / AI 质检 / 录音上传（复用 /api/import）
+# ---------------------------------------------------------------------------
+
+ANN_STATUS_LABEL = {"draft": "标注中", "submitted": "待质检", "approved": "已通过",
+                    "rejected": "已退回"}
+APPEAL_STATUS_LABEL = {"pending": "申诉中", "accepted": "申诉通过",
+                       "rejected": "申诉驳回", "overturned": "已改判"}
+
+
+def _annotation_text(aid: int) -> str:
+    segs = _segment_rows(aid)
+    if segs:
+        return " ".join((s.get("text") or "").strip() for s in segs if (s.get("text") or "").strip())
+    ann = db.row("SELECT payload FROM annotations WHERE id=?", (aid,))
+    try:
+        payload = json.loads((ann or {}).get("payload") or "{}")
+    except (TypeError, ValueError):
+        return ""
+    raw = payload.get("segments") if isinstance(payload, dict) else None
+    if not isinstance(raw, list):
+        return ""
+    return " ".join(str(s.get("text") or "").strip() for s in raw if isinstance(s, dict))
+
+
+@router.get("/api/vendor/my-annotations")
+def vendor_my_annotations(project_id: int = 0, status: str = "", qc_status: str = "",
+                          node: str = "", scope: str = "me", page: int = 1,
+                          size: int = 20, user: dict = Depends(me)):
+    """当前账号（或全组织）的标注历史；读 annotations / qc_records / appeal_records。"""
+    conds = ["t.deleted=0"]
+    vals: list = []
+    if scope == "org" and (auth.is_admin(user) or user["platform_role"] in
+                           ("tenant_admin", "project_manager")):
+        if not auth.is_admin(user):
+            conds.append("u.org_id=?")
+            vals.append(user.get("org_id"))
+    else:
+        conds.append("a.user_id=?")
+        vals.append(user["id"])
+    if project_id:
+        conds.append("t.project_id=?")
+        vals.append(project_id)
+    if status and status in ANN_STATUS_LABEL:
+        conds.append("a.status=?")
+        vals.append(status)
+    if node:
+        conds.append("t.qc_node=?")
+        vals.append(node)
+    pids = auth.visible_project_ids(user)
+    if not pids:
+        return {"items": [], "total": 0, "page": page, "size": size}
+    conds.append("t.project_id IN (%s)" % ",".join("?" * len(pids)))
+    vals.extend(pids)
+    if qc_status == "none":
+        conds.append("NOT EXISTS(SELECT 1 FROM qc_records q WHERE q.task_id=t.id)")
+    elif qc_status in ("approved", "rejected"):
+        conds.append(
+            "(SELECT q.result FROM qc_records q WHERE q.task_id=t.id ORDER BY q.id DESC LIMIT 1)=?"
+        )
+        vals.append(qc_status)
+    where = " AND ".join(conds)
+    base = ("FROM annotations a JOIN tasks t ON t.id=a.task_id"
+            " JOIN projects p ON p.id=t.project_id JOIN users u ON u.id=a.user_id"
+            f" WHERE {where}")
+    total = db.row("SELECT COUNT(*) c " + base, tuple(vals))["c"]
+    page = max(1, int(page or 1))
+    size = max(1, min(100, int(size or 20)))
+    rows = db.rows(
+        "SELECT a.id,a.task_id,a.user_id,a.status,a.version,a.updated_at,a.created_at,"
+        " t.project_id, t.name task_name,t.external_id,t.media_path,t.duration,t.qc_node,t.status task_status,"
+        " p.name project_name, p.lang, u.name user_name "
+        + base + " ORDER BY a.updated_at DESC, a.id DESC LIMIT ? OFFSET ?",
+        tuple(vals) + (size, (page - 1) * size),
+    )
+    items = []
+    for r in rows:
+        qc = db.row("SELECT result,score,created_at FROM qc_records WHERE task_id=? ORDER BY id DESC LIMIT 1",
+                    (r["task_id"],))
+        appeal = db.row("SELECT status FROM appeal_records WHERE task_id=? ORDER BY id DESC LIMIT 1",
+                        (r["task_id"],))
+        text = _annotation_text(r["id"])
+        items.append({
+            "id": r["id"],
+            "projectId": r["project_id"],
+            "taskId": r["task_id"],
+            "task": r["task_name"] or f"任务 {r['task_id']}",
+            "externalId": r.get("external_id") or "",
+            "audio": (os.path.basename(r.get("media_path") or "") or "—"),
+            "text": (text[:60] + "…") if len(text) > 60 else (text or "—"),
+            "validity": "有效" if text else "无效",
+            "version": r["version"] or 1,
+            "duration": r.get("duration") or 0,
+            "status": ANN_STATUS_LABEL.get(r["status"], r["status"]),
+            "statusKey": r["status"],
+            "qcStatus": ("通过" if (qc or {}).get("result") == "approved"
+                         else "拒绝" if (qc or {}).get("result") == "rejected" else "未质检"),
+            "qcStatusKey": ((qc or {}).get("result") or "none"),
+            "qcScore": (qc or {}).get("score"),
+            "node": r.get("qc_node") or "—",
+            "locked": "未锁定",
+            "lockedAt": "—",
+            "appeal": APPEAL_STATUS_LABEL.get((appeal or {}).get("status"), "—"),
+            "annotator": r.get("user_name") or "",
+            "projectName": r.get("project_name") or "",
+            "lang": r.get("lang") or "",
+            "submittedAt": r["updated_at"],
+        })
+    return {"items": items, "total": total, "page": page, "size": size}
+
+
+@router.get("/api/vendor/my-annotations/nodes")
+def vendor_annotation_nodes(user: dict = Depends(me)):
+    """筛选下拉：当前可见项目里出现过的验收节点名。"""
+    pids = auth.visible_project_ids(user)
+    if not pids:
+        return {"nodes": []}
+    rows = db.rows(
+        "SELECT DISTINCT qc_node FROM tasks WHERE deleted=0 AND qc_node<>''"
+        " AND project_id IN (%s) ORDER BY qc_node" % ",".join("?" * len(pids)),
+        tuple(pids),
+    )
+    return {"nodes": [r["qc_node"] for r in rows]}
+
+
+AUDIT_TABS = [
+    ("all", "全部"), ("pending", "待提交"), ("submitted", "验收中"),
+    ("approved", "平台验收通过"), ("rejected", "平台验收不通过"), ("appeal", "申诉中"),
+    ("discarded", "已废弃"),
+]
+
+
+@router.get("/api/vendor/audit/workbench")
+def vendor_audit_workbench(project_id: int = 0, user: dict = Depends(me)):
+    """审核工作台：按批次聚合交付节点，返回卡片、Tab 计数与分组行。"""
+    pids = [project_id] if project_id else auth.visible_project_ids(user)
+    if project_id and project_id not in auth.visible_project_ids(user) and not auth.is_admin(user):
+        raise HTTPException(403, "无权访问该项目")
+    if not pids:
+        return {"cards": {"batches": 0, "reviewing": 0, "approved": 0, "rejected": 0, "pendingNodes": 0},
+                "tabs": [{"key": k, "label": l, "count": 0} for k, l in AUDIT_TABS],
+                "groups": []}
+    marks = ",".join("?" * len(pids))
+    batches = db.rows(
+        "SELECT b.*,p.name project_name FROM delivery_batches b"
+        f" JOIN projects p ON p.id=b.project_id WHERE b.project_id IN ({marks}) ORDER BY b.id DESC",
+        tuple(pids),
+    )
+    nodes = db.rows(
+        "SELECT n.*,b.code batch_code,b.name batch_name FROM delivery_nodes n"
+        " LEFT JOIN delivery_batches b ON b.id=n.batch_id"
+        f" WHERE n.project_id IN ({marks}) ORDER BY n.id DESC",
+        tuple(pids),
+    )
+    by_batch: dict[int, list] = {}
+    unbatched = []
+    for n in nodes:
+        item = _node_out(n, n.get("batch_code") or "")
+        item["projectName"] = ""
+        if n.get("batch_id"):
+            by_batch.setdefault(n["batch_id"], []).append(item)
+        else:
+            unbatched.append(item)
+    groups = []
+    if unbatched:
+        groups.append({
+            "batchId": None, "code": "", "name": "未提交（尚无批次号）",
+            "status": "待提交", "statusKey": "pending", "projectName": "",
+            "createdAt": "", "nodes": unbatched,
+        })
+    for b in batches:
+        groups.append({
+            "batchId": b["id"],
+            "code": b["code"],
+            "name": b.get("name") or b["code"],
+            "status": BATCH_STATUS_LABEL.get(b["status"], b["status"]),
+            "statusKey": b["status"],
+            "projectName": b.get("project_name") or "",
+            "createdAt": b["created_at"],
+            "nodes": by_batch.get(b["id"], []),
+        })
+    counts = {k: 0 for k, _ in AUDIT_TABS}
+    for n in nodes:
+        counts["all"] += 1
+        if n["status"] in counts:
+            counts[n["status"]] += 1
+    cards = {
+        "batches": len(batches),
+        "reviewing": len([b for b in batches if b["status"] == "submitted"]),
+        "approved": len([b for b in batches if b["status"] == "approved"]),
+        "rejected": len([b for b in batches if b["status"] == "rejected"]),
+        "pendingNodes": len([n for n in nodes if n["status"] == "pending"]),
+    }
+    return {
+        "cards": cards,
+        "tabs": [{"key": k, "label": l, "count": counts.get(k, 0)} for k, l in AUDIT_TABS],
+        "groups": groups,
+    }
+
+
+@router.post("/api/vendor/audit/submit")
+def vendor_audit_submit(body: dict, user: dict = Depends(me)):
+    """把选中的交付节点及其批次提交平台验收。"""
+    node_ids = body.get("nodeIds") or body.get("node_ids") or []
+    try:
+        ids = [int(x) for x in node_ids]
+    except (TypeError, ValueError):
+        raise HTTPException(400, "节点参数不正确")
+    if not ids:
+        raise HTTPException(400, "请选择要提交的节点")
+    marks = ",".join("?" * len(ids))
+    nodes = db.rows(f"SELECT * FROM delivery_nodes WHERE id IN ({marks})", tuple(ids))
+    if not nodes:
+        raise HTTPException(404, "节点不存在")
+    perms: dict[int, bool] = {}
+    for n in nodes:
+        pid = n["project_id"]
+        if pid not in perms:
+            _assert_manager(user, pid)
+            perms[pid] = True
+    ts = db.now()
+    submitted = 0
+    for n in nodes:
+        if n["status"] not in ("pending",):
+            continue
+        db.execute("UPDATE delivery_nodes SET status='submitted' WHERE id=?", (n["id"],))
+        submitted += 1
+    for bid in {n["batch_id"] for n in nodes if n.get("batch_id")}:
+        b = db.row("SELECT * FROM delivery_batches WHERE id=?", (bid,))
+        if b and b["status"] in ("pending", "rejected"):
+            db.execute("UPDATE delivery_batches SET status='submitted',updated_at=? WHERE id=?",
+                       (ts, bid))
+    db.log(user["id"], "audit_submit", f"nodes:{len(nodes)}", str(submitted))
+    return {"ok": True, "submitted": submitted}
+
+
+@router.delete("/api/vendor/projects/{pid}/deliveries/nodes/{nid}")
+def vendor_delete_node(pid: int, nid: int, user: dict = Depends(me)):
+    _assert_manager(user, pid)
+    node = db.row("SELECT * FROM delivery_nodes WHERE id=? AND project_id=?", (nid, pid))
+    if not node:
+        raise HTTPException(404, "交付节点不存在")
+    db.execute("DELETE FROM delivery_nodes WHERE id=?", (nid,))
+    db.log(user["id"], "delivery_node_delete", f"node:{nid}", node["name"])
+    return {"ok": True}
+
+
+AI_ISSUE_LABELS = {
+    "empty_text": "空文本段",
+    "bad_time": "时间异常（结束不晚于开始）",
+    "too_short": "过短句（<0.3s）",
+    "overlap": "时间重叠",
+    "repeat": "文本重复",
+    "no_speaker": "缺少说话人",
+}
+
+
+def _ai_rule_issues(segs: list[dict]) -> list[dict]:
+    issues: list[dict] = []
+    empty = bad = short = nospeaker = 0
+    overlaps = 0
+    texts: dict[str, int] = {}
+    for i, s in enumerate(segs):
+        text = (s.get("text") or "").strip()
+        try:
+            start, end = float(s.get("start") or 0), float(s.get("end") or 0)
+        except (TypeError, ValueError):
+            start, end = 0.0, 0.0
+        if not text:
+            empty += 1
+        if end <= start:
+            bad += 1
+        elif end - start < 0.3 and text:
+            short += 1
+        if text:
+            texts[text] = texts.get(text, 0) + 1
+        if not (s.get("speaker") or s.get("spk") or "").strip():
+            nospeaker += 1
+        if i and start < float(segs[i - 1].get("end") or 0):
+            overlaps += 1
+    if empty:
+        issues.append({"type": "empty_text", "label": AI_ISSUE_LABELS["empty_text"], "count": empty})
+    if bad:
+        issues.append({"type": "bad_time", "label": AI_ISSUE_LABELS["bad_time"], "count": bad})
+    if short:
+        issues.append({"type": "too_short", "label": AI_ISSUE_LABELS["too_short"], "count": short})
+    if overlaps:
+        issues.append({"type": "overlap", "label": AI_ISSUE_LABELS["overlap"], "count": overlaps})
+    repeats = {t: c for t, c in texts.items() if c >= 3 and len(t) >= 2}
+    if repeats:
+        issues.append({"type": "repeat", "label": AI_ISSUE_LABELS["repeat"],
+                       "count": sum(repeats.values())})
+    if nospeaker:
+        issues.append({"type": "no_speaker", "label": AI_ISSUE_LABELS["no_speaker"], "count": nospeaker})
+    return issues
+
+
+def _ai_llm_issues(text: str) -> list[dict]:
+    """可选的大模型复核；未配置大模型时返回空列表（规则结果仍然有效）。"""
+    from . import ai_local
+    if not ai_local.llm_service() or not text.strip():
+        return []
+    prompt = (
+        "你是语音标注质检员。请检查下面的中文转写文本，找出明显的错别字、重复、漏字或语病。"
+        '只输出 JSON：{"issues":[{"label":"问题描述","count":1}]}，没有问题时 issues 为空数组。\n\n'
+        + text[:3000]
+    )
+    try:
+        raw = ai_local.llm_chat([{"role": "user", "content": prompt}], temperature=0.1,
+                                json_mode=True, timeout=60)
+        data = json.loads(raw)
+    except Exception:
+        return []
+    out = []
+    for it in (data.get("issues") or [])[:10]:
+        if not isinstance(it, dict):
+            continue
+        out.append({"type": "llm", "label": str(it.get("label") or "模型指出的问题")[:120],
+                    "count": int(it.get("count") or 1)})
+    return out
+
+
+def _run_ai_validation(task: dict, user: dict, use_llm: bool = False) -> dict:
+    ann = _latest_annotation(task["id"])
+    if not ann:
+        raise HTTPException(400, "该任务还没有标注结果")
+    segs = _segment_rows(ann["id"])
+    if not segs:
+        try:
+            payload = json.loads(ann.get("payload") or "{}")
+        except (TypeError, ValueError):
+            payload = {}
+        segs = [s for s in (payload.get("segments") or []) if isinstance(s, dict)]
+    text = _annotation_text(ann["id"])
+    issues = _ai_rule_issues(segs)
+    engine = "rule"
+    if use_llm:
+        llm_issues = _ai_llm_issues(text)
+        if llm_issues:
+            issues.extend(llm_issues)
+            engine = "rule+llm"
+        else:
+            engine = "rule+llm(unavailable)" if not _llm_available() else "rule+llm"
+    total = sum(i["count"] for i in issues)
+    status = "passed" if total == 0 else "failed"
+    judgment = "通过" if status == "passed" else "；".join(
+        f"{i['label']} {i['count']} 处" for i in issues
+    )
+    db.execute("DELETE FROM ai_validations WHERE annotation_id=? AND user_id=?",
+               (ann["id"], user["id"]))
+    vid = db.execute(
+        "INSERT INTO ai_validations(task_id,annotation_id,project_id,user_id,lang,status,"
+        "issue_count,judgment,text,issues,engine,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+        (task["id"], ann["id"], task["project_id"], user["id"],
+         (db.row("SELECT lang FROM projects WHERE id=?", (task["project_id"],)) or {}).get("lang") or "普通话",
+         status, total, judgment, text[:2000],
+         json.dumps(issues, ensure_ascii=False), engine, db.now()),
+    )
+    db.log(user["id"], "ai_validate", f"task:{task['id']}", f"{status} · {total} issue")
+    return db.row("SELECT * FROM ai_validations WHERE id=?", (vid,))
+
+
+def _llm_available() -> bool:
+    from . import ai_local
+    return bool(ai_local.llm_service())
+
+
+def _ai_out(r: dict) -> dict:
+    try:
+        issues = json.loads(r.get("issues") or "[]")
+    except (TypeError, ValueError):
+        issues = []
+    return {
+        "id": r["id"],
+        "taskId": r["task_id"],
+        "task": r.get("task_name") or f"任务 {r['task_id']}",
+        "projectName": r.get("project_name") or "",
+        "lang": r.get("lang") or "",
+        "status": "通过" if r["status"] == "passed" else "不通过",
+        "statusKey": r["status"],
+        "issueCount": r["issue_count"],
+        "judgment": r["judgment"],
+        "text": r["text"],
+        "issues": issues,
+        "engine": r["engine"],
+        "createdAt": r["created_at"],
+    }
+
+
+@router.post("/api/vendor/tasks/{tid}/ai-validate")
+def vendor_ai_validate(tid: int, body: dict | None = None, user: dict = Depends(me)):
+    task = db.row(TASK_SQL + " WHERE t.id=? AND t.deleted=0", (tid,))
+    if not task:
+        raise HTTPException(404, "任务不存在")
+    _assert_project(user, task["project_id"])
+    use_llm = bool((body or {}).get("useLlm"))
+    rec = _run_ai_validation(task, user, use_llm)
+    return {"ok": True, "validation": _ai_out(rec)}
+
+
+@router.post("/api/vendor/ai-validate/batch")
+def vendor_ai_validate_batch(project_id: int = 0, user: dict = Depends(me)):
+    pids = [project_id] if project_id else auth.visible_project_ids(user)
+    if not pids:
+        return {"ok": True, "count": 0, "passed": 0, "failed": 0}
+    marks = ",".join("?" * len(pids))
+    manager = auth.is_admin(user) or user["platform_role"] in ("tenant_admin", "project_manager")
+    if manager:
+        tasks = db.rows(
+            "SELECT t.* FROM tasks t WHERE t.deleted=0 AND t.status IN"
+            " ('submitted','review','review_done','done')"
+            f" AND t.project_id IN ({marks}) ORDER BY t.id DESC LIMIT 20",
+            tuple(pids),
+        )
+    else:
+        tasks = db.rows(
+            "SELECT t.* FROM tasks t WHERE t.deleted=0 AND t.assignee_id=? AND t.status IN"
+            " ('submitted','review','review_done','done')"
+            f" AND t.project_id IN ({marks}) ORDER BY t.id DESC LIMIT 20",
+            tuple([user["id"]] + pids),
+        )
+    passed = failed = 0
+    for t in tasks:
+        try:
+            rec = _run_ai_validation(t, user, False)
+        except HTTPException:
+            continue
+        if rec["status"] == "passed":
+            passed += 1
+        else:
+            failed += 1
+    return {"ok": True, "count": passed + failed, "passed": passed, "failed": failed}
+
+
+@router.get("/api/vendor/ai-validations")
+def vendor_ai_validations(status: str = "", project_id: int = 0, user: dict = Depends(me)):
+    if auth.is_admin(user):
+        conds: list[str] = ["1=1"]
+        vals: list = []
+    else:
+        conds = ["v.user_id=?"]
+        vals = [user["id"]]
+    if status in ("passed", "failed"):
+        conds.append("v.status=?")
+        vals.append(status)
+    if project_id:
+        conds.append("v.project_id=?")
+        vals.append(project_id)
+    rows = db.rows(
+        "SELECT v.*,t.name task_name,p.name project_name FROM ai_validations v"
+        " LEFT JOIN tasks t ON t.id=v.task_id LEFT JOIN projects p ON p.id=v.project_id"
+        " WHERE " + " AND ".join(conds) + " ORDER BY v.id DESC LIMIT 200",
+        tuple(vals),
+    )
+    return {"items": [_ai_out(r) for r in rows]}

@@ -35,6 +35,8 @@ const rows = computed(() =>
     .filter((t) => t.projectId === pid.value)
     .filter((t) => (scope.value === 'mine' ? t.assignee === session.user.name : true))
     .filter((t) => (q.value ? String(t.externalId || t.id).includes(q.value.trim()) : true))
+    .filter((t) => (from.value ? (t.updatedAt || '').slice(0, 10) >= from.value : true))
+    .filter((t) => (to.value ? (t.updatedAt || '').slice(0, 10) <= to.value : true))
     .slice()
     .sort((a, b) => b.id - a.id)
     .slice(0, 20)
@@ -59,6 +61,22 @@ onMounted(async () => {
 function fill() {
   toast('录音属性由标注任务元数据提供，暂不支持在此修改', 'info')
 }
+
+function exportCsv() {
+  const head = ['ID', '录音名称', '上传人', '时长', '切片数', '上传时间']
+  const lines = rows.value.map((r) => [r.id, r.name, r.uploader, r.duration, r.slices, r.uploadedAt])
+  const csv = [head, ...lines]
+    .map((cols) => cols.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(','))
+    .join('\n')
+  const blob = new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = `标注数据_${pid.value}_${new Date().toISOString().slice(0, 10)}.csv`
+  a.click()
+  URL.revokeObjectURL(url)
+  toast('已导出 CSV', 'ok')
+}
 </script>
 
 <template>
@@ -81,12 +99,6 @@ function fill() {
         <button class="pill-tab" :class="{ on: scope === 'mine' }" @click="scope = 'mine'">我的录音</button>
       </div>
       <div class="spacer"></div>
-      <button class="text-btn" @click="toast('按条件无效（演示）', 'info')">
-        <Icon name="checkCircle" :size="14" />按条件无效
-      </button>
-      <button class="text-btn" @click="toast('批量无效（演示）', 'info')">
-        <Icon name="checkCircle" :size="14" />批量无效
-      </button>
     </div>
 
     <div class="filter-row">
@@ -94,18 +106,15 @@ function fill() {
       <input v-model="from" type="date" class="input date" />
       <span class="tilde">~</span>
       <input v-model="to" type="date" class="input date" />
-      <button class="btn" @click="toast('已筛选（演示）', 'info')">筛选</button>
+      <button class="btn" @click="page = 1">筛选</button>
       <div class="search">
         <Icon name="search" :size="14" color="#9ca3af" />
         <input v-model="q" placeholder="搜索录音 ID" />
       </div>
-      <button class="btn" @click="toast('已搜索（演示）', 'info')">搜索</button>
+      <button class="btn" @click="page = 1">搜索</button>
       <div class="spacer"></div>
-      <button class="text-btn" @click="toast('已导出 CSV（演示）', 'ok')">
+      <button class="text-btn" @click="exportCsv">
         <Icon name="download" :size="14" />导出CSV
-      </button>
-      <button class="text-btn" @click="toast('上传CSV（演示）', 'info')">
-        <Icon name="upload" :size="14" />上传CSV
       </button>
     </div>
 

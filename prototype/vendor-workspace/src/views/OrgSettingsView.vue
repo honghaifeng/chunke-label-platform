@@ -1,48 +1,100 @@
 <script setup lang="ts">
-import { ref } from 'vue'
-import { useSession } from '@/stores/session'
+import { onMounted, ref } from 'vue'
 import Icon from '@/components/Icon.vue'
+import { vendorApi } from '@/api/vendor'
 import { toast } from '@/composables/toast'
 
-const session = useSession()
 const tab = ref<'basic' | 'ip'>('basic')
-const orgName = ref('杭州春客')
+const orgCode = ref('')
+const orgName = ref('')
 const desc = ref('')
 const industry = ref('')
-const threshold = ref<number | string>('')
+const threshold = ref<number | string>(30)
 const applied = ref(30)
 
-const ips = ref([
-  { ip: '120.26.88.10', remark: '办公出口', at: '2026-11-05 10:40' },
-  { ip: '47.96.132.25', remark: '标注机房', at: '2026-11-12 15:20' }
-])
+const ips = ref<{ id: number; ip: string; remark: string; at: string }[]>([])
 const newIp = ref('')
+const saving = ref(false)
 
-function saveBasic() {
-  toast('组织设置已保存', 'ok')
+async function load() {
+  try {
+    const { org } = await vendorApi.orgSettings()
+    orgCode.value = org.code
+    orgName.value = org.name
+    desc.value = org.description || ''
+    industry.value = org.industry || ''
+    applied.value = org.threshold || 30
+    threshold.value = org.threshold || 30
+    ips.value = (org.ips || []).map((i: any) => ({ ...i, at: i.createdAt }))
+  } catch (e) {
+    toast((e as Error).message || '组织设置加载失败', 'err')
+  }
 }
 
-function saveThreshold() {
+onMounted(load)
+
+async function saveBasic() {
+  if (!orgName.value.trim()) {
+    toast('组织名称不能为空', 'err')
+    return
+  }
+  saving.value = true
+  try {
+    const { org } = await vendorApi.saveOrgSettings({
+      name: orgName.value.trim(),
+      description: desc.value,
+      industry: industry.value
+    })
+    orgCode.value = org.code
+    toast('组织设置已保存', 'ok')
+  } catch (e) {
+    toast((e as Error).message || '保存失败', 'err')
+  } finally {
+    saving.value = false
+  }
+}
+
+async function saveThreshold() {
   const v = Number(threshold.value)
   if (!Number.isInteger(v) || v < 1 || v > 100) {
     toast('请输入 1-100 的整数', 'err')
     return
   }
-  applied.value = v
-  toast('完成率门槛已保存', 'ok')
+  try {
+    await vendorApi.saveThreshold(v)
+    applied.value = v
+    toast('完成率门槛已保存', 'ok')
+  } catch (e) {
+    toast((e as Error).message || '保存失败', 'err')
+  }
 }
 
-function resetThreshold() {
+async function resetThreshold() {
   threshold.value = 30
-  applied.value = 30
-  toast('已恢复系统默认 30%', 'info')
+  await saveThreshold()
 }
 
-function addIp() {
-  if (!newIp.value.trim()) return
-  ips.value.push({ ip: newIp.value.trim(), remark: '手动添加', at: new Date().toLocaleString('zh-CN', { hour12: false }) })
-  newIp.value = ''
-  toast('IP 已添加', 'ok')
+async function addIp() {
+  const v = newIp.value.trim()
+  if (!v) return
+  try {
+    const { ip } = await vendorApi.addIp({ ip: v, remark: '手动添加' })
+    ips.value.unshift({ ...ip, at: ip.createdAt })
+    newIp.value = ''
+    toast('IP 已添加', 'ok')
+  } catch (e) {
+    toast((e as Error).message || '添加失败', 'err')
+  }
+}
+
+async function removeIp(item: any) {
+  try {
+    await vendorApi.deleteIp(item.id)
+    ips.value = ips.value.filter((i) => i.id !== item.id)
+    toast('IP 已删除', 'ok')
+  } catch (e) {
+    toast((e as Error).message || '删除失败', 'err')
+  }
 }
 </script>
 
@@ -66,7 +118,7 @@ function addIp() {
 
           <div class="field">
             <label>组织标识（org_code）</label>
-            <input class="input" :value="session.orgCode || 'ORG24f966c4'" disabled />
+            <input class="input" :value="orgCode" disabled />
             <div class="hint">系统自动生成，不可修改</div>
           </div>
 
@@ -93,7 +145,7 @@ function addIp() {
             </div>
           </div>
 
-          <button class="btn primary" @click="saveBasic"><Icon name="save" :size="12" color="#fff" />保存设置</button>
+          <button class="btn primary" :disabled="saving" @click="saveBasic"><Icon name="save" :size="12" color="#fff" />保存设置</button>
         </div>
       </div>
 
@@ -104,7 +156,7 @@ function addIp() {
 
           <div class="effective">
             <div class="eff-main">当前生效门槛：<b>{{ applied }}%</b></div>
-            <div class="eff-src">来源：系统默认30%</div>
+            <div class="eff-src">来源：{{ applied === 30 ? '系统默认 30%' : '组织自定义' }}</div>
           </div>
 
           <div class="field" style="max-width: 200px">
@@ -126,7 +178,7 @@ function addIp() {
     <div v-else class="card form-card">
       <div class="card-head">IP 白名单</div>
       <div class="card-body">
-        <p class="muted" style="font-size: 12px; margin: 0 0 12px">仅白名单内的出口 IP 可访问供应商工作台，修改后立即生效。</p>
+        <p class="muted" style="font-size: 12px; margin: 0 0 12px">白名单用于记录组织的受信出口 IP；当前仅做登记与展示，不拦截访问。</p>
         <div class="flex gap8" style="margin-bottom: 12px">
           <input v-model="newIp" class="input" placeholder="输入 IP 地址，如 120.26.88.10" style="width: 260px" />
           <button class="btn primary" @click="addIp"><Icon name="plus" :size="12" color="#fff" />添加</button>
@@ -138,7 +190,7 @@ function addIp() {
               <td class="mono">{{ item.ip }}</td>
               <td>{{ item.remark }}</td>
               <td class="muted">{{ item.at }}</td>
-              <td><button class="btn ghost sm" style="color: var(--danger)" @click="ips = ips.filter((i) => i.ip !== item.ip)">删除</button></td>
+              <td><button class="btn ghost sm" style="color: var(--danger)" @click="removeIp(item)">删除</button></td>
             </tr>
           </tbody>
         </table>

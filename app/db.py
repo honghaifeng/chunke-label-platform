@@ -967,6 +967,62 @@ def init_db() -> None:
               updated_at TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS ix_quick_tools_user ON quick_tools(user_id);
+
+            -- v12：组织设置 / IP 白名单 / 服务商与合作申请 / AI 质检结果（G4/G5）
+            CREATE TABLE IF NOT EXISTS org_configs(
+              org_id INTEGER PRIMARY KEY,
+              description TEXT NOT NULL DEFAULT '',
+              industry TEXT NOT NULL DEFAULT '',
+              completion_threshold INTEGER NOT NULL DEFAULT 30,
+              updated_at TEXT NOT NULL DEFAULT ''
+            );
+            CREATE TABLE IF NOT EXISTS org_ip_whitelist(
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              org_id INTEGER NOT NULL,
+              ip TEXT NOT NULL,
+              remark TEXT NOT NULL DEFAULT '',
+              created_at TEXT NOT NULL,
+              UNIQUE(org_id,ip)
+            );
+            CREATE TABLE IF NOT EXISTS partners(
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              org_id INTEGER NOT NULL,
+              partner_org_id INTEGER NOT NULL,
+              partner_name TEXT NOT NULL DEFAULT '',
+              contact TEXT NOT NULL DEFAULT '',
+              status TEXT NOT NULL DEFAULT 'active',
+              created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL,
+              UNIQUE(org_id,partner_org_id)
+            );
+            CREATE INDEX IF NOT EXISTS ix_partners_org ON partners(org_id,status);
+            CREATE TABLE IF NOT EXISTS partner_requests(
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              from_org_id INTEGER NOT NULL,
+              to_org_id INTEGER NOT NULL,
+              message TEXT NOT NULL DEFAULT '',
+              status TEXT NOT NULL DEFAULT 'pending',
+              created_at TEXT NOT NULL,
+              decided_at TEXT,
+              decided_by INTEGER
+            );
+            CREATE INDEX IF NOT EXISTS ix_partner_requests_to ON partner_requests(to_org_id,status);
+            CREATE TABLE IF NOT EXISTS ai_validations(
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              task_id INTEGER NOT NULL,
+              annotation_id INTEGER,
+              project_id INTEGER NOT NULL,
+              user_id INTEGER NOT NULL,
+              lang TEXT NOT NULL DEFAULT '',
+              status TEXT NOT NULL DEFAULT 'passed',
+              issue_count INTEGER NOT NULL DEFAULT 0,
+              judgment TEXT NOT NULL DEFAULT '',
+              text TEXT NOT NULL DEFAULT '',
+              issues TEXT NOT NULL DEFAULT '[]',
+              engine TEXT NOT NULL DEFAULT 'rule',
+              created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS ix_ai_validations_user ON ai_validations(user_id,status);
             """
         )
         # v11：交付节点验收员改为用户关联（P4-5）

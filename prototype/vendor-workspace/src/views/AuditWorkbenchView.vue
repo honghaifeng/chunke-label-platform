@@ -1,47 +1,135 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
+import { vendorApi } from '@/api/vendor'
 import { toast } from '@/composables/toast'
 
-const activeTab = ref('全部')
-const annotator = ref('全部标注员')
+const router = useRouter()
+
+const activeTab = ref('all')
 const selected = ref<number[]>([])
+const groups = ref<any[]>([])
+const tabs = ref<{ key: string; label: string; count: number }[]>([])
+const cards = ref<Record<string, number>>({})
+const loading = ref(false)
+const submitting = ref(false)
 
-const tabs = [
-  { label: '全部', count: 5 }, { label: '待提交', count: 0 }, { label: '验收中', count: 0 },
-  { label: '平台验收通过', count: 1 }, { label: '平台验收不通过', count: 0 },
-  { label: '模型验收通过', count: 0 }, { label: '模型验收不通过', count: 0 }, { label: '已废弃', count: 2 }
-]
-const cards = [
-  { label: '批次总数', value: '3' }, { label: '验收中', value: '0' }, { label: '验收通过', value: '1' },
-  { label: '平台验收不通过', value: '0' }, { label: '待提交节点', value: '0' }
-]
-
-interface Row { kind: 'group' | 'node'; name: string; status: string; tasks: string; rate: string; rateSub?: string; createdAt?: string }
-
-const rows: Row[] = [
-  { kind: 'group', name: '未提交（尚无批次号）', status: '', tasks: '', rate: '' },
-  { kind: 'node', name: '20261117质检通过-泽漆', status: '已废弃', tasks: '8', rate: '—', rateSub: '暂无有效评估句', createdAt: '2026-11-17 19:53' },
-  { kind: 'node', name: '20261110质检通过-泽漆', status: '已废弃', tasks: '6', rate: '—', rateSub: '暂无有效评估句', createdAt: '2026-11-10 13:44' },
-  { kind: 'group', name: '批次 #20261119103533_c6qxpgtt', status: '验收通过', tasks: '', rate: '' },
-  { kind: 'node', name: '20261119质检通过-胡军', status: '验收通过', tasks: '39', rate: '100.00%', rateSub: '问题句 0 / 已评估 39', createdAt: '2026-11-19 10:35' },
-  { kind: 'node', name: '20261119质检通过-柠檬', status: '验收通过', tasks: '12', rate: '100.00%', rateSub: '问题句 0 / 已评估 12', createdAt: '2026-11-19 10:35' },
-  { kind: 'node', name: '20261119质检通过-唐舞麟', status: '验收通过', tasks: '38', rate: '100.00%', rateSub: '问题句 0 / 已评估 38', createdAt: '2026-11-19 10:35' },
-  { kind: 'group', name: '批次 #20261117195340_kdey5arf', status: '已废弃', tasks: '', rate: '' },
-  { kind: 'node', name: '20261117质检通过-泽漆', status: '已移出批次', tasks: '', rate: '—', rateSub: '暂无有效评估句' },
-  { kind: 'group', name: '批次 #20261110134400_2cg55wkw', status: '已废弃', tasks: '', rate: '' },
-  { kind: 'node', name: '20261110质检通过-泽漆', status: '已移出批次', tasks: '', rate: '—', rateSub: '暂无有效评估句' }
-]
-
-const submitCount = computed(() => selected.value.length)
-
-function toggle(i: number) {
-  selected.value = selected.value.includes(i) ? selected.value.filter((x) => x !== i) : [...selected.value, i]
+async function load() {
+  loading.value = true
+  try {
+    const data = await vendorApi.auditWorkbench()
+    groups.value = data.groups
+    tabs.value = data.tabs
+    cards.value = data.cards
+    selected.value = []
+  } catch (e) {
+    toast((e as Error).message || '审核工作台加载失败', 'err')
+  } finally {
+    loading.value = false
+  }
 }
+
+onMounted(load)
+
+const cardItems = computed(() => [
+  { label: '批次总数', value: cards.value.batches ?? 0 },
+  { label: '验收中', value: cards.value.reviewing ?? 0 },
+  { label: '验收通过', value: cards.value.approved ?? 0 },
+  { label: '平台验收不通过', value: cards.value.rejected ?? 0 },
+  { label: '待提交节点', value: cards.value.pendingNodes ?? 0 }
+])
+
+const rows = computed(() => {
+  const out: any[] = []
+  for (const g of groups.value) {
+    const nodes = activeTab.value === 'all'
+      ? g.nodes
+      : g.nodes.filter((n: any) => n.statusKey === activeTab.value)
+    if (!nodes.length) continue
+    out.push({
+      kind: 'group',
+      key: `g-${g.batchId ?? 'none'}`,
+      name: g.batchId ? `批次 #${g.code} · ${g.name}` : g.name,
+      status: g.status,
+      projectName: g.projectName
+    })
+    for (const n of nodes) {
+      out.push({
+        kind: 'node',
+        key: `n-${n.id}`,
+        id: n.id,
+        projectId: n.projectId,
+        name: n.name,
+        status: n.status,
+        statusKey: n.statusKey,
+        tasks: n.tasks,
+        rate: n.accuracy ? `${Number(n.accuracy).toFixed(2)}%` : '—',
+        rateSub: n.accuracy ? '节点句准率' : '暂无有效评估句',
+        createdAt: n.createdAt
+      })
+    }
+  }
+  return out
+})
+
+const pendingNodeIds = computed(() =>
+  rows.value.filter((r: any) => r.kind === 'node' && r.statusKey === 'pending').map((r: any) => r.id)
+)
+const allChecked = computed(() =>
+  pendingNodeIds.value.length > 0 && pendingNodeIds.value.every((id: number) => selected.value.includes(id))
+)
+
+function toggle(id: number) {
+  selected.value = selected.value.includes(id)
+    ? selected.value.filter((x) => x !== id)
+    : [...selected.value, id]
+}
+
+function toggleAll() {
+  selected.value = allChecked.value ? [] : [...pendingNodeIds.value]
+}
+
 function statusClass(s: string) {
-  if (s === '验收通过') return 'green'
-  if (s === '已废弃' || s === '已移出批次') return 'gray'
+  if (s === '平台验收通过' || s === '验收通过') return 'green'
+  if (s === '平台验收不通过' || s === '验收不通过') return 'red'
   if (s === '验收中') return 'blue'
   return 'gray'
+}
+
+async function submitSelected() {
+  if (!selected.value.length) return
+  submitting.value = true
+  try {
+    const resp = await vendorApi.auditSubmit(selected.value)
+    toast(`已提交 ${resp.submitted} 个节点到平台验收`, 'ok')
+    await load()
+  } catch (e) {
+    toast((e as Error).message || '提交失败', 'err')
+  } finally {
+    submitting.value = false
+  }
+}
+
+async function removeSelected() {
+  if (!selected.value.length) return
+  if (!window.confirm(`确认删除选中的 ${selected.value.length} 个节点？`)) return
+  const targets = rows.value.filter((r: any) => r.kind === 'node' && selected.value.includes(r.id))
+  let done = 0
+  for (const t of targets) {
+    try {
+      await vendorApi.deleteNode(t.projectId, t.id)
+      done += 1
+    } catch (e) {
+      toast((e as Error).message || '删除失败', 'err')
+      break
+    }
+  }
+  if (done) toast(`已删除 ${done} 个节点`, 'ok')
+  await load()
+}
+
+function detail(row: any) {
+  if (row.projectId) router.push(`/vendor/project/${row.projectId}/acceptance`)
 }
 </script>
 
@@ -52,7 +140,7 @@ function statusClass(s: string) {
     </div>
 
     <div class="stat-grid">
-      <div v-for="c in cards" :key="c.label" class="stat-card">
+      <div v-for="c in cardItems" :key="c.label" class="stat-card">
         <div class="label">{{ c.label }}</div>
         <div class="value">{{ c.value }}</div>
       </div>
@@ -61,43 +149,39 @@ function statusClass(s: string) {
     <div class="panel">
       <div class="tabs tabs-count">
         <div
-          v-for="t in tabs" :key="t.label" class="tab"
-          :class="{ active: activeTab === t.label }" @click="activeTab = t.label"
+          v-for="t in tabs" :key="t.key" class="tab"
+          :class="{ active: activeTab === t.key }" @click="activeTab = t.key"
         >
           {{ t.label }}<span class="cnt" :class="{ zero: t.count === 0 }">{{ t.count }}</span>
         </div>
       </div>
 
       <div class="filter-bar">
-        <select v-model="annotator" class="select" style="width: 140px">
-          <option>全部标注员</option>
-          <option>泽漆</option><option>胡军</option><option>柠檬</option><option>唐舞麟</option>
-        </select>
-        <label class="chk"><input type="checkbox" /> 全选待提交</label>
+        <label class="chk">
+          <input type="checkbox" :checked="allChecked" @change="toggleAll" /> 全选待提交
+        </label>
         <div class="spacer"></div>
         <button class="btn sm" @click="selected = []">重置</button>
-        <button class="btn sm" @click="toast('退回返修（演示）', 'info')">退回返修</button>
-        <button class="btn sm danger" @click="toast('删除（演示）', 'info')">删除</button>
-        <button class="btn primary sm" @click="toast('提交平台验收（演示）', 'info')">提交平台验收 {{ submitCount }}</button>
-      </div>
-
-      <div class="notice">
-        模型验收功能尚未接入主系统，当前数据由 AI 表格 / 多维表维护（过渡方案），正式看板上线后自动迁移
+        <button class="btn sm" @click="toast('退回返修需平台侧接口，暂未开放', 'info')">退回返修</button>
+        <button class="btn sm danger" :disabled="!selected.length" @click="removeSelected">删除</button>
+        <button class="btn primary sm" :disabled="!selected.length || submitting" @click="submitSelected">
+          提交平台验收 {{ selected.length }}
+        </button>
       </div>
 
       <table class="table">
         <thead>
-          <tr><th style="width: 42px"></th><th>批次号 · 节点名称</th><th style="width: 110px">状态</th><th style="width: 90px">任务数</th><th style="width: 180px">质检句准率</th><th style="width: 150px">创建时间</th><th style="width: 90px">操作</th></tr>
+          <tr><th style="width: 42px"></th><th>批次号 · 节点名称</th><th style="width: 120px">状态</th><th style="width: 90px">任务数</th><th style="width: 180px">节点句准率</th><th style="width: 150px">创建时间</th><th style="width: 90px">操作</th></tr>
         </thead>
         <tbody>
-          <template v-for="(r, i) in rows" :key="i">
+          <template v-for="r in rows" :key="r.key">
             <tr v-if="r.kind === 'group'" class="group-row">
               <td></td>
               <td colspan="2"><span class="grp">{{ r.name }}</span></td>
               <td colspan="4"><span v-if="r.status" class="tag" :class="statusClass(r.status)">{{ r.status }}</span></td>
             </tr>
-            <tr v-else :class="{ selected: selected.includes(i) }">
-              <td><input type="checkbox" :checked="selected.includes(i)" @change="toggle(i)" /></td>
+            <tr v-else :class="{ selected: selected.includes(r.id) }">
+              <td><input type="checkbox" :checked="selected.includes(r.id)" @change="toggle(r.id)" /></td>
               <td class="node-name">{{ r.name }}</td>
               <td><span class="tag" :class="statusClass(r.status)">{{ r.status }}</span></td>
               <td>{{ r.tasks || '—' }}</td>
@@ -106,14 +190,19 @@ function statusClass(s: string) {
                 <div v-if="r.rateSub" class="rate-sub">{{ r.rateSub }}</div>
               </td>
               <td class="muted">{{ r.createdAt || '—' }}</td>
-              <td><button class="btn link" @click="toast('查看详情（演示）', 'info')">详情</button></td>
+              <td><button class="btn link" @click="detail(r)">详情</button></td>
             </tr>
           </template>
         </tbody>
       </table>
 
+      <div v-if="!rows.length" class="empty">
+        <p class="empty-title">{{ loading ? '加载中…' : '暂无审核节点' }}</p>
+        <p class="empty-sub">在「交付工作台」创建批次与节点后，会在这里按批次汇总展示。</p>
+      </div>
+
       <div class="pager">
-        <span class="muted small">第 1 / 1 页</span>
+        <span class="muted small">共 {{ rows.filter((r: any) => r.kind === 'node').length }} 个节点</span>
         <div class="spacer"></div>
         <button class="btn sm" disabled>上一页</button>
         <button class="btn sm" disabled>下一页</button>
@@ -136,7 +225,6 @@ function statusClass(s: string) {
 .small { font-size: 12px; }
 .chk { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--ink-2); }
 .chk input { accent-color: var(--primary); }
-.notice { padding: 8px 16px; font-size: 11px; color: #b26a00; background: #fffbe6; border-bottom: 1px solid #fff1b8; }
 .group-row td { background: #fafbfc; }
 .grp { font-size: 12px; font-weight: 600; color: var(--ink-1); }
 .node-name { padding-left: 26px !important; color: var(--ink-1); }
@@ -145,4 +233,7 @@ function statusClass(s: string) {
 .danger { color: var(--danger); border-color: #f6c6c2; }
 .pager { display: flex; align-items: center; gap: 8px; padding: 12px 16px; }
 tbody input[type=checkbox] { accent-color: var(--primary); }
+.empty { padding: 40px 16px 44px; text-align: center; }
+.empty-title { font-size: 13px; color: var(--ink-2); margin: 0 0 4px; }
+.empty-sub { font-size: 12px; color: var(--ink-3); margin: 0; }
 </style>

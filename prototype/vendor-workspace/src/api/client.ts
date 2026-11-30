@@ -42,6 +42,27 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   return data as T
 }
 
+async function upload<T>(path: string, form: FormData): Promise<T> {
+  let resp: Response
+  try {
+    resp = await fetch(BASE + path, { method: 'POST', credentials: 'include', body: form })
+  } catch {
+    throw new ApiError('无法连接后端服务，请确认服务已启动', 0)
+  }
+  const text = await resp.text()
+  let data: unknown = null
+  try {
+    data = text ? JSON.parse(text) : null
+  } catch {
+    data = text
+  }
+  if (!resp.ok) {
+    const detail = (data as { detail?: string } | null)?.detail
+    throw new ApiError(detail || `上传失败（${resp.status}）`, resp.status)
+  }
+  return data as T
+}
+
 export const http = {
   get: <T>(path: string) => request<T>(path),
   post: <T>(path: string, body?: unknown) =>
@@ -50,5 +71,6 @@ export const http = {
     request<T>(path, { method: 'PUT', body: body === undefined ? undefined : JSON.stringify(body) }),
   patch: <T>(path: string, body?: unknown) =>
     request<T>(path, { method: 'PATCH', body: body === undefined ? undefined : JSON.stringify(body) }),
-  del: <T>(path: string) => request<T>(path, { method: 'DELETE' })
+  del: <T>(path: string) => request<T>(path, { method: 'DELETE' }),
+  upload
 }

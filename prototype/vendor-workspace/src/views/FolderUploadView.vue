@@ -6,33 +6,89 @@ import { toast } from '@/composables/toast'
 const route = useRoute()
 const router = useRouter()
 const pid = Number(route.params.pid)
-const files = ref<{ name: string; size: string; progress: number }[]>([])
-const dragging = ref(false)
+const API_BASE = (import.meta.env.VITE_API_BASE as string) || ''
 
-const demoFiles = [
-  { name: 'kefu_batch_01.wav', size: '86.2 MB' },
-  { name: 'kefu_batch_02.wav', size: '74.8 MB' },
-  { name: 'kefu_batch_03.wav', size: '92.1 MB' },
-  { name: 'kefu_batch_04.wav', size: '68.4 MB' }
-]
+interface QueueItem { name: string; size: number; progress: number; file: File; done: boolean }
+
+const files = ref<QueueItem[]>([])
+const dragging = ref(false)
+const uploading = ref(false)
+const input = ref<HTMLInputElement | null>(null)
+const AUDIO_RE = /\.(wav|mp3|m4a|flac|ogg|aac)$/i
+
+function fmtSize(bytes: number) {
+  if (bytes >= 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`
+}
 
 function pick() {
-  files.value = demoFiles.map((f) => ({ ...f, progress: 0 }))
-  files.value.forEach((f, i) => {
-    const t = setInterval(() => {
-      f.progress = Math.min(100, f.progress + 9)
-      if (f.progress >= 100) {
-        clearInterval(t)
-        if (i === files.value.length - 1) toast('文件夹上传完成（演示）', 'ok')
-      }
-    }, 120)
-  })
+  input.value?.click()
+}
+
+function onPick(e: Event) {
+  const picked = Array.from((e.target as HTMLInputElement).files || [])
+  add(picked)
+}
+
+function add(picked: File[]) {
+  const audios = picked.filter((f) => AUDIO_RE.test(f.name))
+  const skipped = picked.length - audios.length
+  if (skipped) toast(`已忽略 ${skipped} 个非音频文件`, 'info')
+  if (!audios.length) {
+    if (!picked.length) return
+    toast('请选择 wav / mp3 / m4a 等音频文件', 'err')
+    return
+  }
+  const base = files.value.length
+  files.value.push(...audios.map((f) => ({
+    name: f.name, size: f.size, progress: 0, file: f, done: false
+  })))
+  upload(files.value.slice(base))
+}
+
+function upload(items: QueueItem[]) {
+  const form = new FormData()
+  form.set('project_id', String(pid))
+  form.set('target', 'tasks')
+  form.set('batch', `上传 ${new Date().toLocaleString('zh-CN', { hour12: false })}`)
+  items.forEach((it) => form.append('files', it.file, it.name))
+
+  uploading.value = true
+  const xhr = new XMLHttpRequest()
+  xhr.open('POST', `${API_BASE}/api/import`)
+  xhr.withCredentials = true
+  xhr.upload.onprogress = (e) => {
+    if (!e.lengthComputable) return
+    const pct = Math.round((e.loaded / e.total) * 100)
+    items.forEach((it) => (it.progress = pct))
+  }
+  xhr.onload = () => {
+    uploading.value = false
+    let data: any = null
+    try {
+      data = JSON.parse(xhr.responseText || 'null')
+    } catch {
+      data = null
+    }
+    if (xhr.status >= 200 && xhr.status < 300) {
+      items.forEach((it) => { it.progress = 100; it.done = true })
+      toast(`上传完成：已导入 ${data?.count ?? items.length} 个文件`, 'ok')
+    } else {
+      items.forEach((it) => (it.progress = 0))
+      toast(data?.detail || `上传失败（${xhr.status}）`, 'err')
+    }
+  }
+  xhr.onerror = () => {
+    uploading.value = false
+    toast('无法连接后端服务，请确认服务已启动', 'err')
+  }
+  xhr.send(form)
 }
 
 function drop(e: DragEvent) {
   e.preventDefault()
   dragging.value = false
-  pick()
+  add(Array.from(e.dataTransfer?.files || []))
 }
 </script>
 
@@ -46,6 +102,15 @@ function drop(e: DragEvent) {
       <button class="btn" @click="router.push(`/vendor/project/${pid}/recordings`)">返回数据管理</button>
     </div>
 
+    <input
+      ref="input"
+      type="file"
+      multiple
+      accept=".wav,.mp3,.m4a,.flac,.ogg,.aac,audio/*"
+      style="display: none"
+      @change="onPick"
+    />
+
     <div
       class="drop"
       :class="{ dragging }"
@@ -57,7 +122,7 @@ function drop(e: DragEvent) {
       <div class="drop-icon">⇧</div>
       <div style="font-size: 14px; margin-bottom: 6px">将文件夹拖拽到此处，或点击选择文件夹</div>
       <div class="muted" style="font-size: 12px">支持 wav / mp3 / m4a，单文件夹不超过 500 个文件</div>
-      <button class="btn" style="margin-top: 14px">选择文件夹</button>
+      <button class="btn" style="margin-top: 14px" :disabled="uploading" @click.stop="pick">选择文件夹</button>
     </div>
 
     <div v-if="files.length" class="panel" style="margin-top: 14px">
@@ -67,12 +132,12 @@ function drop(e: DragEvent) {
         <tbody>
           <tr v-for="f in files" :key="f.name">
             <td class="mono">{{ f.name }}</td>
-            <td class="mono">{{ f.size }}</td>
+            <td class="mono">{{ fmtSize(f.size) }}</td>
             <td>
               <div class="bar"><span :style="{ width: f.progress + '%' }"></span></div>
             </td>
             <td>
-              <span class="tag" :class="f.progress >= 100 ? 'green' : 'blue'">{{ f.progress >= 100 ? '已完成' : '上传中' }}</span>
+              <span class="tag" :class="f.done ? 'green' : 'blue'">{{ f.done ? '已完成' : '上传中' }}</span>
             </td>
           </tr>
         </tbody>

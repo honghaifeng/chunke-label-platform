@@ -5,7 +5,7 @@
 - 前端：`prototype/vendor-workspace/`（Vue 3 + Vite）
 - 后端：`app/vendor.py`（FastAPI，前缀 `/api/vendor`）
 - 结论：**P3 验收通过**——47 个路由页面 0 mock 残留，`vite build` 与 `vue-tsc --noEmit` 均通过；P0 完成、P1 基本完成、P2 除「快捷工具」外完成。
-- **P4 进展（2026-11-30）**：G1/G2/G3/G6/G7/G8/G9 已闭环；G4/G5/G10 仍为遗留项。
+- **P4 进展（2026-11-30）**：G1/G2/G3/G6/G7/G8/G9 已闭环；G4/G5 已于同日补齐真实接口，仅剩 G10（浏览器 E2E）。
 
 ---
 
@@ -51,8 +51,8 @@
 | G1 | 无 `project_sub_orgs` 分配表，项目 `subOrgs` 恒为空 | 「任务分配」页只读空态，无法真正转分配 | ✅ P4 已闭环 |
 | G2 | 部门复用 `teams`，但 `/api/vendor` 无部门/团队 CRUD | 「部门管理」仅按成员 `dept` 聚合展示，新建仅本地 | ✅ P4 已闭环 |
 | G3 | 快捷工具无后端 | P2 承诺项未闭环，刷新即丢失 | ✅ P4 已闭环 |
-| G4 | 组织设置、服务商、合作申请无 `/api/vendor` 接口 | 三个页面保留静态占位 | P4（遗留） |
-| G5 | 标注历史、审核工作台、AI 质检、录音上传无供应商侧接口 | 页面为空态/静态占位 | P4（遗留） |
+| G4 | 组织设置、服务商、合作申请无 `/api/vendor` 接口 | 三个页面保留静态占位 | ✅ P4 已闭环 |
+| G5 | 标注历史、审核工作台、AI 质检、录音上传无供应商侧接口 | 页面为空态/静态占位 | ✅ P4 已闭环 |
 | G6 | 成员管理页只有启停，没有新增/删除入口（后端已支持） | 运营需绕到邀请流程 | ✅ P4 已闭环 |
 | G7 | 交付工作台只能新建节点，不能新建批次（后端已支持） | 批次需先由接口/其他入口创建 | ✅ P4 已闭环 |
 | G8 | 成员录音累计恒为「暂无录音累计」 | §2.2 已知限制 | ✅ P4 已闭环 |
@@ -126,7 +126,7 @@ npm run build          # ✓ 203 modules transformed
 | D1 | **彻底删除 `src/mock`，不做 `VITE_USE_MOCK` 双轨** | P3 验收要求「无 mock 残留」；双轨会保留大量分支，且后端已可本地启动，离线演示价值低于维护成本 |
 | D2 | 保留页面原有 `db.xxx` 读取方式，用 `src/api/state.ts` 作为唯一数据仓 | 47 个页面全量重写风险高；数据仓初始为空、只由 API 写入，既满足无 mock，又把改动限制在数据层 |
 | D3 | 47 路由口径采用「路由组件去重后排除 AppShell」 | 与原型 README 的 47 个页面入口一致，且可脚本化、可重复验收 |
-| D4 | 非映射范围的辅助页（组织设置/服务商/审核/AI 质检/录音上传）保留静态占位 | 第 7 节 P0–P2 未定义对应后端；强行造接口会扩大本期范围。明确列入 G4/G5，避免误判为已完成 |
+| D4 | ~~非映射范围的辅助页（组织设置/服务商/审核/AI 质检/录音上传）保留静态占位~~ → P4-6 已改为补齐真实接口 | P3 阶段为避免扩大范围先占位；P4 按产品要求补接口，仅新增表与 `/api/vendor` 端点 |
 | D5 | 启动时先 `hydrate()` 再挂载 | 刷新页面时 Cookie 仍有效，原逻辑会因 localStorage 为空被守卫踢回登录页 |
 
 ---
@@ -167,10 +167,23 @@ npm run build          # ✓ 203 modules
 
 回归覆盖：迁移建表幂等、子组织分配/重复分配/超目标/撤销、部门增改删与成员移动、快捷工具 CRUD 与快捷键去重、录音累计、交付节点验收员绑定与改派、批次带节点创建。
 
-### 5.4 仍未完成（G4/G5/G10）
+### 5.4 G4/G5 真实接口（P4-6）
 
-1. **G4/G5**：组织设置、服务商、合作申请、标注历史、审核工作台、AI 质检、录音上传仍无供应商侧接口，页面为静态占位；需产品确认后补接口或从导航下线。
-2. **G10**：未接 Playwright；当前回归 = 类型检查 + 构建 + 路由静态审计 + 接口脚本。建议后续补 47 路由冒烟与「领取→标注→质检→交付」写路径 E2E。
+| 页面 | 接口 / 数据来源 | 说明 |
+|---|---|---|
+| 组织设置 | `GET/PUT /api/vendor/org/settings`、`PUT .../threshold`、`POST/DELETE /api/vendor/org/ip-whitelist` | 新增 `org_configs`、`org_ip_whitelist`；名称写回 `orgs.name`（同租户重名校验），描述/行业/完成率门槛落库；IP 做格式校验与去重（仅登记展示，不拦截访问，避免影响其它系统） |
+| 服务商列表 | `GET/DELETE /api/vendor/partners` | 新增 `partners`；解除合作只置 `status=ended`，保留历史 |
+| 合作申请 | `POST /api/vendor/partner-requests`、`GET ...?box=inbox|mine`、`POST .../{id}/decide` | 新增 `partner_requests`；接收方管理员审批，通过后双方自动建立合作关系 |
+| 我的标注 | `GET /api/vendor/my-annotations`、`GET .../nodes` | 读既有 `annotations` / `qc_records` / `appeal_records` / `annotation_segments`，支持状态、质检状态、节点、范围（仅我的/全组织）与分页 |
+| 审核工作台 | `GET /api/vendor/audit/workbench`、`POST /api/vendor/audit/submit`、`DELETE .../deliveries/nodes/{nid}` | 按批次聚合交付节点；卡片与 Tab 计数实时计算；提交选中节点到平台验收；支持删除节点 |
+| AI 质检结果 | `POST /api/vendor/tasks/{tid}/ai-validate`、`POST /api/vendor/ai-validate/batch`、`GET /api/vendor/ai-validations` | 新增 `ai_validations`；默认走规则引擎（空文本/时间异常/过短/重叠/重复/缺说话人），可选 `useLlm` 调用已配置大模型复核（未配置时自动降级为纯规则） |
+| 录音上传 | 复用既有 `POST /api/import`（multipart，前端 `http.upload`） | 文件夹批量上传与页面录音均写真实媒体文件并生成音频任务；页面录音用 Web Audio 采集并编码为 16kHz/单声道 WAV，避免 webm 被识别成视频 |
+
+> **兼容性**：G4/G5 只新增表（v12）与 `/api/vendor` 接口，未修改任何既有端点、既有表结构或既有前端；录音上传复用平台既有的 `/api/import`，不改变其行为。
+
+### 5.5 仍未完成
+
+**G10**：未接 Playwright；当前回归 = 类型检查 + 构建 + 路由静态审计 + 两个接口脚本（`test_vendor_p4.py` 37 项、`test_vendor_g4g5.py` 55 项）。建议后续补 47 路由冒烟与「领取→标注→质检→交付」写路径 E2E。
 
 ## 6. 复现命令
 
@@ -190,6 +203,7 @@ npm run build
 # P4 接口回归（复制 data/chunke.db 到 data/tmp/p4test.db，不动正式库）
 cd <repo>
 .venv/bin/python scripts/test_vendor_p4.py
+.venv/bin/python scripts/test_vendor_g4g5.py
 ```
 
 演示账号：`admin / chunke123`（平台管理员）；供应商侧账号可用 `liuxiao / chunke123` 等种子账号。
