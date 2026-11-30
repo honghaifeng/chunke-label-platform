@@ -144,6 +144,39 @@ export const vendorApi = {
   decideScript: (sid: number, result: 'approved' | 'rejected', comment = '') =>
     http.post<{ ok: boolean }>(`/api/vendor/script-reviews/${sid}/decide`, { result, comment }),
 
+  // ---- P4：子组织分配 / 部门 / 快捷工具 / 交付节点验收员 ----
+  subOrgCandidates: (keyword = '') =>
+    http.get<{ orgs: any[] }>(`/api/vendor/org/sub-orgs${keyword ? `?keyword=${encodeURIComponent(keyword)}` : ''}`),
+  projectSubOrgs: (pid: number) => http.get<{ subOrgs: any[] }>(`/api/vendor/projects/${pid}/sub-orgs`),
+  createSubOrg: (pid: number, body: { orgId: number; suffix?: string; hours: number }) =>
+    http.post<{ ok: boolean; allocatedHours: number; subOrg: any }>(
+      `/api/vendor/projects/${pid}/sub-orgs`, body
+    ),
+  revokeSubOrg: (pid: number, sid: number) =>
+    http.del<{ ok: boolean; allocatedHours: number }>(`/api/vendor/projects/${pid}/sub-orgs/${sid}`),
+
+  teams: (keyword = '') =>
+    http.get<{ teams: any[] }>(`/api/vendor/org/teams${keyword ? `?keyword=${encodeURIComponent(keyword)}` : ''}`),
+  createTeam: (body: { name: string; description?: string; leaderId?: number | null; orgId?: number }) =>
+    http.post<{ ok: boolean; team: any }>('/api/vendor/org/teams', body),
+  updateTeam: (tid: number, body: { name?: string; description?: string; leaderId?: number | null; status?: string }) =>
+    http.patch<{ ok: boolean; team: any }>(`/api/vendor/org/teams/${tid}`, body),
+  deleteTeam: (tid: number) => http.del<{ ok: boolean }>(`/api/vendor/org/teams/${tid}`),
+
+  quickTools: () => http.get<{ tools: any[] }>('/api/vendor/quick-tools'),
+  createQuickTool: (body: { name: string; action: string; text: string; hotkey: string }) =>
+    http.post<{ ok: boolean; tool: any }>('/api/vendor/quick-tools', body),
+  updateQuickTool: (tid: number, body: Partial<{ name: string; action: string; text: string; hotkey: string }>) =>
+    http.patch<{ ok: boolean; tool: any }>(`/api/vendor/quick-tools/${tid}`, body),
+  deleteQuickTool: (tid: number) => http.del<{ ok: boolean }>(`/api/vendor/quick-tools/${tid}`),
+
+  deliveryAcceptors: (pid: number) =>
+    http.get<{ acceptors: { id: number; name: string; roleLabel: string }[] }>(
+      `/api/vendor/projects/${pid}/delivery-acceptors`
+    ),
+  updateNode: (pid: number, nid: number, body: { name?: string; tasks?: number; hours?: number; acceptorId?: number | null }) =>
+    http.patch<{ ok: boolean; node: any }>(`/api/vendor/projects/${pid}/deliveries/nodes/${nid}`, body),
+
   preferences: () => http.get<{ preferences: any }>('/api/preferences'),
   savePreferences: (preferences: any) =>
     http.put<{ ok: boolean; preferences: any }>('/api/preferences', { preferences })

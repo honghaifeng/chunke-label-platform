@@ -52,7 +52,7 @@ export function toProject(p: any) {
     planAssigned: p.planAssigned || 0,
     createdAt: p.createdAt || '',
     owner: p.owner || '',
-    subOrgs: p.subOrgs || [],
+    subOrgs: (p.subOrgs || []).map((s: any) => ({ ...s, at: s.at || s.createdAt || '' })),
     counts: {
       total: p.counts?.total || 0,
       pending: p.counts?.pending || 0,
@@ -142,6 +142,8 @@ export async function loadDeliveries(pid: number) {
     accuracy: n.accuracy,
     cer: n.cer,
     status: n.status,
+    statusKey: n.statusKey,
+    acceptorId: n.acceptorId ?? null,
     acceptor: n.acceptor,
     updatedAt: n.createdAt
   })))
@@ -214,4 +216,23 @@ export async function loadOrgs() {
     members: o.members
   })))
   return db.orgs
+}
+
+
+/** P4：可转分配的子组织候选 */
+export async function loadSubOrgCandidates(keyword = '') {
+  const { orgs } = await vendorApi.subOrgCandidates(keyword)
+  return orgs
+}
+
+/** P4：项目的分配记录 */
+export async function loadSubOrgs(pid: number) {
+  const { subOrgs } = await vendorApi.projectSubOrgs(pid)
+  return subOrgs.map((s: any) => ({ ...s, at: s.at || s.createdAt || '' }))
+}
+
+/** P4：组织部门列表 */
+export async function loadTeams() {
+  const { teams } = await vendorApi.teams()
+  return teams
 }

@@ -3,17 +3,19 @@ import { computed, onMounted, ref } from 'vue'
 import { db } from '@/api/state'
 import { toast } from '@/composables/toast'
 import Icon from '@/components/Icon.vue'
-import { loadOrgMembers, loadProjects } from '@/api/sync'
+import { loadOrgMembers, loadProjects, loadTeams } from '@/api/sync'
 
 const q = ref('')
 const project = ref('全部项目')
 const dept = ref('全部部门')
 const status = ref('全部状态')
 const page = ref(1)
+const teams = ref<any[]>([])
 
 onMounted(async () => {
   try {
-    await Promise.all([loadOrgMembers(), loadProjects()])
+    const [, , ts] = await Promise.all([loadOrgMembers(), loadProjects(), loadTeams()])
+    teams.value = ts
   } catch {
     /* 加载失败时保留空列表 */
   }
@@ -22,8 +24,8 @@ onMounted(async () => {
 const rows = computed(() =>
   db.members
     .filter((m) => (q.value ? m.name.includes(q.value) || String(m.id).includes(q.value) : true))
-    .filter((m) => (dept.value === '全部部门' ? true : false))
-    .filter((m) => (status.value === '全部状态' ? true : status.value === '已配置'))
+    .filter((m) => (dept.value === '全部部门' ? true : (m.dept || '未分配部门') === dept.value))
+    .filter((m) => (status.value === '全部状态' ? true : m.status === status.value))
 )
 
 function reset() {
@@ -68,14 +70,16 @@ function reset() {
           <label>部门</label>
           <select v-model="dept" class="select">
             <option>全部部门</option>
+            <option>未分配部门</option>
+            <option v-for="t in teams" :key="t.id" :value="t.name">{{ t.name }}</option>
           </select>
         </div>
         <div class="fld">
           <label>成员状态</label>
           <select v-model="status" class="select">
             <option>全部状态</option>
-            <option>已配置</option>
-            <option>未配置</option>
+            <option>活跃</option>
+            <option>停用</option>
           </select>
         </div>
         <button class="btn reset-btn" @click="reset">
@@ -102,7 +106,7 @@ function reset() {
                 <div class="uid">{{ m.id }}</div>
               </div>
             </td>
-            <td class="muted">未分配部门</td>
+            <td class="muted">{{ m.dept || '未分配部门' }}</td>
             <td class="muted">—</td>
             <td class="muted">未填写</td>
             <td class="muted">—</td>

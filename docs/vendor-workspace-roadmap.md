@@ -5,6 +5,7 @@
 - 前端：`prototype/vendor-workspace/`（Vue 3 + Vite）
 - 后端：`app/vendor.py`（FastAPI，前缀 `/api/vendor`）
 - 结论：**P3 验收通过**——47 个路由页面 0 mock 残留，`vite build` 与 `vue-tsc --noEmit` 均通过；P0 完成、P1 基本完成、P2 除「快捷工具」外完成。
+- **P4 进展（2026-11-30）**：G1/G2/G3/G6/G7/G8/G9 已闭环；G4/G5/G10 仍为遗留项。
 
 ---
 
@@ -47,16 +48,16 @@
 
 | 编号 | 差距 | 影响 | 建议阶段 |
 |---|---|---|---|
-| G1 | 无 `project_sub_orgs` 分配表，项目 `subOrgs` 恒为空 | 「任务分配」页只读空态，无法真正转分配 | P4 |
-| G2 | 部门复用 `teams`，但 `/api/vendor` 无部门/团队 CRUD | 「部门管理」仅按成员 `dept` 聚合展示，新建仅本地 | P4 |
-| G3 | 快捷工具无后端 | P2 承诺项未闭环，刷新即丢失 | P4 |
-| G4 | 组织设置、服务商、合作申请无 `/api/vendor` 接口 | 三个页面保留静态占位 | P4 |
-| G5 | 标注历史、审核工作台、AI 质检、录音上传无供应商侧接口 | 页面为空态/静态占位 | P4 |
-| G6 | 成员管理页只有启停，没有新增/删除入口（后端已支持） | 运营需绕到邀请流程 | P4（前端小改） |
-| G7 | 交付工作台只能新建节点，不能新建批次（后端已支持） | 批次需先由接口/其他入口创建 | P4（前端小改） |
-| G8 | 成员录音累计恒为「暂无录音累计」 | §2.2 已知限制 | P4 |
-| G9 | 交付节点 `acceptor` 为文本，未关联用户 | 无法按验收员统计 | P4 |
-| G10 | 未接入浏览器级 E2E | 回归依赖类型检查、构建、路由静态审计与接口回归 | P4 |
+| G1 | 无 `project_sub_orgs` 分配表，项目 `subOrgs` 恒为空 | 「任务分配」页只读空态，无法真正转分配 | ✅ P4 已闭环 |
+| G2 | 部门复用 `teams`，但 `/api/vendor` 无部门/团队 CRUD | 「部门管理」仅按成员 `dept` 聚合展示，新建仅本地 | ✅ P4 已闭环 |
+| G3 | 快捷工具无后端 | P2 承诺项未闭环，刷新即丢失 | ✅ P4 已闭环 |
+| G4 | 组织设置、服务商、合作申请无 `/api/vendor` 接口 | 三个页面保留静态占位 | P4（遗留） |
+| G5 | 标注历史、审核工作台、AI 质检、录音上传无供应商侧接口 | 页面为空态/静态占位 | P4（遗留） |
+| G6 | 成员管理页只有启停，没有新增/删除入口（后端已支持） | 运营需绕到邀请流程 | ✅ P4 已闭环 |
+| G7 | 交付工作台只能新建节点，不能新建批次（后端已支持） | 批次需先由接口/其他入口创建 | ✅ P4 已闭环 |
+| G8 | 成员录音累计恒为「暂无录音累计」 | §2.2 已知限制 | ✅ P4 已闭环 |
+| G9 | 交付节点 `acceptor` 为文本，未关联用户 | 无法按验收员统计 | ✅ P4 已闭环 |
+| G10 | 未接入浏览器级 E2E | 回归依赖类型检查、构建、路由静态审计与接口回归 | P4（遗留） |
 
 ---
 
@@ -130,17 +131,46 @@ npm run build          # ✓ 203 modules transformed
 
 ---
 
-## 5. 下一步（P4 建议）
+## 5. P4 执行结果（2026-11-30）
 
-1. **P4-1（高）**：补 `project_sub_orgs` 表与 `/projects/{pid}/sub-orgs` 增删查，打通「任务分配」页（G1）。
-2. **P4-2（高）**：补 `teams` 部门 CRUD 与成员移动接口，替换部门管理本地数组（G2）。
-3. **P4-3（中）**：补快捷工具表与 CRUD，闭环 P2 承诺项（G3）。
-4. **P4-4（中）**：成员管理页加「新增成员/删除成员」，交付工作台加「新建批次」表单（G6/G7，后端已就绪）。
-5. **P4-5（中）**：录音累计、交付节点验收员改为用户关联（G8/G9）。
-6. **P4-6（低）**：组织设置/服务商/合作申请/审核/AI 质检按真实接口补齐，或从导航中下线（G4/G5）。
-7. **P4-7（低）**：接入 Playwright 做 47 路由冒烟与关键写路径 E2E（G10）。
+### 5.1 后端新增
 
----
+| 编号 | 交付 | 位置 |
+|---|---|---|
+| P4-1 | `project_sub_orgs` 表；`GET/POST /api/vendor/projects/{pid}/sub-orgs`、`DELETE .../{sid}`、`GET /api/vendor/org/sub-orgs`（候选子组织）；`projects.allocated_hours` 由分配记录汇总 | `app/db.py` v11、`app/vendor.py` P4 段 |
+| P4-2 | `GET/POST/PATCH/DELETE /api/vendor/org/teams`；`PATCH /api/vendor/org/members/{uid}` 支持 `teamId`（成员移入/移出部门，同步 `team_members`） | 同上 |
+| P4-3 | `quick_tools` 表 + `GET/POST/PATCH/DELETE /api/vendor/quick-tools`（同用户快捷键唯一） | 同上 |
+| P4-5 | `delivery_nodes.acceptor_id` 列；`GET /api/vendor/projects/{pid}/delivery-acceptors`、`PATCH .../deliveries/nodes/{nid}`；建批次/节点支持 `acceptorId` | 同上 |
+| P4-5 | 成员 `recording` 改按「该成员音频任务时长」汇总（`_recording_summary`），无数据时才显示「暂无录音累计」 | 同上 |
+
+### 5.2 前端接入
+
+| 页面 | 改动 |
+|---|---|
+| `AllocateView` | 子组织候选（可搜索、点选）+ 分配时长/后缀表单 → 真实分配；已分配列表支持撤销；分配进度取自后端 |
+| `DepartmentsView` | 部门树改为 `teams` 接口；支持新建/停用部门；成员行内下拉可调整部门 |
+| `QuickToolsView` | 新建/编辑/删除全部落库，`actionKey` 与中文标签互转 |
+| `MemberCenterView` | 新增成员（姓名/账号/手机/角色/部门）、移除成员入口 |
+| `AcceptanceView` | 「新建交付批次」表单；节点表新增「验收员」下拉，绑定 `acceptorId` |
+| `MemberConfigsView` | 部门筛选改为真实 `teams`；成员状态筛选改为活跃/停用（原「已配置/未配置」无数据源，选了会清空列表） |
+| `ProjectDetailView` | 子组织分配列表读取真实 `subOrgs`（含分配时间、状态） |
+
+### 5.3 验收
+
+```bash
+.venv/bin/python scripts/test_vendor_p4.py   # 37 项断言全部 PASS（临时库副本）
+cd prototype/vendor-workspace
+npm run audit:routes   # ✓ 47 路由 / 0 mock
+npm run typecheck      # ✓ 0 error
+npm run build          # ✓ 203 modules
+```
+
+回归覆盖：迁移建表幂等、子组织分配/重复分配/超目标/撤销、部门增改删与成员移动、快捷工具 CRUD 与快捷键去重、录音累计、交付节点验收员绑定与改派、批次带节点创建。
+
+### 5.4 仍未完成（G4/G5/G10）
+
+1. **G4/G5**：组织设置、服务商、合作申请、标注历史、审核工作台、AI 质检、录音上传仍无供应商侧接口，页面为静态占位；需产品确认后补接口或从导航下线。
+2. **G10**：未接 Playwright；当前回归 = 类型检查 + 构建 + 路由静态审计 + 接口脚本。建议后续补 47 路由冒烟与「领取→标注→质检→交付」写路径 E2E。
 
 ## 6. 复现命令
 
@@ -156,6 +186,10 @@ npm run dev            # http://127.0.0.1:5173，/api 代理到 8100
 npm run audit:routes   # 47 路由 / 0 mock
 npm run typecheck
 npm run build
+
+# P4 接口回归（复制 data/chunke.db 到 data/tmp/p4test.db，不动正式库）
+cd <repo>
+.venv/bin/python scripts/test_vendor_p4.py
 ```
 
 演示账号：`admin / chunke123`（平台管理员）；供应商侧账号可用 `liuxiao / chunke123` 等种子账号。

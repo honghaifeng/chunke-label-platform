@@ -6,6 +6,7 @@ import StatusTag from '@/components/StatusTag.vue'
 import { toast } from '@/composables/toast'
 import Icon from '@/components/Icon.vue'
 import { vendorApi } from '@/api/vendor'
+import Modal from '@/components/Modal.vue'
 import { loadDeliveries } from '@/api/sync'
 
 const route = useRoute()
@@ -24,8 +25,9 @@ const nodeRows = computed(() => db.nodes
   .map((n: any) => ({
     id: n.nodeId,
     name: n.name,
-    annotator: n.acceptor || '—',
-    qc: n.acceptor || '—',
+    acceptorId: n.acceptorId ?? null,
+    annotator: '—',
+    qc: '—',
     tasks: `${n.tasks} 条/${n.hours}h`,
     accuracy: n.accuracy ? `${Number(n.accuracy).toFixed(2)}%` : '–',
     accuracySub: '',
@@ -79,6 +81,66 @@ async function acceptBatch(b: any) {
   }
 }
 
+/* ---- G7：新建交付批次 ---- */
+const showBatch = ref(false)
+const batchForm = ref({ name: '', tasks: 0, hours: 0 })
+const acceptors = ref<{ id: number; name: string; roleLabel: string }[]>([])
+const savingBatch = ref(false)
+
+async function openBatch() {
+  batchForm.value = { name: `交付批次 ${new Date().toLocaleDateString('zh-CN')}`, tasks: 0, hours: 0 }
+  showBatch.value = true
+  try {
+    acceptors.value = (await vendorApi.deliveryAcceptors(pid.value)).acceptors
+  } catch {
+    acceptors.value = []
+  }
+}
+
+async function submitBatch() {
+  if (!batchForm.value.name.trim()) {
+    toast('请填写批次名称', 'err')
+    return
+  }
+  savingBatch.value = true
+  try {
+    await vendorApi.createBatch(pid.value, {
+      name: batchForm.value.name.trim(),
+      tasks: Number(batchForm.value.tasks) || 0,
+      hours: Number(batchForm.value.hours) || 0
+    })
+    toast('批次已创建', 'ok')
+    showBatch.value = false
+    tab.value = 'batches'
+    await refresh()
+  } catch (e) {
+    toast((e as Error).message || '创建批次失败', 'err')
+  } finally {
+    savingBatch.value = false
+  }
+}
+
+/* ---- G9：节点验收员绑定到用户 ---- */
+async function loadAcceptors() {
+  try {
+    acceptors.value = (await vendorApi.deliveryAcceptors(pid.value)).acceptors
+  } catch {
+    acceptors.value = []
+  }
+}
+
+async function setNodeAcceptor(node: any, ev: Event) {
+  const raw = (ev.target as HTMLSelectElement).value
+  try {
+    await vendorApi.updateNode(pid.value, node.id, { acceptorId: raw ? Number(raw) : null })
+    toast('验收员已更新', 'ok')
+    await refresh()
+  } catch (e) {
+    toast((e as Error).message || '更新失败', 'err')
+    await refresh()
+  }
+}
+
 async function createNode() {
   const name = window.prompt('验收节点名称', `验收节点 ${new Date().toLocaleDateString('zh-CN')}`)
   if (!name) return
@@ -91,7 +153,10 @@ async function createNode() {
   }
 }
 
-onMounted(refresh)
+onMounted(async () => {
+  await refresh()
+  await loadAcceptors()
+})
 </script>
 
 <template>
@@ -113,8 +178,11 @@ onMounted(refresh)
         <button class="btn" @click="submitFirst">
           <Icon name="upload" :size="13" />提交平台验收
         </button>
-        <button class="btn primary" @click="createNode">
-          <Icon name="plus" :size="13" color="#fff" />创建验收节点
+        <button class="btn primary" @click="openBatch">
+          <Icon name="plus" :size="13" color="#fff" />新建交付批次
+        </button>
+        <button class="btn" @click="createNode">
+          <Icon name="plus" :size="13" color="#404040" />创建验收节点
         </button>
       </div>
 
@@ -172,6 +240,7 @@ onMounted(refresh)
                 <th style="width: 151px">节点名称</th>
                 <th style="width: 86px">标注员</th>
                 <th style="width: 103px">质检员</th>
+                <th style="width: 130px">验收员</th>
                 <th style="width: 130px">任务 / 时长</th>
                 <th style="width: 120px">句准率</th>
                 <th style="width: 110px">综合 CER</th>
@@ -186,6 +255,12 @@ onMounted(refresh)
                 <td><span class="node-link">{{ n.name }}</span></td>
                 <td>{{ n.annotator }}</td>
                 <td>{{ n.qc }}</td>
+                <td>
+                  <select class="acc-select" :value="n.acceptorId ?? ''" @change="setNodeAcceptor(n, $event)">
+                    <option value="">未分配</option>
+                    <option v-for="a in acceptors" :key="a.id" :value="a.id">{{ a.name }}</option>
+                  </select>
+                </td>
                 <td>{{ n.tasks }}</td>
                 <td>
                   <div class="acc">{{ n.accuracy }}</div>
@@ -240,6 +315,25 @@ onMounted(refresh)
       </div>
     </template>
     </div>
+
+    <Modal v-if="showBatch" title="新建交付批次" @close="showBatch = false">
+      <div class="b-field">
+        <label>批次名称 <span class="req">*</span></label>
+        <input v-model="batchForm.name" class="input" placeholder="例如：第一批交付" />
+      </div>
+      <div class="b-field">
+        <label>任务数</label>
+        <input v-model.number="batchForm.tasks" class="input" type="number" min="0" />
+      </div>
+      <div class="b-field">
+        <label>有效时长 (小时)</label>
+        <input v-model.number="batchForm.hours" class="input" type="number" min="0" step="0.5" />
+      </div>
+      <template #foot>
+        <button class="btn" @click="showBatch = false">取消</button>
+        <button class="btn primary" :disabled="savingBatch" @click="submitBatch">创建批次</button>
+      </template>
+    </Modal>
   </div>
 </template>
 
@@ -304,4 +398,12 @@ onMounted(refresh)
 }
 .page-btn:disabled { cursor: not-allowed; }
 .note { margin-top: 12px; font-size: 11px; }
+.acc-select {
+  height: 26px; max-width: 118px; border: 1px solid var(--line-strong); border-radius: 4px;
+  background: #fff; font-size: 12px; font-family: inherit; color: var(--ink-2);
+}
+.b-field { margin-bottom: 12px; }
+.b-field label { display: block; font-size: 12px; color: var(--ink-3); margin-bottom: 4px; }
+.b-field .input { width: 100%; }
+.req { color: var(--danger); }
 </style>

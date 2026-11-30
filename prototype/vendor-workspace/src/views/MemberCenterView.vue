@@ -5,6 +5,7 @@ import { useSession } from '@/stores/session'
 import { vendorApi } from '@/api/vendor'
 import { loadOrgs, loadOrgMembers } from '@/api/sync'
 import Icon from '@/components/Icon.vue'
+import Modal from '@/components/Modal.vue'
 import { toast } from '@/composables/toast'
 
 const session = useSession()
@@ -47,6 +48,61 @@ async function toggleStatus(m: any) {
   }
 }
 
+/* ---- G6：新增 / 删除成员 ---- */
+const showAdd = ref(false)
+const saving = ref(false)
+const teams = ref<any[]>([])
+const form = ref({ name: '', username: '', phone: '', role: 'annotator', teamId: null as number | null })
+
+const roleOptions = [
+  { value: 'annotator', label: '标注员' },
+  { value: 'reviewer', label: '质检员' },
+  { value: 'acceptor', label: '验收员' },
+  { value: 'project_manager', label: '项目经理' },
+  { value: 'tenant_admin', label: '租户管理员' }
+]
+
+async function openAdd() {
+  form.value = { name: '', username: '', phone: '', role: 'annotator', teamId: null }
+  showAdd.value = true
+  try {
+    const { teams: list } = await vendorApi.teams()
+    teams.value = list
+  } catch {
+    teams.value = []
+  }
+}
+
+async function submitAdd() {
+  if (!form.value.name.trim() || !form.value.username.trim()) {
+    toast('请填写姓名与账号', 'err')
+    return
+  }
+  saving.value = true
+  try {
+    const resp = await vendorApi.createOrgMember({ ...form.value })
+    toast(resp.defaultPassword ? `成员已创建，初始密码 ${resp.defaultPassword}` : '成员资料已更新', 'ok')
+    showAdd.value = false
+    await refresh()
+  } catch (e) {
+    toast((e as Error).message || '创建失败', 'err')
+  } finally {
+    saving.value = false
+  }
+}
+
+async function removeMember(m: any) {
+  const ok = window.confirm(`确认移除成员「${m.name}」？其历史标注会保留。`)
+  if (!ok) return
+  try {
+    await vendorApi.deleteOrgMember(m.id)
+    toast('成员已移除', 'ok')
+    await refresh()
+  } catch (e) {
+    toast((e as Error).message || '移除失败', 'err')
+  }
+}
+
 onMounted(refresh)
 </script>
 
@@ -55,6 +111,9 @@ onMounted(refresh)
     <div class="page-head">
       <h1>成员管理</h1>
       <span class="sub">查看当前组织及所有下级组织的成员</span>
+      <button class="btn primary" @click="openAdd">
+        <Icon name="plus" :size="13" color="#fff" />新增成员
+      </button>
     </div>
 
     <div class="two-col">
@@ -129,6 +188,11 @@ onMounted(refresh)
                     <path d="M2 4.5h4l1.2 1.5H14v6.5H2z" />
                   </svg>
                 </button>
+                <button class="btn ghost sm danger" title="移除成员" @click="removeMember(m)">
+                  <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.3">
+                    <path d="M3.5 4.5h9M6.5 4.5V3h3v1.5M4.5 4.5l.6 8h5.8l.6-8" />
+                  </svg>
+                </button>
                 <button class="btn ghost sm" title="成员详情" @click="toast('成员详情：' + m.name, 'info')">
                   <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.3">
                     <circle cx="8" cy="5.5" r="2.3" />
@@ -144,6 +208,38 @@ onMounted(refresh)
         </table>
       </div>
     </div>
+
+    <Modal v-if="showAdd" title="新增成员" @close="showAdd = false">
+      <div class="field">
+        <label>姓名 <span class="req">*</span></label>
+        <input v-model="form.name" class="input" placeholder="成员姓名" />
+      </div>
+      <div class="field">
+        <label>账号 <span class="req">*</span></label>
+        <input v-model="form.username" class="input" placeholder="登录账号（已存在时补充资料）" />
+      </div>
+      <div class="field">
+        <label>手机号</label>
+        <input v-model="form.phone" class="input" placeholder="选填" />
+      </div>
+      <div class="field">
+        <label>平台角色</label>
+        <select v-model="form.role" class="select">
+          <option v-for="r in roleOptions" :key="r.value" :value="r.value">{{ r.label }}</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>部门</label>
+        <select v-model="form.teamId" class="select">
+          <option :value="null">未分组</option>
+          <option v-for="t in teams" :key="t.id" :value="t.id">{{ t.name }}</option>
+        </select>
+      </div>
+      <template #foot>
+        <button class="btn" @click="showAdd = false">取消</button>
+        <button class="btn primary" :disabled="saving" @click="submitAdd">创建</button>
+      </template>
+    </Modal>
   </div>
 </template>
 
@@ -170,4 +266,9 @@ onMounted(refresh)
 .ops { white-space: nowrap; }
 .ops .btn { padding: 0 4px; margin-right: 2px; }
 .ops svg { display: block; }
+.btn.ghost.sm.danger { color: var(--danger); }
+.req { color: var(--danger); }
+.field { margin-bottom: 12px; }
+.field label { display: block; font-size: 12px; color: var(--ink-3); margin-bottom: 4px; }
+.field .input, .field .select { width: 100%; }
 </style>

@@ -286,12 +286,12 @@ def _project_out(p: dict) -> dict:
         "status": PROJECT_STATUS_LABEL.get(p.get("status"), p.get("status") or ""),
         "statusKey": p.get("status") or "active",
         "targetHours": p.get("target_hours") or 0,
-        "allocatedHours": p.get("allocated_hours") or 0,
+        "allocatedHours": _allocated_hours(p["id"]),
         "planHours": p.get("plan_hours") or 0,
         "planAssigned": p.get("plan_assigned") or 0,
         "createdAt": p.get("created_at"),
         "owner": owner["name"] if owner else "",
-        "subOrgs": [],  # P1：项目-子组织分配表落地后补齐
+        "subOrgs": _sub_org_rows(p["id"], p["name"]),
         "counts": _project_counts(p["id"]),
     }
 
@@ -412,7 +412,7 @@ def vendor_members(pid: int, user: dict = Depends(me)):
             "status": "活跃" if it["status"] == "active" else "停用",
             "joinedAt": it["created_at"],
             "tasks": tasks,
-            "recording": "暂无录音累计",
+            "recording": _recording_summary(it["id"]),
         })
     return {"members": out}
 
@@ -692,21 +692,7 @@ def vendor_deliveries(pid: int, user: dict = Depends(me)):
             "createdAt": b["created_at"],
             "updatedAt": b["updated_at"],
         } for b in batches],
-        "nodes": [{
-            "id": n["id"],
-            "batchId": n.get("batch_id"),
-            "batchCode": n.get("batch_code") or "",
-            "projectId": n["project_id"],
-            "name": n["name"],
-            "tasks": n["task_count"],
-            "hours": n["hours"],
-            "accuracy": n["accuracy"],
-            "cer": n["cer"],
-            "status": NODE_STATUS_LABEL.get(n["status"], n["status"]),
-            "statusKey": n["status"],
-            "acceptor": n["acceptor"],
-            "createdAt": n["created_at"],
-        } for n in nodes],
+        "nodes": [_node_out(n, n.get("batch_code") or "") for n in nodes],
     }
 
 
@@ -854,7 +840,7 @@ def vendor_org_members(status: str = "", keyword: str = "", user: dict = Depends
             "tasks": db.row(
                 "SELECT COUNT(*) c FROM tasks WHERE deleted=0 AND assignee_id=?", (u["id"],)
             )["c"],
-            "recording": "暂无录音累计",
+            "recording": _recording_summary(u["id"]),
         })
     return {"members": out}
 
@@ -883,6 +869,8 @@ def vendor_create_member(body: dict, user: dict = Depends(me)):
             (account, name, db.hash_password(db.DEFAULT_PASSWORD), role, "active",
              (body.get("phone") or "").strip(), user.get("tenant_id"), user.get("org_id"), db.now()),
         )
+    if body.get("teamId") is not None or body.get("team_id") is not None:
+        _assign_member_team(uid, body.get("teamId", body.get("team_id")))
     db.log(user["id"], "member_create", f"user:{uid}", account)
     return {"ok": True, "id": uid, "defaultPassword": db.DEFAULT_PASSWORD if not exists else None}
 
@@ -909,11 +897,15 @@ def vendor_update_member(uid: int, body: dict, user: dict = Depends(me)):
     if status in ("active", "disabled"):
         sets.append("status=?")
         vals.append(status)
-    if not sets:
+    move_team = "teamId" in body or "team_id" in body
+    if not sets and not move_team:
         raise HTTPException(400, "没有需要更新的字段")
-    vals.append(uid)
-    db.execute("UPDATE users SET " + ",".join(sets) + " WHERE id=?", tuple(vals))
-    db.log(user["id"], "member_update", f"user:{uid}", ",".join(sets))
+    if sets:
+        vals.append(uid)
+        db.execute("UPDATE users SET " + ",".join(sets) + " WHERE id=?", tuple(vals))
+    if move_team:
+        _assign_member_team(uid, body.get("teamId", body.get("team_id")))
+    db.log(user["id"], "member_update", f"user:{uid}", ",".join(sets) or "team")
     return {"ok": True}
 
 
@@ -1083,12 +1075,15 @@ def vendor_create_batch(pid: int, body: dict, user: dict = Depends(me)):
     for node in body.get("nodes") or []:
         if not isinstance(node, dict):
             continue
-        db.execute(
+        nid = db.execute(
             "INSERT INTO delivery_nodes(batch_id,project_id,name,task_count,hours,status,acceptor,created_at)"
             " VALUES(?,?,?,?,?,?,?,?)",
             (bid, pid, str(node.get("name") or f"节点 {len(node)}"), int(node.get("tasks") or 0),
              float(node.get("hours") or 0), "pending", "", ts),
         )
+        if node.get("acceptorId") or node.get("acceptor_id"):
+            _set_node_acceptor(db.row("SELECT * FROM delivery_nodes WHERE id=?", (nid,)),
+                               node.get("acceptorId", node.get("acceptor_id")))
     db.log(user["id"], "delivery_create", f"batch:{bid}", code)
     return {"ok": True, "id": bid, "code": code, "status": "pending", "statusLabel": BATCH_STATUS_LABEL["pending"]}
 
@@ -1108,8 +1103,14 @@ def vendor_create_node(pid: int, body: dict, user: dict = Depends(me)):
         (int(bid) if bid else None, pid, name, int(body.get("tasks") or 0),
          float(body.get("hours") or 0), "pending", "", db.now()),
     )
+    if body.get("acceptorId") or body.get("acceptor_id"):
+        _set_node_acceptor(db.row("SELECT * FROM delivery_nodes WHERE id=?", (nid,)),
+                           body.get("acceptorId", body.get("acceptor_id")))
     db.log(user["id"], "delivery_node_create", f"node:{nid}", name)
-    return {"ok": True, "id": nid, "status": "pending", "statusLabel": NODE_STATUS_LABEL["pending"]}
+    batch = db.row("SELECT code FROM delivery_batches WHERE id=?", (int(bid),)) if bid else None
+    return {"ok": True, "id": nid, "status": "pending", "statusLabel": NODE_STATUS_LABEL["pending"],
+            "node": _node_out(db.row("SELECT * FROM delivery_nodes WHERE id=?", (nid,)),
+                              batch["code"] if batch else "")}
 
 
 @router.post("/api/vendor/deliveries/{bid}/accept")
@@ -1996,3 +1997,500 @@ def vendor_decide_script(sid: int, body: dict, user: dict = Depends(me)):
     )
     db.log(user["id"], "script_review", f"spec:{sid}", result)
     return {"ok": True, "id": sid, "result": result}
+
+
+# ---------------------------------------------------------------------------
+# P4：子组织转分配、部门（teams）、快捷工具、交付节点验收员
+# ---------------------------------------------------------------------------
+
+def _assign_member_team(uid: int, team_id) -> None:
+    """把成员移动到部门；team_id 为空表示移出部门。"""
+    if team_id in (None, "", 0, "0"):
+        db.execute("UPDATE users SET team_id=NULL WHERE id=?", (uid,))
+        db.execute("DELETE FROM team_members WHERE user_id=?", (uid,))
+        return
+    team = db.row("SELECT * FROM teams WHERE id=?", (int(team_id),))
+    if not team or (team.get("status") or "active") != "active":
+        raise HTTPException(400, "部门不存在或已停用")
+    db.execute("UPDATE users SET team_id=? WHERE id=?", (int(team_id), uid))
+    db.execute("DELETE FROM team_members WHERE user_id=?", (uid,))
+    db.execute(
+        "INSERT OR REPLACE INTO team_members(team_id,user_id,team_role) VALUES(?,?,?)",
+        (int(team_id), uid, "leader" if team.get("leader_id") == uid else "member"),
+    )
+
+SUB_ORG_STATUS_LABEL = {"pending": "待接收", "accepted": "已接收", "revoked": "已撤销"}
+QUICK_TOOL_ACTIONS = {"replace": "文本替换", "delete": "删除文本"}
+QUICK_TOOL_ACTION_KEYS = {v: k for k, v in QUICK_TOOL_ACTIONS.items()}
+
+
+def _allocated_hours(pid: int) -> float:
+    r = db.row(
+        "SELECT COALESCE(SUM(hours),0) h FROM project_sub_orgs"
+        " WHERE project_id=? AND status<>'revoked'",
+        (pid,),
+    )
+    return round(float((r or {}).get("h") or 0), 2)
+
+
+def _sync_allocated_hours(pid: int) -> float:
+    hours = _allocated_hours(pid)
+    db.execute("UPDATE projects SET allocated_hours=? WHERE id=?", (hours, pid))
+    return hours
+
+
+def _sub_org_out(r: dict, project_name: str = "") -> dict:
+    suffix = r.get("suffix") or ""
+    return {
+        "id": r["id"],
+        "orgId": r["org_id"],
+        "orgName": r.get("org_name") or "",
+        # 兼容原型 subOrgs[].name
+        "name": r.get("org_name") or "",
+        "suffix": suffix,
+        "projectName": f"{project_name}_{suffix}" if suffix else project_name,
+        "hours": r.get("hours") or 0,
+        "status": SUB_ORG_STATUS_LABEL.get(r.get("status"), r.get("status") or ""),
+        "statusKey": r.get("status") or "pending",
+        "createdAt": r.get("created_at"),
+    }
+
+
+def _sub_org_rows(pid: int, project_name: str = "") -> list[dict]:
+    name = project_name
+    if not name:
+        p = db.row("SELECT name FROM projects WHERE id=?", (pid,))
+        name = p["name"] if p else ""
+    rows = db.rows(
+        "SELECT * FROM project_sub_orgs WHERE project_id=? AND status<>'revoked' ORDER BY id DESC",
+        (pid,),
+    )
+    return [_sub_org_out(r, name) for r in rows]
+
+
+def _recording_summary(uid: int) -> str:
+    """成员的录音累计：按音频任务时长统计（无录音任务时返回占位文案）。"""
+    r = db.row(
+        "SELECT COUNT(*) c, COALESCE(SUM(duration),0) s FROM tasks"
+        " WHERE deleted=0 AND assignee_id=? AND media_type='audio'",
+        (uid,),
+    ) or {}
+    if not r.get("c"):
+        return "暂无录音累计"
+    hours = float(r.get("s") or 0) / 3600.0
+    return f"{hours:.1f} 小时（{r['c']} 条）"
+
+
+def _my_org_id(user: dict) -> int:
+    if user.get("org_id"):
+        return int(user["org_id"])
+    if auth.is_admin(user):
+        r = db.row("SELECT id FROM orgs WHERE COALESCE(status,'active')='active' ORDER BY id LIMIT 1")
+        return int(r["id"]) if r else 0
+    return 0
+
+
+def _assert_org_admin(user: dict, org_id: int) -> dict:
+    org = db.row("SELECT * FROM orgs WHERE id=?", (org_id,))
+    if not org:
+        raise HTTPException(404, "组织不存在")
+    if auth.is_admin(user):
+        return org
+    if int(user.get("org_id") or 0) != org_id:
+        raise HTTPException(403, "无权管理该组织")
+    if org.get("manager_id") == user["id"] or user["platform_role"] in ("tenant_admin", "project_manager"):
+        return org
+    raise HTTPException(403, "仅组织管理者可管理部门")
+
+
+@router.get("/api/vendor/org/sub-orgs")
+def vendor_sub_org_candidates(keyword: str = "", user: dict = Depends(me)):
+    """可转分配的子组织候选：同租户下的其他组织（排除自身）。"""
+    org_id = _my_org_id(user)
+    conds = ["COALESCE(status,'active')='active'"]
+    vals: list = []
+    if org_id:
+        conds.append("id<>?")
+        vals.append(org_id)
+    if not auth.is_admin(user):
+        if not user.get("tenant_id"):
+            return {"orgs": []}
+        conds.append("tenant_id=?")
+        vals.append(user["tenant_id"])
+    if keyword:
+        conds.append("(name LIKE ? OR code LIKE ?)")
+        vals.extend([f"%{keyword}%"] * 2)
+    items = db.rows(
+        "SELECT * FROM orgs WHERE " + " AND ".join(conds) + " ORDER BY id", tuple(vals)
+    )
+    out = []
+    for o in items:
+        members = db.row(
+            "SELECT COUNT(*) c FROM users WHERE org_id=? AND status='active'", (o["id"],)
+        )["c"]
+        manager = db.row("SELECT name FROM users WHERE id=?", (o.get("manager_id"),)) if o.get("manager_id") else None
+        out.append({
+            "id": o["id"],
+            "code": o["code"],
+            "name": o["name"],
+            "manager": manager["name"] if manager else "",
+            "members": members,
+        })
+    return {"orgs": out}
+
+
+@router.get("/api/vendor/projects/{pid}/sub-orgs")
+def vendor_project_sub_orgs(pid: int, user: dict = Depends(me)):
+    _assert_project(user, pid)
+    p = _project(pid)
+    return {"subOrgs": _sub_org_rows(pid, p["name"])}
+
+
+@router.post("/api/vendor/projects/{pid}/sub-orgs")
+def vendor_create_sub_org(pid: int, body: dict, user: dict = Depends(me)):
+    """把项目转分配给子组织：记录分配时长，并同步项目已分配时长。"""
+    _assert_manager(user, pid, "仅项目管理者可转分配")
+    p = _project(pid)
+    org_id = int(body.get("orgId") or body.get("org_id") or 0)
+    org = db.row("SELECT * FROM orgs WHERE id=?", (org_id,))
+    if not org:
+        raise HTTPException(400, "子组织不存在")
+    if not auth.is_admin(user) and org.get("tenant_id") != user.get("tenant_id"):
+        raise HTTPException(403, "不能把项目分配给其他租户的组织")
+    try:
+        hours = round(float(body.get("hours") or 0), 2)
+    except (TypeError, ValueError):
+        raise HTTPException(400, "分配时长格式不正确")
+    if hours <= 0:
+        raise HTTPException(400, "分配时长必须大于 0")
+    target = float(p.get("target_hours") or 0)
+    allocated = _allocated_hours(pid)
+    if target and allocated + hours > target + 1e-6:
+        raise HTTPException(400, f"超出剩余可分配时长（剩余 {round(target - allocated, 2)} 小时）")
+    if db.row(
+        "SELECT 1 FROM project_sub_orgs WHERE project_id=? AND org_id=? AND status<>'revoked'",
+        (pid, org_id),
+    ):
+        raise HTTPException(400, "该子组织已分配本项目，请先撤销原分配")
+    suffix = (body.get("suffix") or "").strip()
+    ts = db.now()
+    sid = db.execute(
+        "INSERT INTO project_sub_orgs(project_id,org_id,org_name,suffix,hours,status,created_by,created_at,updated_at)"
+        " VALUES(?,?,?,?,?,?,?,?,?)",
+        (pid, org_id, org["name"], suffix, hours, "pending", user["id"], ts, ts),
+    )
+    allocated = _sync_allocated_hours(pid)
+    db.log(user["id"], "project_allocate", f"project:{pid}", f"{org['name']} · {hours}h")
+    row = db.row("SELECT * FROM project_sub_orgs WHERE id=?", (sid,))
+    return {"ok": True, "allocatedHours": allocated, "subOrg": _sub_org_out(row, p["name"])}
+
+
+@router.delete("/api/vendor/projects/{pid}/sub-orgs/{sid}")
+def vendor_revoke_sub_org(pid: int, sid: int, user: dict = Depends(me)):
+    _assert_manager(user, pid, "仅项目管理者可撤销分配")
+    row = db.row("SELECT * FROM project_sub_orgs WHERE id=? AND project_id=?", (sid, pid))
+    if not row:
+        raise HTTPException(404, "分配记录不存在")
+    db.execute("UPDATE project_sub_orgs SET status='revoked',updated_at=? WHERE id=?", (db.now(), sid))
+    allocated = _sync_allocated_hours(pid)
+    db.log(user["id"], "project_allocate_revoke", f"project:{pid}", row.get("org_name") or "")
+    return {"ok": True, "allocatedHours": allocated}
+
+
+# ---- 部门（teams） ---------------------------------------------------------
+
+def _team_out(t: dict) -> dict:
+    leader = db.row("SELECT name FROM users WHERE id=?", (t["leader_id"],)) if t.get("leader_id") else None
+    members = db.row(
+        "SELECT COUNT(*) c FROM users WHERE team_id=? AND status='active'", (t["id"],)
+    )["c"]
+    org = db.row("SELECT name FROM orgs WHERE id=?", (t["org_id"],))
+    return {
+        "id": t["id"],
+        "code": t["code"],
+        "name": t["name"],
+        "description": t.get("description") or "",
+        "leaderId": t.get("leader_id"),
+        "leader": leader["name"] if leader else "",
+        "members": members,
+        "orgId": t["org_id"],
+        "orgName": org["name"] if org else "",
+        "status": "启用" if (t.get("status") or "active") == "active" else "停用",
+        "statusKey": t.get("status") or "active",
+        "createdAt": t.get("created_at"),
+    }
+
+
+def _next_team_code(org_id: int) -> str:
+    import uuid
+    while True:
+        code = "team-" + uuid.uuid4().hex[:6]
+        if not db.row("SELECT 1 FROM teams WHERE org_id=? AND code=?", (org_id, code)):
+            return code
+
+
+@router.get("/api/vendor/org/teams")
+def vendor_teams(keyword: str = "", user: dict = Depends(me)):
+    conds = ["COALESCE(t.status,'active')='active'"]
+    vals: list = []
+    if not auth.is_admin(user):
+        org_id = _my_org_id(user)
+        if not org_id:
+            return {"teams": []}
+        conds.append("t.org_id=?")
+        vals.append(org_id)
+    if keyword:
+        conds.append("(t.name LIKE ? OR t.description LIKE ?)")
+        vals.extend([f"%{keyword}%"] * 2)
+    items = db.rows(
+        "SELECT t.* FROM teams t WHERE " + " AND ".join(conds) + " ORDER BY t.id", tuple(vals)
+    )
+    return {"teams": [_team_out(t) for t in items]}
+
+
+@router.post("/api/vendor/org/teams")
+def vendor_create_team(body: dict, user: dict = Depends(me)):
+    name = (body.get("name") or "").strip()
+    if not name:
+        raise HTTPException(400, "部门名称不能为空")
+    org_id = int(body.get("orgId") or body.get("org_id") or _my_org_id(user) or 0)
+    _assert_org_admin(user, org_id)
+    if db.row(
+        "SELECT 1 FROM teams WHERE org_id=? AND name=? AND COALESCE(status,'active')='active'",
+        (org_id, name),
+    ):
+        raise HTTPException(400, "同组织下已存在同名部门")
+    leader_id = body.get("leaderId") or body.get("leader_id")
+    ts = db.now()
+    tid = db.execute(
+        "INSERT INTO teams(org_id,code,name,leader_id,description,status,created_at)"
+        " VALUES(?,?,?,?,?,?,?)",
+        (org_id, _next_team_code(org_id), name, int(leader_id) if leader_id else None,
+         (body.get("description") or "").strip(), "active", ts),
+    )
+    db.log(user["id"], "team_create", f"team:{tid}", name)
+    return {"ok": True, "team": _team_out(db.row("SELECT * FROM teams WHERE id=?", (tid,)))}
+
+
+@router.patch("/api/vendor/org/teams/{tid}")
+def vendor_update_team(tid: int, body: dict, user: dict = Depends(me)):
+    team = db.row("SELECT * FROM teams WHERE id=?", (tid,))
+    if not team:
+        raise HTTPException(404, "部门不存在")
+    _assert_org_admin(user, team["org_id"])
+    sets, vals = [], []
+    if body.get("name"):
+        name = str(body["name"]).strip()
+        if db.row(
+            "SELECT 1 FROM teams WHERE org_id=? AND name=? AND id<>? AND COALESCE(status,'active')='active'",
+            (team["org_id"], name, tid),
+        ):
+            raise HTTPException(400, "同组织下已存在同名部门")
+        sets.append("name=?")
+        vals.append(name)
+    if body.get("description") is not None:
+        sets.append("description=?")
+        vals.append(str(body["description"]).strip())
+    leader = body.get("leaderId", body.get("leader_id"))
+    if leader is not None:
+        sets.append("leader_id=?")
+        vals.append(int(leader) if leader else None)
+    status = body.get("status")
+    if status in ("active", "disabled"):
+        sets.append("status=?")
+        vals.append(status)
+    if not sets:
+        raise HTTPException(400, "没有需要更新的字段")
+    vals.append(tid)
+    db.execute("UPDATE teams SET " + ",".join(sets) + " WHERE id=?", tuple(vals))
+    db.log(user["id"], "team_update", f"team:{tid}", ",".join(sets))
+    return {"ok": True, "team": _team_out(db.row("SELECT * FROM teams WHERE id=?", (tid,)))}
+
+
+@router.delete("/api/vendor/org/teams/{tid}")
+def vendor_delete_team(tid: int, user: dict = Depends(me)):
+    team = db.row("SELECT * FROM teams WHERE id=?", (tid,))
+    if not team:
+        raise HTTPException(404, "部门不存在")
+    _assert_org_admin(user, team["org_id"])
+    # 保留历史：部门置为停用，成员回到「未分组」
+    db.execute("UPDATE teams SET status='disabled' WHERE id=?", (tid,))
+    db.execute("UPDATE users SET team_id=NULL WHERE team_id=?", (tid,))
+    db.execute("DELETE FROM team_members WHERE team_id=?", (tid,))
+    db.log(user["id"], "team_delete", f"team:{tid}", team["name"])
+    return {"ok": True}
+
+
+# ---- 快捷工具 --------------------------------------------------------------
+
+def _quick_tool_out(t: dict) -> dict:
+    action = t.get("action") or "replace"
+    return {
+        "id": t["id"],
+        "name": t["name"],
+        "action": QUICK_TOOL_ACTIONS.get(action, action),
+        "actionKey": action,
+        "text": t.get("text") or "",
+        "hotkey": t.get("hotkey") or "",
+        "createdAt": t.get("created_at"),
+    }
+
+
+@router.get("/api/vendor/quick-tools")
+def vendor_quick_tools(user: dict = Depends(me)):
+    items = db.rows(
+        "SELECT * FROM quick_tools WHERE user_id=? ORDER BY id DESC", (user["id"],)
+    )
+    return {"tools": [_quick_tool_out(t) for t in items]}
+
+
+@router.post("/api/vendor/quick-tools")
+def vendor_create_quick_tool(body: dict, user: dict = Depends(me)):
+    name = (body.get("name") or "").strip()
+    hotkey = (body.get("hotkey") or "").strip()
+    if not name or not hotkey:
+        raise HTTPException(400, "规则名称与快捷键不能为空")
+    action = (body.get("action") or body.get("actionKey") or "replace").strip()
+    action = QUICK_TOOL_ACTION_KEYS.get(action, action)
+    if action not in QUICK_TOOL_ACTIONS:
+        raise HTTPException(400, "动作类型仅支持 文本替换 / 删除文本")
+    if db.row("SELECT 1 FROM quick_tools WHERE user_id=? AND hotkey=?", (user["id"], hotkey)):
+        raise HTTPException(400, "该快捷键已存在")
+    ts = db.now()
+    tid = db.execute(
+        "INSERT INTO quick_tools(user_id,org_id,name,action,text,hotkey,created_at,updated_at)"
+        " VALUES(?,?,?,?,?,?,?,?)",
+        (user["id"], user.get("org_id"), name, action, (body.get("text") or ""), hotkey, ts, ts),
+    )
+    db.log(user["id"], "quick_tool_create", f"tool:{tid}", name)
+    return {"ok": True, "tool": _quick_tool_out(db.row("SELECT * FROM quick_tools WHERE id=?", (tid,)))}
+
+
+@router.patch("/api/vendor/quick-tools/{tid}")
+def vendor_update_quick_tool(tid: int, body: dict, user: dict = Depends(me)):
+    tool = db.row("SELECT * FROM quick_tools WHERE id=? AND user_id=?", (tid, user["id"]))
+    if not tool:
+        raise HTTPException(404, "快捷工具不存在")
+    sets, vals = [], []
+    if body.get("name"):
+        sets.append("name=?")
+        vals.append(str(body["name"]).strip())
+    if body.get("text") is not None:
+        sets.append("text=?")
+        vals.append(str(body["text"]))
+    if body.get("hotkey"):
+        hotkey = str(body["hotkey"]).strip()
+        if db.row(
+            "SELECT 1 FROM quick_tools WHERE user_id=? AND hotkey=? AND id<>?",
+            (user["id"], hotkey, tid),
+        ):
+            raise HTTPException(400, "该快捷键已存在")
+        sets.append("hotkey=?")
+        vals.append(hotkey)
+    action = body.get("action") or body.get("actionKey")
+    if action:
+        action = QUICK_TOOL_ACTION_KEYS.get(action, action)
+        if action not in QUICK_TOOL_ACTIONS:
+            raise HTTPException(400, "动作类型仅支持 文本替换 / 删除文本")
+        sets.append("action=?")
+        vals.append(action)
+    if not sets:
+        raise HTTPException(400, "没有需要更新的字段")
+    sets.append("updated_at=?")
+    vals.append(db.now())
+    vals.append(tid)
+    db.execute("UPDATE quick_tools SET " + ",".join(sets) + " WHERE id=?", tuple(vals))
+    return {"ok": True, "tool": _quick_tool_out(db.row("SELECT * FROM quick_tools WHERE id=?", (tid,)))}
+
+
+@router.delete("/api/vendor/quick-tools/{tid}")
+def vendor_delete_quick_tool(tid: int, user: dict = Depends(me)):
+    tool = db.row("SELECT * FROM quick_tools WHERE id=? AND user_id=?", (tid, user["id"]))
+    if not tool:
+        raise HTTPException(404, "快捷工具不存在")
+    db.execute("DELETE FROM quick_tools WHERE id=?", (tid,))
+    db.log(user["id"], "quick_tool_delete", f"tool:{tid}", tool["name"])
+    return {"ok": True}
+
+
+# ---- 交付节点：验收员用户关联 ----------------------------------------------
+
+def _node_out(n: dict, batch_code: str = "") -> dict:
+    acceptor = db.row("SELECT name FROM users WHERE id=?", (n["acceptor_id"],)) if n.get("acceptor_id") else None
+    return {
+        "id": n["id"],
+        "batchId": n.get("batch_id"),
+        "batchCode": batch_code or "",
+        "projectId": n["project_id"],
+        "name": n["name"],
+        "tasks": n["task_count"],
+        "hours": n["hours"],
+        "accuracy": n["accuracy"],
+        "cer": n["cer"],
+        "status": NODE_STATUS_LABEL.get(n["status"], n["status"]),
+        "statusKey": n["status"],
+        "acceptorId": n.get("acceptor_id"),
+        "acceptor": acceptor["name"] if acceptor else (n.get("acceptor") or ""),
+        "createdAt": n["created_at"],
+    }
+
+
+def _set_node_acceptor(node: dict, acceptor_id) -> str:
+    """把节点验收员绑定到用户；返回验收员姓名（无则空）。"""
+    if acceptor_id in (None, "", 0, "0"):
+        db.execute("UPDATE delivery_nodes SET acceptor_id=NULL,acceptor='' WHERE id=?", (node["id"],))
+        return ""
+    u = db.row("SELECT name FROM users WHERE id=?", (int(acceptor_id),))
+    if not u:
+        raise HTTPException(400, "验收员不存在")
+    db.execute(
+        "UPDATE delivery_nodes SET acceptor_id=?,acceptor=? WHERE id=?",
+        (int(acceptor_id), u["name"], node["id"]),
+    )
+    return u["name"]
+
+
+@router.patch("/api/vendor/projects/{pid}/deliveries/nodes/{nid}")
+def vendor_update_node(pid: int, nid: int, body: dict, user: dict = Depends(me)):
+    _assert_manager(user, pid)
+    node = db.row("SELECT * FROM delivery_nodes WHERE id=? AND project_id=?", (nid, pid))
+    if not node:
+        raise HTTPException(404, "交付节点不存在")
+    sets, vals = [], []
+    if body.get("name"):
+        sets.append("name=?")
+        vals.append(str(body["name"]).strip())
+    if body.get("tasks") is not None:
+        sets.append("task_count=?")
+        vals.append(int(body["tasks"]))
+    if body.get("hours") is not None:
+        sets.append("hours=?")
+        vals.append(float(body["hours"]))
+    if sets:
+        vals.append(nid)
+        db.execute("UPDATE delivery_nodes SET " + ",".join(sets) + " WHERE id=?", tuple(vals))
+    if "acceptorId" in body or "acceptor_id" in body:
+        _set_node_acceptor(node, body.get("acceptorId", body.get("acceptor_id")))
+    db.log(user["id"], "delivery_node_update", f"node:{nid}", ",".join(sets) or "acceptor")
+    batch = db.row("SELECT code FROM delivery_batches WHERE id=?", (node.get("batch_id"),)) if node.get("batch_id") else None
+    return {"ok": True, "node": _node_out(db.row("SELECT * FROM delivery_nodes WHERE id=?", (nid,)),
+                                          batch["code"] if batch else "")}
+
+
+@router.get("/api/vendor/projects/{pid}/delivery-acceptors")
+def vendor_delivery_acceptors(pid: int, user: dict = Depends(me)):
+    """交付节点可选的验收员：项目成员中的验收员/质检员/经理，加上平台验收员。"""
+    _assert_project(user, pid)
+    items = db.rows(
+        "SELECT u.id,u.name,u.platform_role FROM users u"
+        " WHERE u.status='active' AND (u.platform_role IN ('acceptor','reviewer')"
+        "   OR u.id IN (SELECT user_id FROM project_members WHERE project_id=?"
+        "               AND project_role IN ('acceptor','reviewer','manager')))"
+        " ORDER BY u.id",
+        (pid,),
+    )
+    return {"acceptors": [
+        {"id": u["id"], "name": u["name"],
+         "roleLabel": auth.PLATFORM_ROLES.get(u["platform_role"], u["platform_role"])}
+        for u in items
+    ]}

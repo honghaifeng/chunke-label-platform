@@ -2,7 +2,8 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { projectById } from '@/api/state'
-import { loadProject } from '@/api/sync'
+import { loadProject, loadSubOrgCandidates, loadSubOrgs } from '@/api/sync'
+import { vendorApi } from '@/api/vendor'
 import { toast } from '@/composables/toast'
 import Icon from '@/components/Icon.vue'
 
@@ -13,21 +14,74 @@ const project = computed(() => projectById(pid.value))
 
 const keyword = ref('')
 const suffix = ref('')
-const hours = ref<number | string>(0)
-const subOrgs = computed(() => project.value?.subOrgs || [])
+const hours = ref<number | string>(1)
+const candidates = ref<any[]>([])
+const allocations = ref<any[]>([])
+const selectedOrgId = ref<number | null>(null)
+const saving = ref(false)
 
-onMounted(async () => {
-  try {
-    await loadProject(pid.value)
-  } catch (e) {
-    toast((e as Error).message || '项目加载失败', 'err')
-  }
-})
+const subOrgs = computed(() => allocations.value)
+const filteredOrgs = computed(() =>
+  candidates.value.filter((o) => !keyword.value || o.name.includes(keyword.value))
+)
+const remaining = computed(() =>
+  Math.max(0, (project.value?.targetHours || 0) - (project.value?.allocatedHours || 0))
+)
+const canSubmit = computed(
+  () => Boolean(selectedOrgId.value) && Number(hours.value) > 0 && !saving.value
+)
 
 const percent = computed(() => {
   if (!project.value?.targetHours) return 0
   return Math.round(((project.value.allocatedHours || 0) / project.value.targetHours) * 100)
 })
+
+async function refresh() {
+  const [, list] = await Promise.all([loadProject(pid.value), loadSubOrgs(pid.value)])
+  allocations.value = list
+}
+
+onMounted(async () => {
+  try {
+    const [, orgs] = await Promise.all([refresh(), loadSubOrgCandidates()])
+    candidates.value = orgs
+  } catch (e) {
+    toast((e as Error).message || '项目加载失败', 'err')
+  }
+})
+
+async function allocate() {
+  if (!canSubmit.value) return
+  saving.value = true
+  try {
+    await vendorApi.createSubOrg(pid.value, {
+      orgId: selectedOrgId.value as number,
+      suffix: suffix.value.trim(),
+      hours: Number(hours.value)
+    })
+    toast('已转分配', 'ok')
+    selectedOrgId.value = null
+    suffix.value = ''
+    hours.value = 1
+    await refresh()
+  } catch (e) {
+    toast((e as Error).message || '分配失败', 'err')
+  } finally {
+    saving.value = false
+  }
+}
+
+async function revoke(row: any) {
+  const ok = window.confirm(`确认撤销「${row.orgName}」的分配？`)
+  if (!ok) return
+  try {
+    await vendorApi.revokeSubOrg(pid.value, row.id)
+    toast('已撤销分配', 'ok')
+    await refresh()
+  } catch (e) {
+    toast((e as Error).message || '撤销失败', 'err')
+  }
+}
 
 function back() {
   router.push(`/vendor/projects/${pid.value}`)
@@ -57,7 +111,7 @@ function back() {
         </div>
         <div class="stat-box">
           <div class="stat-label">剩余可分配</div>
-          <div class="stat-value blue">{{ project.targetHours - project.allocatedHours }} <span>h</span></div>
+          <div class="stat-value blue">{{ remaining }} <span>h</span></div>
         </div>
       </div>
       <div class="progress-wrap">
@@ -79,8 +133,19 @@ function back() {
             <input v-model="keyword" placeholder="搜索子组织名称" />
           </div>
           <div class="org-list">
-            <span v-if="!subOrgs.length" class="org-empty">暂无子组织</span>
-            <div v-for="o in subOrgs" :key="o.name" class="org-item">{{ o.name }}</div>
+            <span v-if="!filteredOrgs.length" class="org-empty">
+              {{ candidates.length ? '没有匹配的子组织' : '暂无可分配的子组织' }}
+            </span>
+            <div
+              v-for="o in filteredOrgs"
+              :key="o.id"
+              class="org-item"
+              :class="{ selected: selectedOrgId === o.id }"
+              @click="selectedOrgId = o.id"
+            >
+              <span class="org-name">{{ o.name }}</span>
+              <span class="org-meta">{{ o.members }} 人</span>
+            </div>
           </div>
         </div>
         <div class="fields">
@@ -90,9 +155,11 @@ function back() {
           </div>
           <div class="hours-col">
             <div class="field-label">分配时长 (小时)</div>
-            <input v-model="hours" class="input" type="number" min="0" />
+            <input v-model="hours" class="input" type="number" min="0" :max="remaining" />
           </div>
-          <button class="confirm-btn" :disabled="!subOrgs.length">确认分配</button>
+          <button class="confirm-btn" :class="{ ready: canSubmit }" :disabled="!canSubmit" @click="allocate">
+            {{ saving ? '分配中…' : '确认分配' }}
+          </button>
         </div>
       </div>
     </div>
@@ -118,6 +185,13 @@ function back() {
                 <p>当前项目还没有分配给子组织，请通过上方表单新建分配</p>
               </div>
             </td>
+          </tr>
+          <tr v-for="s in subOrgs" :key="s.id">
+            <td>{{ s.orgName }}</td>
+            <td>{{ s.projectName }}</td>
+            <td>{{ s.hours }}</td>
+            <td>{{ s.status }}</td>
+            <td><button class="text-btn" @click="revoke(s)">撤销分配</button></td>
           </tr>
         </tbody>
       </table>
@@ -168,22 +242,35 @@ function back() {
 }
 .search-box input { flex: 1; border: none; outline: none; font-size: 14px; font-family: inherit; background: transparent; }
 .org-list {
-  margin-top: 10px; height: 160px; border: 1px solid var(--line); border-radius: 6px;
-  display: grid; place-items: center; background: #fff;
+  margin-top: 10px; height: 160px; overflow-y: auto; border: 1px solid var(--line); border-radius: 6px;
+  background: #fff;
 }
+.org-list:has(.org-empty) { display: grid; place-items: center; }
 .org-empty { font-size: 12px; color: var(--ink-3); }
+.org-item {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  height: 34px; padding: 0 10px; font-size: 13px; color: var(--ink-2); cursor: pointer;
+  border-bottom: 1px solid #f3f4f6;
+}
+.org-item:last-child { border-bottom: none; }
+.org-item:hover { background: #f8fafc; }
+.org-item.selected { background: #eff6ff; color: #1d4ed8; font-weight: 500; }
+.org-meta { font-size: 12px; color: var(--ink-3); }
 .fields { display: grid; grid-template-columns: minmax(0, 1fr) 179px auto; gap: 16px; align-items: start; }
 .fields .input { width: 100%; }
 .confirm-btn {
   margin-top: 26px; height: 28px; padding: 0 12px; border: none; border-radius: 4.8px;
   background: #9ca3af; color: #fff; font-size: 12.8px; font-weight: 500; font-family: inherit; cursor: not-allowed;
 }
+.confirm-btn.ready { background: var(--primary); cursor: pointer; }
 .table { width: 100%; border-collapse: collapse; table-layout: fixed; }
 .table th {
   height: 40px; padding: 0 8px; background: #f8fafc; text-align: left;
   font-size: 12px; font-weight: 500; color: var(--ink-3); white-space: nowrap;
 }
-.table td { padding: 0 8px; font-size: 14px; color: var(--ink-2); }
+.table td { height: 44px; padding: 0 8px; font-size: 14px; color: var(--ink-2); border-bottom: 1px solid #f3f4f6; }
+.text-btn { border: none; background: transparent; color: var(--primary); font-size: 13px; font-family: inherit; cursor: pointer; }
+.text-btn:hover { text-decoration: underline; }
 .empty-state { display: flex; flex-direction: column; align-items: center; padding: 64px 0 72px; }
 .empty-ico {
   width: 56px; height: 56px; border-radius: 12px; background: #eff6ff;

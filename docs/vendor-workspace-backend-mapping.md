@@ -301,7 +301,7 @@ CREATE TABLE IF NOT EXISTS delivery_nodes(
 1. 新增 `src/api/client.ts`：`fetch` 封装、错误提示、登录态（复用后端会话 Cookie）。
 2. 新增 `src/api/vendor.ts`：按上表定义方法，返回类型复用 `src/mock/types.ts` 并补充 `id/name` 结构。
 3. 页面逐个替换 `db.*`：优先顺序为登录 → 项目 → 任务 → 标注编辑器 → 质检编辑器 → 工作台。
-4. `src/mock` 保留为离线演示模式（可用 `VITE_USE_MOCK=1` 切换），避免演示环境断网不可用。
+4. ~~`src/mock` 保留为离线演示模式~~：P3 已按验收要求彻底删除 `src/mock` 与 `VITE_USE_MOCK` 双轨，页面全部直连 `/api/vendor`。
 
 ---
 
@@ -315,6 +315,8 @@ CREATE TABLE IF NOT EXISTS delivery_nodes(
 | P3 | 前端全量替换 + 回归 | 47 路由无 mock 残留，构建通过 |
 
 > **P3 执行结果（2026-11-30）**：已通过。47 个路由页面 0 mock 残留（`npm run audit:routes`），`vue-tsc --noEmit` 与 `vite build` 通过。P0 完成、P1 基本完成、P2 除快捷工具外完成；差距与遗留项见 [vendor-workspace-roadmap.md](vendor-workspace-roadmap.md)。
+>
+> **P4 执行结果（2026-11-30）**：G1 子组织分配、G2 部门 CRUD/成员移动、G3 快捷工具、G6 成员增删、G7 批次新建、G8 录音累计、G9 交付节点验收员均已闭环；新增 `project_sub_orgs`、`quick_tools` 表与 `delivery_nodes.acceptor_id` 列。回归脚本 `scripts/test_vendor_p4.py` 全绿。G4/G5（三类静态占位页）与 G10（浏览器 E2E）仍待办。
 
 ---
 

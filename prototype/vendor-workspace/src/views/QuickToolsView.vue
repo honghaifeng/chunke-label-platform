@@ -1,31 +1,71 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { onMounted, ref } from 'vue'
 import Modal from '@/components/Modal.vue'
 import { toast } from '@/composables/toast'
+import { vendorApi } from '@/api/vendor'
 import Icon from '@/components/Icon.vue'
 
-interface QuickTool { name: string; action: '文本替换' | '删除文本'; text: string; hotkey: string }
+interface QuickTool { id?: number; name: string; action: '文本替换' | '删除文本'; text: string; hotkey: string }
 
 const tools = ref<QuickTool[]>([])
-const showCreate = ref(false)
+const showForm = ref(false)
+const editingId = ref<number | null>(null)
+const saving = ref(false)
 const form = ref<QuickTool>({ name: '', action: '文本替换', text: '', hotkey: '' })
 
-function openCreate() {
-  form.value = { name: '', action: '文本替换', text: '', hotkey: '' }
-  showCreate.value = true
+async function load() {
+  try {
+    const { tools: list } = await vendorApi.quickTools()
+    tools.value = list
+  } catch (e) {
+    toast((e as Error).message || '快捷工具加载失败', 'err')
+  }
 }
-function save() {
+
+onMounted(load)
+
+function openCreate() {
+  editingId.value = null
+  form.value = { name: '', action: '文本替换', text: '', hotkey: '' }
+  showForm.value = true
+}
+
+function openEdit(t: QuickTool) {
+  editingId.value = t.id ?? null
+  form.value = { name: t.name, action: t.action, text: t.text, hotkey: t.hotkey }
+  showForm.value = true
+}
+
+async function save() {
   if (!form.value.name.trim() || !form.value.hotkey.trim()) {
     toast('请填写规则名称与快捷键', 'err')
     return
   }
-  tools.value.push({ ...form.value })
-  showCreate.value = false
-  toast('快捷工具已创建（演示）', 'ok')
+  saving.value = true
+  try {
+    const payload = { ...form.value }
+    if (editingId.value) await vendorApi.updateQuickTool(editingId.value, payload)
+    else await vendorApi.createQuickTool(payload)
+    toast(editingId.value ? '快捷工具已更新' : '快捷工具已创建', 'ok')
+    showForm.value = false
+    await load()
+  } catch (e) {
+    toast((e as Error).message || '保存失败', 'err')
+  } finally {
+    saving.value = false
+  }
 }
-function remove(i: number) {
-  tools.value.splice(i, 1)
-  toast('已删除（演示）', 'info')
+
+async function remove(t: QuickTool) {
+  if (!t.id) return
+  if (!window.confirm(`确认删除快捷工具「${t.name}」？`)) return
+  try {
+    await vendorApi.deleteQuickTool(t.id)
+    toast('已删除', 'ok')
+    await load()
+  } catch (e) {
+    toast((e as Error).message || '删除失败', 'err')
+  }
 }
 </script>
 
@@ -57,12 +97,15 @@ function remove(i: number) {
           </tr>
         </thead>
         <tbody v-if="tools.length">
-          <tr v-for="(t, i) in tools" :key="t.name + i">
+          <tr v-for="t in tools" :key="t.id">
             <td>{{ t.name }}</td>
             <td><span class="tag" :class="t.action === '删除文本' ? 'red' : 'blue'">{{ t.action }}</span></td>
             <td class="text-cell">{{ t.text || '—' }}</td>
             <td><span class="kbd">{{ t.hotkey }}</span></td>
-            <td><button class="btn link" @click="remove(i)">删除</button></td>
+            <td class="ops">
+              <button class="btn link" @click="openEdit(t)">编辑</button>
+              <button class="btn link danger" @click="remove(t)">删除</button>
+            </td>
           </tr>
         </tbody>
       </table>
@@ -78,7 +121,7 @@ function remove(i: number) {
       </div>
     </div>
 
-    <Modal v-if="showCreate" title="创建快捷工具" @close="showCreate = false">
+    <Modal v-if="showForm" :title="editingId ? '编辑快捷工具' : '创建快捷工具'" @close="showForm = false">
       <div class="field">
         <label>规则名称 <span class="req">*</span></label>
         <input v-model="form.name" class="input" placeholder="例如：填充口头禅" />
@@ -99,8 +142,8 @@ function remove(i: number) {
         <input v-model="form.hotkey" class="input" placeholder="例如：Ctrl+Shift+1" />
       </div>
       <template #foot>
-        <button class="btn" @click="showCreate = false">取消</button>
-        <button class="btn primary" @click="save">保存</button>
+        <button class="btn" @click="showForm = false">取消</button>
+        <button class="btn primary" :disabled="saving" @click="save">保存</button>
       </template>
     </Modal>
   </div>
@@ -113,6 +156,8 @@ function remove(i: number) {
   font-size: 14px; color: #475569; line-height: 1.6;
 }
 .hint-bar > svg { flex: 0 0 15px; margin-top: 3px; }
+.ops { white-space: nowrap; }
+.btn.link.danger { color: var(--danger); }
 .text-cell { max-width: 380px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .kbd {
   display: inline-block; padding: 1px 6px; border: 1px solid var(--line-strong); border-bottom-width: 2px;

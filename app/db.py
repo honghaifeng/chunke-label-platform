@@ -938,8 +938,39 @@ def init_db() -> None:
               created_at TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS ix_delivery_nodes_project ON delivery_nodes(project_id,batch_id);
+
+            -- v11：项目转分配子组织（P4-1）
+            CREATE TABLE IF NOT EXISTS project_sub_orgs(
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              project_id INTEGER NOT NULL,
+              org_id INTEGER NOT NULL,
+              org_name TEXT NOT NULL DEFAULT '',
+              suffix TEXT NOT NULL DEFAULT '',
+              hours REAL NOT NULL DEFAULT 0,
+              status TEXT NOT NULL DEFAULT 'pending',
+              created_by INTEGER,
+              created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS ix_project_sub_orgs ON project_sub_orgs(project_id,org_id);
+
+            -- v11：标注员快捷工具（P4-3）
+            CREATE TABLE IF NOT EXISTS quick_tools(
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              user_id INTEGER NOT NULL,
+              org_id INTEGER,
+              name TEXT NOT NULL,
+              action TEXT NOT NULL DEFAULT 'replace',
+              text TEXT NOT NULL DEFAULT '',
+              hotkey TEXT NOT NULL DEFAULT '',
+              created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS ix_quick_tools_user ON quick_tools(user_id);
             """
         )
+        # v11：交付节点验收员改为用户关联（P4-5）
+        _ensure_column(conn, "delivery_nodes", "acceptor_id", "INTEGER")
         conn.executescript(
             """
             CREATE INDEX IF NOT EXISTS idx_tasks_project_status ON tasks(project_id,status);
