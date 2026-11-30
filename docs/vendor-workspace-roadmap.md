@@ -1,0 +1,161 @@
+# 供应商工作台 · P3 进展与路线图
+
+- 日期：2026-11-30
+- 依据：`docs/vendor-workspace-backend-mapping.md` 第 7 节
+- 前端：`prototype/vendor-workspace/`（Vue 3 + Vite）
+- 后端：`app/vendor.py`（FastAPI，前缀 `/api/vendor`）
+- 结论：**P3 验收通过**——47 个路由页面 0 mock 残留，`vite build` 与 `vue-tsc --noEmit` 均通过；P0 完成、P1 基本完成、P2 除「快捷工具」外完成。
+
+---
+
+## 1. P0–P2 核对结论
+
+### 1.1 总表
+
+| 阶段 | 第 7 节定义 | 判定 | 说明 |
+|---|---|---|---|
+| P0 | 迁移 + `app/vendor.py` + 核心接口 | ✅ 完成 | 9 个新增字段、4 张新增表、45 个 `/api/vendor` 接口；老库启动自动升级；旧 `annotations.payload.segments` 回填 `annotation_segments` |
+| P1 | 返修 / 交付 / 成员 / 邀请 / 权限 | 🟡 基本完成 | 后端接口齐全且回归通过；前端「交付批次新建」「成员新增/删除」入口缺失（见 G6/G7） |
+| P2 | 统计 / 错题 / 配置 / 考试 / 台本评审 | 🟡 部分完成 | 统计、错题、配置、考试、台本评审已完成；**快捷工具没有后端实现**（见 G3） |
+| P3 | 前端全量替换 + 回归 | ✅ 完成 | 47 路由无 mock 残留；类型检查、构建、接口回归均通过 |
+
+### 1.2 P0 证据
+
+- 迁移字段全部存在：`users.phone`、`orgs.org_type`、`projects.lang/target_hours/allocated_hours/plan_hours/plan_assigned`、`tasks.external_id/qc_node`。
+- 新增表全部存在：`annotation_segments`、`segment_qc_records`、`delivery_batches`、`delivery_nodes`，并带索引。
+- 幂等回填已验证：`annotations.payload` 中带 `segments` 且尚无分段记录的标注数量为 **0**，`annotation_segments` 共 25 条；重复启动不产生重复数据。
+- 核心接口 16 个（§5 清单）全部 200 通过，包括标注草稿保存、提交、逐段质检、质检提交、交付提交。
+
+### 1.3 P1 证据
+
+- 返修：`GET /projects/{pid}/rework-events`、`POST /rework/{tid}/assign`；驳回后 `rework_count+1`、写 `rework_events(scope=item)`。
+- 交付：批次与节点创建、`/delivery-batches/{bid}/submit`、`/deliveries/{bid}/accept` 全链路回归通过。
+- 成员：组织成员增/改/删、项目成员增/改/删全部回归通过。
+- 邀请：创建（direct/approval）、待审批列表、审批决定全链路通过。
+- 权限：34 个权限点 × 5 个供应商角色，矩阵读取与保存通过。
+
+### 1.4 P2 证据
+
+- 统计：`/stats/my`、`/stats/org`、`/projects/{pid}/quality`、`/projects/{pid}/stats` 均返回完整结构（趋势 7 天、人员排行、漏斗）。
+- 错题：`/mistakes` 聚合与 `/mistakes/{qid}/learn` 学习状态接口存在；当前库无错题数据，页面为空态。
+- 配置：`/projects/{pid}/config` 读取 13 个候选无效原因，保存后再次读取已持久化。
+- 考试：试卷读取、提交、判分（100 分通过）通过。
+- 台本评审：列表、分配、审批通过。
+- **快捷工具：无后端表/接口**，前端仍是本地内存增删。
+
+### 1.5 差距清单（进入遗留项）
+
+| 编号 | 差距 | 影响 | 建议阶段 |
+|---|---|---|---|
+| G1 | 无 `project_sub_orgs` 分配表，项目 `subOrgs` 恒为空 | 「任务分配」页只读空态，无法真正转分配 | P4 |
+| G2 | 部门复用 `teams`，但 `/api/vendor` 无部门/团队 CRUD | 「部门管理」仅按成员 `dept` 聚合展示，新建仅本地 | P4 |
+| G3 | 快捷工具无后端 | P2 承诺项未闭环，刷新即丢失 | P4 |
+| G4 | 组织设置、服务商、合作申请无 `/api/vendor` 接口 | 三个页面保留静态占位 | P4 |
+| G5 | 标注历史、审核工作台、AI 质检、录音上传无供应商侧接口 | 页面为空态/静态占位 | P4 |
+| G6 | 成员管理页只有启停，没有新增/删除入口（后端已支持） | 运营需绕到邀请流程 | P4（前端小改） |
+| G7 | 交付工作台只能新建节点，不能新建批次（后端已支持） | 批次需先由接口/其他入口创建 | P4（前端小改） |
+| G8 | 成员录音累计恒为「暂无录音累计」 | §2.2 已知限制 | P4 |
+| G9 | 交付节点 `acceptor` 为文本，未关联用户 | 无法按验收员统计 | P4 |
+| G10 | 未接入浏览器级 E2E | 回归依赖类型检查、构建、路由静态审计与接口回归 | P4 |
+
+---
+
+## 2. P3 前端全量替换
+
+### 2.1 47 路由口径
+
+`scripts/audit-routes.mjs` 的口径：取 `src/router/index.ts` 中所有 `component:` 引用，去重后排除布局 `AppShell`，得到 **47 个路由页面组件**（与原型 README §4 的 47 个页面入口一致）。脚本对每个页面做模块图遍历，并全量兜底扫描 `src`，任何 `mock` 路径或 import 即失败。
+
+### 2.2 改造内容
+
+| 改动 | 文件 | 说明 |
+|---|---|---|
+| 删除 mock 数据层 | `src/mock/**` | 整个目录移除；`src/views/MiscView.vue`（未被路由引用）一并删除 |
+| 新增领域模型 | `src/api/types.ts` | 从 mock/types 迁移并补充 `statusKey/reworkCount/progress/name/mediaUrl` 等字段；导出 `ERROR_TYPES` |
+| 新增响应式数据仓 | `src/api/state.ts` | 数组初始为空，只由 `src/api/sync.ts` 写入；保留 `db.xxx` 读取方式，页面改动最小 |
+| 新增展示纯函数 | `src/utils/format.ts` | `fmtTime/fmtDuration/segmentStats/taskStatusTag/mulberry32`，无业务数据 |
+| 接口适配 | `src/api/sync.ts` | 后端 camelCase → 页面模型；`toTask` 补进度、外部 ID、媒体名 |
+| 登录态 | `src/main.ts`、`src/stores/session.ts` | 启动时 `hydrate()` 用 Cookie 恢复会话；移除 `VITE_USE_MOCK` 分支 |
+| 页面接入 | 24 个 view + 3 个 component | 全部改为 `@/api/state`、`@/api/types`、`@/utils/format` |
+
+### 2.3 页面级补充接入
+
+- `RecordingsView`：去掉硬编码 ID/文件名/上传人，改用 `loadProjectTasks` + 任务 `name/mediaUrl/updatedAt`。
+- `WorkDetailsView`：成员列表改为从任务 `assignee` 聚合，去掉固定 4 人演示数据。
+- `AnnotationTasksView`：接入任务列表，进度改用后端 `progress`。
+- `AllocateView`：挂载时 `loadProject`，子组织为空时展示真实空态。
+- `DepartmentsView` / `SubOrgsView`：挂载时加载成员/组织，按真实数据聚合。
+- `MemberConfigsView` / `MemberCenterView` / `ReworkManagement` / `AppShell`：补齐 `loadProjects/loadOrgs/loadProjectTasks` 并发加载。
+- `ReviewEditor`：驳回原因改用 `flow.ERROR_TYPES` 对应枚举，移除 `db.invalidReasons` 空数组依赖。
+
+---
+
+## 3. 回归与构建结果
+
+### 3.1 静态检查
+
+```bash
+cd prototype/vendor-workspace
+npm run audit:routes   # ✓ 47 个路由页面，0 mock 残留
+npm run typecheck      # vue-tsc --noEmit，0 error
+npm run build          # ✓ 203 modules transformed
+```
+
+构建产物：`dist/index.html` 0.44 kB、CSS 119.21 kB、JS 387.74 kB（gzip 121.12 kB）。
+
+### 3.2 后端接口回归（临时库 `data/chunke.db` 副本，端口 8199）
+
+- 20 个 GET 接口全部 200：overview、orgs、members、projects、项目详情/成员/任务/质检队列/交付/统计/质效/配置/考试/台本/错题/我的统计/团队统计/权限/邀请/返修。
+- 写路径全部通过：
+  - 领取任务 → 保存 3 段草稿 → 读取一致 → 提交 → 进入质检队列；
+  - 逐段驳回 → 质检提交退回 → `rework_count+1` + 返修事件 → 再分配标注员；
+  - 重新提交 → 全段通过 → 质检提交 → 任务 `review_done`（待验收）；
+  - 新建批次/节点 → 提交批次 → 验收通过；
+  - 邀请创建 → 待审批列表 → 审批通过；
+  - 权限矩阵保存、项目配置保存并回读、考试提交判分、台本审批；
+  - 组织成员创建/停用/删除、项目成员增/改/删。
+- 结论：状态流转均走 `flow.transition`，未发现 4xx/5xx；临时库测试，不影响正式 `data/chunke.db`。
+
+---
+
+## 4. 本轮决策
+
+| 编号 | 决策 | 理由 |
+|---|---|---|
+| D1 | **彻底删除 `src/mock`，不做 `VITE_USE_MOCK` 双轨** | P3 验收要求「无 mock 残留」；双轨会保留大量分支，且后端已可本地启动，离线演示价值低于维护成本 |
+| D2 | 保留页面原有 `db.xxx` 读取方式，用 `src/api/state.ts` 作为唯一数据仓 | 47 个页面全量重写风险高；数据仓初始为空、只由 API 写入，既满足无 mock，又把改动限制在数据层 |
+| D3 | 47 路由口径采用「路由组件去重后排除 AppShell」 | 与原型 README 的 47 个页面入口一致，且可脚本化、可重复验收 |
+| D4 | 非映射范围的辅助页（组织设置/服务商/审核/AI 质检/录音上传）保留静态占位 | 第 7 节 P0–P2 未定义对应后端；强行造接口会扩大本期范围。明确列入 G4/G5，避免误判为已完成 |
+| D5 | 启动时先 `hydrate()` 再挂载 | 刷新页面时 Cookie 仍有效，原逻辑会因 localStorage 为空被守卫踢回登录页 |
+
+---
+
+## 5. 下一步（P4 建议）
+
+1. **P4-1（高）**：补 `project_sub_orgs` 表与 `/projects/{pid}/sub-orgs` 增删查，打通「任务分配」页（G1）。
+2. **P4-2（高）**：补 `teams` 部门 CRUD 与成员移动接口，替换部门管理本地数组（G2）。
+3. **P4-3（中）**：补快捷工具表与 CRUD，闭环 P2 承诺项（G3）。
+4. **P4-4（中）**：成员管理页加「新增成员/删除成员」，交付工作台加「新建批次」表单（G6/G7，后端已就绪）。
+5. **P4-5（中）**：录音累计、交付节点验收员改为用户关联（G8/G9）。
+6. **P4-6（低）**：组织设置/服务商/合作申请/审核/AI 质检按真实接口补齐，或从导航中下线（G4/G5）。
+7. **P4-7（低）**：接入 Playwright 做 47 路由冒烟与关键写路径 E2E（G10）。
+
+---
+
+## 6. 复现命令
+
+```bash
+# 后端（正式库）
+cd <repo>
+.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8100
+
+# 前端
+cd prototype/vendor-workspace
+npm install
+npm run dev            # http://127.0.0.1:5173，/api 代理到 8100
+npm run audit:routes   # 47 路由 / 0 mock
+npm run typecheck
+npm run build
+```
+
+演示账号：`admin / chunke123`（平台管理员）；供应商侧账号可用 `liuxiao / chunke123` 等种子账号。

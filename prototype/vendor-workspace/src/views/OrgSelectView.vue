@@ -1,10 +1,21 @@
 <script setup lang="ts">
+import { onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { useSession } from '@/stores/session'
-import { db } from '@/mock'
+import { db } from '@/api/state'
+import { loadOrgs } from '@/api/sync'
+import { toast } from '@/composables/toast'
 
 const router = useRouter()
 const session = useSession()
+
+onMounted(async () => {
+  try {
+    await loadOrgs()
+  } catch (e) {
+    toast((e as Error).message || '组织加载失败', 'err')
+  }
+})
 
 function pick(code: string) {
   session.selectOrg(code)
@@ -18,7 +29,7 @@ function pick(code: string) {
       <div class="logo">标</div>
       <div>
         <h1>选择组织</h1>
-        <p class="muted">当前账号：{{ session.user.account }} · 演示数据</p>
+        <p class="muted">当前账号：{{ session.user.account }} · {{ session.user.name }}</p>
       </div>
     </div>
     <div class="org-grid">

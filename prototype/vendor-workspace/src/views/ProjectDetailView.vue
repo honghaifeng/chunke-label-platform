@@ -1,7 +1,9 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { db, projectById } from '@/mock'
+import { db, projectById } from '@/api/state'
+import { loadProject, loadDeliveries } from '@/api/sync'
+import { toast } from '@/composables/toast'
 import Icon from '@/components/Icon.vue'
 
 const route = useRoute()
@@ -22,10 +24,25 @@ const stageGroups = computed(() => {
   ]
 })
 
-const nodeRows = [
-  { name: '20261117质检通过', annotator: '泽漆', type: '通过', tasks: 1, status: '已提交', createdAt: '2026年11月17日 19:48' },
-  { name: '20261110质检通过', annotator: '泽漆', type: '通过', tasks: 1, status: '已提交', createdAt: '2026年11月10日 13:46' }
-]
+const nodeRows = computed(() => db.nodes
+  .filter((n: any) => n.projectId === projectId.value)
+  .map((n: any) => ({
+    name: n.name,
+    annotator: n.acceptor || '—',
+    type: n.status?.includes('通过') ? '通过' : '待处理',
+    tasks: n.tasks,
+    status: n.status,
+    createdAt: n.updatedAt || n.createdAt || ''
+  })))
+
+onMounted(async () => {
+  try {
+    await loadProject(projectId.value)
+    await loadDeliveries(projectId.value)
+  } catch (e) {
+    toast((e as Error).message || '项目详情加载失败', 'err')
+  }
+})
 
 function fmtAudio(sec: number) {
   const m = Math.floor(sec / 60)

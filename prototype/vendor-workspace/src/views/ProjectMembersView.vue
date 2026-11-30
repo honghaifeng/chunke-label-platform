@@ -1,29 +1,83 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
-import { projectById } from '@/mock'
+import { db, projectById } from '@/api/state'
+import { loadProjectMembers } from '@/api/sync'
+import { vendorApi } from '@/api/vendor'
 import { toast } from '@/composables/toast'
 import Icon from '@/components/Icon.vue'
 
 const route = useRoute()
-const project = computed(() => projectById(Number(route.params.pid || 0)))
+const pid = computed(() => Number(route.params.pid || 0))
+const project = computed(() => projectById(pid.value))
 const tab = ref<'list' | 'qc'>('list')
 const role = ref('全部角色')
 const keyword = ref('')
 
-const members = [
-  { name: '泽漆', email: '', roles: ['标注员', '质检员'], joined: '2026年11月6日 18:55' },
-  { name: '唐舞麟', email: '', roles: ['标注员', '质检员'], joined: '2026年11月18日 17:22' },
-  { name: '柠檬', email: '', roles: ['标注员', '质检员'], joined: '2026年11月18日 17:22' },
-  { name: '胡军', email: '', roles: ['标注员', '质检员'], joined: '2026年11月18日 17:22' }
-]
+const ROLE_MAP: Record<string, string> = {
+  标注员: 'annotator', 质检员: 'reviewer', 项目管理员: 'manager', 验收员: 'acceptor', 只读: 'viewer'
+}
+
+const members = computed(() => db.members)
 const rows = computed(() =>
-  members.filter(
-    (m) =>
-      (role.value === '全部角色' || m.roles.includes(role.value)) &&
+  members.value.filter(
+    (m: any) =>
+      (role.value === '全部角色' || m.orgRole === role.value) &&
       (!keyword.value || m.name.includes(keyword.value.trim()))
   )
 )
+
+async function refresh() {
+  try {
+    await loadProjectMembers(pid.value)
+  } catch (e) {
+    toast((e as Error).message || '成员加载失败', 'err')
+  }
+}
+
+async function addMember() {
+  const account = window.prompt('请输入已存在的成员账号（如 wangmin）')
+  if (!account) return
+  const roleName = window.prompt('项目角色：标注员 / 质检员 / 项目管理员 / 验收员', '标注员')
+  const code = ROLE_MAP[roleName || '']
+  if (!code) {
+    toast('角色不合法', 'err')
+    return
+  }
+  try {
+    await vendorApi.addProjectMember(pid.value, { username: account.trim(), role: code })
+    toast('成员已加入项目', 'ok')
+    await refresh()
+  } catch (e) {
+    toast((e as Error).message || '添加失败', 'err')
+  }
+}
+
+async function changeRole(m: any) {
+  const roleName = window.prompt('修改项目角色：标注员 / 质检员 / 项目管理员 / 验收员', m.orgRole)
+  const code = ROLE_MAP[roleName || '']
+  if (!code) return
+  try {
+    await vendorApi.updateProjectMember(pid.value, m.id, code)
+    toast('角色已更新', 'ok')
+    await refresh()
+  } catch (e) {
+    toast((e as Error).message || '更新失败', 'err')
+  }
+}
+
+async function removeMember(m: any) {
+  if (!window.confirm(`确认将 ${m.name} 移出项目？`)) return
+  try {
+    await vendorApi.removeProjectMember(pid.value, m.id)
+    toast('已移出项目', 'ok')
+    await refresh()
+  } catch (e) {
+    toast((e as Error).message || '移除失败', 'err')
+  }
+}
+
+onMounted(refresh)
 </script>
 
 <template>
@@ -56,26 +110,26 @@ const rows = computed(() =>
           </div>
           <div class="spacer"></div>
           <span class="muted small">共 {{ rows.length }} 名成员</span>
-          <button class="btn primary add-btn" @click="toast('添加成员（演示）', 'info')">
+          <button class="btn primary add-btn" @click="addMember">
             <Icon name="plus" :size="12" color="#fff" />添加成员
           </button>
         </div>
 
         <div class="panel member-card">
           <table class="table member-table">
-            <thead><tr><th style="width: 169px">昵称</th><th style="width: 136px">邮箱</th><th style="width: 308px">角色</th><th>加入时间</th><th style="width: 150px; text-align: right">操作</th></tr></thead>
+            <thead><tr><th style="width: 169px">昵称</th><th style="width: 136px">账号</th><th style="width: 308px">角色</th><th>加入时间</th><th style="width: 190px; text-align: right">操作</th></tr></thead>
             <tbody>
-              <tr v-for="m in rows" :key="m.name">
+              <tr v-for="m in rows" :key="m.id">
                 <td>{{ m.name }}</td>
-                <td class="muted">{{ m.email }}</td>
+                <td class="muted">{{ m.account }}</td>
                 <td>
-                  <span v-for="r in m.roles" :key="r" class="role" :class="r === '标注员' ? 'green' : 'orange'">{{ r }}</span>
+                  <span class="role" :class="m.orgRole === '标注员' ? 'green' : 'orange'">{{ m.orgRole }}</span>
+                  <span v-if="m.role" class="muted" style="font-size: 12px">{{ m.role }}</span>
                 </td>
-                <td class="joined">{{ m.joined }}</td>
+                <td class="joined">{{ m.joinedAt }}</td>
                 <td style="text-align: right">
-                  <button class="more-btn" @click="toast('更多操作（演示）', 'info')">
-                    <Icon name="more" :size="16" color="#6b7280" />
-                  </button>
+                  <button class="btn sm ghost" @click="changeRole(m)">改角色</button>
+                  <button class="btn sm ghost" style="color: var(--danger)" @click="removeMember(m)">移除</button>
                 </td>
               </tr>
             </tbody>

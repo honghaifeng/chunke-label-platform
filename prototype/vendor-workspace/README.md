@@ -2,8 +2,8 @@
 
 面向语音数据标注供应商的 **Vue 3 高保真交互原型**，还原钉钉「ding-tag」标注平台供应商侧（`/vendor/*`）的信息架构、页面布局、组件尺寸与交互流程，覆盖 **任务领取 → 长音频拉框标注 → 质检 → 返修 → 交付验收 → 数据统计 → 组织管理** 的完整业务闭环。
 
-> 本目录是独立的纯前端原型，与仓库根目录的 FastAPI 正式平台（`app/`）**不是同一套代码**，无需后端即可运行。
-> 所有成员、任务、统计数据均为演示数据，不连接真实环境，也不包含任何真实账号或凭据。
+> 本目录已从纯前端原型切换为**对接正式后端**：数据层由 `src/api/` 调用仓库根目录 FastAPI 的 `/api/vendor/*`，页面不再包含 mock 数据。
+> 本地运行需先启动 8100 端口后端；演示账号与种子数据来自后端 SQLite。P3 验收与遗留项见 `docs/vendor-workspace-roadmap.md`。
 
 ---
 
@@ -31,12 +31,16 @@
 ### 2.2 安装与启动
 
 ```bash
+# 1) 启动后端（仓库根目录）
+.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8100
+
+# 2) 启动前端（会代理 /api、/media 到 8100）
 cd prototype/vendor-workspace
 npm install
 npm run dev
 ```
 
-启动后访问：<http://127.0.0.1:5173>
+启动后访问：<http://127.0.0.1:5173>，演示账号 `admin / chunke123`（平台管理员）或 `liuxiao / chunke123`（项目经理）。
 
 登录页已预填演示账号，直接点击「登 录」即可；密码不做校验。
 
@@ -56,7 +60,7 @@ npm run preview   # 本地预览构建产物
 | 默认用户 | 陈可 · 组织管理员 |
 | 可选组织 | 杭州春客 / 杭州春客-安全屋项目 |
 
-> 登录态保存在 `localStorage` 的 `dingtag-vendor-demo-session` 中。需要重置演示状态时，清除该键或使用浏览器无痕窗口。
+> 登录态以后端 `chunke_session` Cookie 为准，`localStorage` 的 `dingtag-vendor-demo-session` 仅缓存用户名与当前组织编码；重置时清除该键并退出登录。
 
 ---
 
@@ -73,11 +77,13 @@ prototype/vendor-workspace/
     ├── App.vue
     ├── router/index.ts         # 全部路由与登录/组织守卫
     ├── stores/session.ts       # 登录态、用户、当前组织
-    ├── mock/
-    │   ├── index.ts            # 响应式数据库 db、查询与格式化工具
-    │   ├── data.ts             # 组织 / 项目 / 任务 / 分段 / 成员 / 批次等演示数据
-    │   ├── pages.ts            # 通用管理页的表格配置数据
-    │   └── types.ts            # 领域类型定义
+    ├── api/
+    │   ├── client.ts           # fetch 封装、Cookie 会话、401 处理
+    │   ├── vendor.ts           # /api/vendor 接口方法
+    │   ├── sync.ts             # 后端数据 → 页面模型
+    │   └── state.ts            # 响应式数据仓（初始为空，只由 API 写入）
+    ├── utils/format.ts         # 时间、时长、分段统计、状态标签
+    ├── scripts/audit-routes.mjs# 47 路由 / mock 残留验收脚本
     ├── components/
     │   ├── AppShell.vue        # 侧边栏 + 顶栏 + 内容区，组织级/项目级两套导航
     │   ├── DataTable.vue       # 通用表格（列配置、空态、分页）
@@ -228,20 +234,22 @@ prototype/vendor-workspace/
 
 ---
 
-## 6. 演示数据
+## 6. 数据来源与演示账号
 
-全部数据位于 `src/mock/data.ts`，通过 `src/mock/index.ts` 包装为响应式 `db`，页面内修改即时生效（刷新后还原）。
+- 数据不再来自 `src/mock`（该目录已删除）。页面通过 `src/api/vendor.ts` 调用后端 `/api/vendor/*`，由 `src/api/sync.ts` 写入 `src/api/state.ts` 的响应式数据仓。
+- 组织、项目、成员、任务均来自后端 SQLite 种子数据；写入会真实落库（请在测试库或演示库操作）。
+- 组织/项目/成员数量以 `GET /api/vendor/overview`、`/api/vendor/orgs`、`/api/vendor/projects` 返回为准。
 
-### 6.1 组织与项目
+### 6.1 演示账号
 
-| 组织编码 | 名称 | 成员数 |
+| 账号 | 密码 | 角色 |
 |---|---|---|
-| `ORG24f966c4` | 杭州春客 | 27 |
-| `ORGa7afda9d` | 杭州春客-安全屋项目 | 9 |
+| `admin` | `chunke123` | 平台管理员 |
+| `liuxiao` | `chunke123` | 项目经理 |
+| `wangmin` / `liqiang` | `chunke123` | 标注员 |
+| `zhoulan` | `chunke123` | 质检员 |
 
-演示项目：`435004`、`434004`、`434005`（长音频拉框 · 普通话 · 进行中）。
-
-### 6.2 演示账号相关数据（与真实账号口径一致）
+### 6.2 演示数据口径（与正式接口一致）
 
 | 任务号 | 时长 | 状态 | 负责人 | 说明 |
 |---|---|---|---|---|
@@ -308,9 +316,10 @@ prototype/vendor-workspace/
 
 ### 8.2 全量回归
 
-- 路由扫描覆盖 47 个页面入口（含项目作用域），无白屏、无 Vite 错误浮层。
+- `npm run audit:routes`：47 个路由页面，0 mock 残留。
+- `npm run typecheck`：`vue-tsc --noEmit` 通过。
+- `npm run build` 通过：JS 约 388 kB（gzip 121 kB），CSS 约 119 kB。
 - 项目详情与两个编辑器使用自定义头部，不显示通用 `h1`，属预期行为。
-- `npm run build` 通过：JS 约 363 kB（gzip 115 kB），CSS 约 114 kB。
 
 ### 8.3 尚未逐像素比对的页面
 
@@ -320,10 +329,10 @@ prototype/vendor-workspace/
 
 ## 9. 已知边界
 
-- **无后端**：所有读写发生在内存中的响应式 `db`，刷新页面即还原；不发起任何网络请求。
-- **无真实鉴权**：登录仅切换本地状态，密码不校验，仅用于演示体验流程。
+- **已对接后端**：读写走 `/api/vendor/*`，登录复用后端 `chunke_session` Cookie；刷新后由 `hydrate()` 恢复会话。
+- **无 mock 数据层**：`src/mock` 已删除，`npm run audit:routes` 会阻止 mock 回流。
+- **未映射页面**：组织设置、服务商、合作申请、审核工作台、AI 质检、录音上传等暂无供应商侧接口，保留静态占位/空态，详见 `docs/vendor-workspace-roadmap.md` 的 G4/G5。
 - **无真实音频**：波形与播放头为可视化模拟，不播放声音。
-- **数据隔离**：演示数据与真实业务无关，不包含真实手机号、账号、密钥或个人信息。
 - **路由模式**：使用 HTML5 History，部署到静态服务器时需将未匹配路径回退到 `index.html`；本地 `vite preview` 已内置该行为。
 - **浏览器支持**：面向现代浏览器（Chrome / Edge / Safari 最近两个大版本）。
 
@@ -333,7 +342,7 @@ prototype/vendor-workspace/
 
 - 新增页面统一放在 `src/views/`，在 `src/router/index.ts` 注册，并补充 `meta.title`。
 - 页面均挂载在 `AppShell` 下；需要全屏工作台时在路由 `meta` 中标记 `flush: true`。
-- 数据优先复用 `src/mock/index.ts` 的查询与格式化函数（`fmtTime`、`fmtDuration`、`segmentStats`、`taskStatusTag` 等）。
+- 数据统一走 `src/api/vendor.ts` + `src/api/sync.ts`，禁止再引入本地 mock；展示函数从 `@/utils/format` 引入。
 - 图标统一在 `Icon.vue` 中扩展 SVG path，禁止引入图片图标或字符图标。
 - 样式优先使用 `base.css` 的设计令牌，避免在页面内硬编码新的主色与圆角。
 

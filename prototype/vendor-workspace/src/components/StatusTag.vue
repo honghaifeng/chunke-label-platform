@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { taskStatusTag } from '@/mock'
+import { taskStatusTag } from '@/api/state'
 
 defineProps<{ text: string; color?: string }>()
 </script>

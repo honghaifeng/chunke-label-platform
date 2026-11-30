@@ -1,13 +1,16 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { db, fmtTime, taskById } from '@/mock'
-import type { Segment } from '@/mock/types'
+import { db, fmtTime, taskById } from '@/api/state'
+import type { Segment } from '@/api/types'
 import Icon from '@/components/Icon.vue'
+import { vendorApi } from '@/api/vendor'
+import { loadProjectTasks, loadRework } from '@/api/sync'
 import { toast } from '@/composables/toast'
 
 const route = useRoute()
 const router = useRouter()
+const pid = computed(() => Number(route.params.pid))
 
 const compareTaskId = computed(() => Number(route.query.compareTaskId || 0))
 const compareTask = computed(() => (compareTaskId.value ? taskById(compareTaskId.value) : undefined))
@@ -17,10 +20,47 @@ const zoom = ref(1)
 const speed = ref(1)
 const playhead = ref(0)
 const playing = ref(false)
+const assignee = ref<number | ''>('')
+const annotators = ref<any[]>([])
+const assigning = ref(false)
 let timer: number | null = null
 
 const rows = computed(() => db.reworkItems)
 const selected = ref<(string | number)[]>([])
+
+onMounted(async () => {
+  try {
+    await Promise.all([loadRework(pid.value), loadProjectTasks(pid.value)])
+    const { members } = await vendorApi.projectMembers(pid.value)
+    annotators.value = members.filter((m) => ['annotator', 'manager'].includes(m.role) || m.orgRole === 'annotator')
+  } catch (e) {
+    toast((e as Error).message || '返修数据加载失败', 'err')
+  }
+})
+
+async function assignSelected() {
+  if (!selected.value.length) {
+    toast('请先勾选返修任务', 'info')
+    return
+  }
+  if (!assignee.value) {
+    toast('请选择标注员', 'info')
+    return
+  }
+  assigning.value = true
+  try {
+    for (const tid of selected.value) {
+      await vendorApi.assignRework(Number(tid), Number(assignee.value))
+    }
+    toast(`已分配 ${selected.value.length} 条返修任务`, 'ok')
+    selected.value = []
+    await loadRework(pid.value)
+  } catch (e) {
+    toast((e as Error).message || '分配失败', 'err')
+  } finally {
+    assigning.value = false
+  }
+}
 
 function openCompare(taskId: number) {
   diffTab.value = 'diff'
@@ -96,13 +136,15 @@ function toggleAll(e: Event) {
             <Icon name="search" :size="14" color="#8a919f" />
             <input placeholder="按标注员姓名筛选" />
           </div>
-          <div class="rm-sel" style="width: 208px">
-            <span>all</span>
-            <Icon name="caretUpDown" :size="13" color="#8a919f" />
-          </div>
-          <button class="btn rm-refresh" @click="toast('已刷新', 'info')"><Icon name="refresh" :size="13" />刷新</button>
+          <select v-model="assignee" class="rm-size" style="width: 160px">
+            <option value="">选择标注员</option>
+            <option v-for="m in annotators" :key="m.id" :value="m.id">{{ m.name }}</option>
+          </select>
+          <button class="btn rm-refresh" @click="loadRework(pid)"><Icon name="refresh" :size="13" />刷新</button>
           <div class="spacer"></div>
-          <button class="btn primary rm-batch" disabled><Icon name="users" :size="13" color="#fff" />批量分配（{{ selected.length }}）</button>
+          <button class="btn primary rm-batch" :disabled="assigning" @click="assignSelected">
+            <Icon name="users" :size="13" color="#fff" />批量分配（{{ selected.length }}）
+          </button>
         </div>
 
         <div class="rm-tablewrap">

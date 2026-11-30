@@ -1,13 +1,15 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import Icon from '@/components/Icon.vue'
 import StatTile from '@/components/stats/StatTile.vue'
 import TrendChart from '@/components/stats/TrendChart.vue'
 import FunnelRows from '@/components/stats/FunnelRows.vue'
-import { db, projectById } from '@/mock'
+import { db, projectById } from '@/api/state'
 import { toast } from '@/composables/toast'
 import { downloadCsv } from '@/composables/download'
+import { vendorApi } from '@/api/vendor'
+import { loadProjects } from '@/api/sync'
 
 const route = useRoute()
 const router = useRouter()
@@ -28,6 +30,43 @@ const to = ref('2026-11-25')
 const newDate = ref('2026-11-17')
 const includeHoliday = ref(true)
 
+/* ---------------- P2：真实统计 ---------------- */
+const stats = ref<any>(null)
+const loading = ref(false)
+
+function fmt(sec: number) {
+  const n = Math.max(0, Math.round(Number(sec) || 0))
+  const h = Math.floor(n / 3600)
+  const m = Math.floor((n % 3600) / 60)
+  const s = n % 60
+  if (h) return `${h}h ${m}m ${s}s`
+  if (m) return `${m}m ${s}s`
+  return `${s}s`
+}
+function pct(a: number, b: number) {
+  return b ? Math.round((a / b) * 1000) / 10 : 0
+}
+async function loadStats() {
+  loading.value = true
+  try {
+    stats.value = await vendorApi.myStats({
+      projectId: project.value?.id || 0,
+      role: tab.value === 'ann' ? 'annotator' : 'reviewer'
+    })
+  } catch (e: any) {
+    toast(e?.message || '统计加载失败', 'err')
+  } finally {
+    loading.value = false
+  }
+}
+onMounted(async () => {
+  try {
+    await loadProjects()
+  } catch { /* 保留现有列表 */ }
+  await loadStats()
+})
+watch([tab, () => project.value?.id], loadStats)
+
 function switchMode(m: Mode) {
   mode.value = m
   preset.value = m === 'realtime' ? '7' : '30'
@@ -46,216 +85,225 @@ function pickRange(days: '7' | '30') {
 }
 
 /* ---------------- 每日实时 ---------------- */
-const rtAnnFeatured = [
-  { label: '任务总数', value: '0', icon: 'listTodo', tone: 'blue' as const },
-  { label: '有效任务', value: '0', icon: 'checkCircle', tone: 'gray' as const, sub: '有效占比 0.0%' },
-  { label: '有效时长', value: '0s', icon: 'timer', tone: 'gray' as const },
-  { label: '标注耗时', value: '0s', icon: 'penTool', tone: 'gray' as const }
-]
-const rtAnnCompact = [{ label: '驳回次数', value: '0', icon: 'rotateCcw', tone: 'gray' as const }]
-const rtQcFeatured = [
-  { label: '质检任务数', value: '0', icon: 'listTodo', tone: 'blue' as const },
-  { label: '任务时长', value: '0s', icon: 'clock', tone: 'gray' as const },
-  { label: '质检耗时', value: '0s', icon: 'shield', tone: 'gray' as const }
-]
-
-/* ---------------- 历史统计 ---------------- */
-const histAnnFeatured = [
-  { label: '工作时长', value: '6m 38s', icon: 'clock', tone: 'blue' as const, spark: [140, 140, 140, 140, 140, 398] },
-  { label: '任务数', value: '5', icon: 'list', tone: 'blue' as const, sub: '已提交 0' },
-  { label: '已提交', value: '0', icon: 'send', tone: 'gray' as const },
-  { label: '上传时长', value: '0s', icon: 'upload', tone: 'gray' as const }
-]
-const histAnnCompact = [
-  { label: '有效时长', value: '0s', icon: 'checkCircle', tone: 'gray' as const },
-  { label: '无效时长', value: '0s', icon: 'xCircle', tone: 'orange' as const },
-  { label: '返工数', value: '0', icon: 'refresh', tone: 'gray' as const },
-  { label: '上传数', value: '0', icon: 'upload', tone: 'gray' as const }
-]
-const histQcFeatured = [
-  { label: '工作时长', value: '57m 17s', icon: 'clock', tone: 'blue' as const, spark: [90, 90, 90, 90, 90, 3437] },
-  { label: '任务数', value: '7', icon: 'list', tone: 'blue' as const, sub: '已提交 0' },
-  { label: '已提交', value: '0', icon: 'send', tone: 'gray' as const },
-  { label: '上传时长', value: '0s', icon: 'upload', tone: 'gray' as const }
-]
-
-const histLabels = ['11/19', '11/20', '11/21', '11/22', '11/23', '11/24']
-const histAnnDuration = [
-  { name: '工作时长', color: '#2563eb', values: [140, 140, 140, 140, 140, 398] },
-  { name: '有效时长', color: '#22d3ee', values: [0, 0, 0, 0, 0, 0] },
-  { name: '无效时长', color: '#f59e0b', values: [0, 0, 0, 0, 0, 0] }
-]
-const histAnnTasks = [
-  { name: '任务数', color: '#2563eb', values: [5, 5, 5, 5, 5, 5] },
-  { name: '已提交任务', color: '#06b6d4', values: [0, 0, 0, 0, 0, 0] },
-  { name: '返工', color: '#f59e0b', values: [0, 0, 0, 0, 0, 0] }
-]
-const histQcDuration = [
-  { name: '工作时长', color: '#2563eb', values: [90, 90, 90, 90, 90, 3437] },
-  { name: '有效时长', color: '#22d3ee', values: [0, 0, 0, 0, 0, 0] },
-  { name: '无效时长', color: '#f59e0b', values: [0, 0, 0, 0, 0, 0] }
-]
-const histQcTasks = [
-  { name: '任务数', color: '#2563eb', values: [7, 7, 7, 7, 7, 7] },
-  { name: '已提交任务', color: '#06b6d4', values: [0, 0, 0, 0, 0, 0] },
-  { name: '返工', color: '#f59e0b', values: [0, 0, 0, 0, 0, 0] }
-]
-
-/* ---------------- 历史统计(新) ---------------- */
-const newAnnCards = [
-  { label: '标注提交时长', value: '0s', sub: '共 0 条' },
-  { label: '标注有效时长', value: '0s', sub: '0 条 · 占提交 —' },
-  { label: '标注通过时长', value: '0s', sub: '0 条 · 占有效 —' },
-  { label: '验收提交时长', value: '0s', sub: '共 0 条' },
-  { label: '验收有效时长', value: '0s', sub: '0 条 · 占验收 —' }
-]
-const newQcCards = [
-  { label: '质检提交时长', value: '1h 51m', sub: '共 19 条' },
-  { label: '质检有效时长', value: '1h 51m', sub: '19 条 · 占提交 100%' },
-  { label: '质检通过时长', value: '28m 1s', sub: '5 条 · 占有效 25%' },
-  { label: '验收提交时长', value: '31m 5s', sub: '共 6 条' },
-  { label: '验收有效时长', value: '31m 5s', sub: '6 条 · 占验收 100%' }
-]
-
-const funnelAnn = computed(() => ({
-  base: { label: '标注提交时长', count: '0 条', dur: '0s', pct: '—' },
-  groups: [
-    {
-      title: '标注环节',
-      rows: [
-        { label: '标注有效时长', count: '0 条', dur: '0s', pct: '—' },
-        { label: '标注通过时长', count: '0 条', dur: '0s', pct: '—' }
-      ]
-    },
-    {
-      title: '质检环节',
-      rows: [
-        { label: '质检提交时长', count: '0 条', dur: '0s', pct: '—' },
-        { label: '质检有效时长', count: '0 条', dur: '0s', pct: '—' },
-        { label: '质检通过时长', count: '0 条', dur: '0s', pct: '—' }
-      ]
-    },
-    {
-      title: '验收环节',
-      rows: [
-        { label: '验收提交时长', count: '0 条', dur: '0s', pct: '—' },
-        { label: '验收有效时长', count: '0 条', dur: '0s', pct: '—' }
-      ]
-    }
+const rtAnnFeatured = computed(() => {
+  const s = stats.value || {}
+  return [
+    { label: '任务总数', value: String(s.totalTasks || 0), icon: 'listTodo', tone: 'blue' as const },
+    { label: '有效任务', value: String(s.validTasks || 0), icon: 'checkCircle', tone: 'gray' as const, sub: `有效占比 ${pct(s.validTasks || 0, s.totalTasks || 0)}%` },
+    { label: '有效时长', value: fmt(s.validSeconds), icon: 'timer', tone: 'gray' as const },
+    { label: '标注耗时', value: fmt(s.totalSeconds), icon: 'penTool', tone: 'gray' as const }
   ]
-}))
-const funnelQc = {
-  base: { label: '质检提交时长', count: '19 条', dur: '1h 51m', pct: '100.0%' },
-  groups: [
-    {
-      title: '标注环节',
-      rows: [
-        { label: '标注提交时长', count: '0 条', dur: '0s', pct: '0.0%', na: true },
-        { label: '标注有效时长', count: '0 条', dur: '0s', pct: '0.0%', na: true },
-        { label: '标注通过时长', count: '0 条', dur: '0s', pct: '0.0%', na: true }
-      ]
-    },
-    {
-      title: '质检环节',
-      rows: [
-        { label: '质检有效时长', count: '19 条', dur: '1h 51m', pct: '100.0%' },
-        { label: '质检通过时长', count: '5 条', dur: '28m 1s', pct: '25.1%' }
-      ]
-    },
-    {
-      title: '验收环节',
-      rows: [
-        { label: '验收提交时长', count: '6 条', dur: '31m 5s', pct: '27.9%' },
-        { label: '验收有效时长', count: '6 条', dur: '31m 5s', pct: '27.9%' }
-      ]
-    }
+})
+const rtAnnCompact = computed(() => [
+  { label: '驳回次数', value: String(stats.value?.rejectCount || 0), icon: 'rotateCcw', tone: 'gray' as const }
+])
+const rtQcFeatured = computed(() => {
+  const s = stats.value || {}
+  return [
+    { label: '质检任务数', value: String(s.totalTasks || 0), icon: 'listTodo', tone: 'blue' as const },
+    { label: '任务时长', value: fmt(s.totalSeconds), icon: 'clock', tone: 'gray' as const },
+    { label: '质检通过率', value: `${s.qcPassRate || 0}%`, icon: 'shield', tone: 'gray' as const }
   ]
-}
-
-const newAnnMetrics = [
-  { label: '标注提交时长', value: '0s', sub: '0' },
-  { label: '标注有效时长', value: '0s', sub: '0' },
-  { label: '标注通过时长', value: '0s', sub: '0' },
-  { label: '驳回待返工', value: '0s', sub: '0' },
-  { label: '人效', value: '—', sub: 'min/h' },
-  { label: '标注 CER', value: '—', sub: '样本不足（0 字）' },
-  { label: '标注句准率', value: '—', sub: '样本不足（0 句）' }
-]
-const newQcMetrics = [
-  { label: '质检提交时长', value: '1h 51m', sub: '19' },
-  { label: '质检有效时长', value: '1h 51m', sub: '19' },
-  { label: '质检通过时长', value: '28m 1s', sub: '5' },
-  { label: '质检驳回时长', value: '59m 22s', sub: '16' },
-  { label: '人效', value: '9.1', sub: 'min/h' },
-  { label: '质检 CER', value: '1.17%', sub: '基于 8,101 字 · 6 条任务（抽检）' },
-  { label: '质检句准率', value: '—', sub: '样本不足（0 句）' }
-]
-
-const newLabels = ['11-18', '11-19', '11-20', '11-21', '11-22', '11-23', '11-24']
-const newAnnTrend = [{ name: '标注提交时长', color: '#2563eb', values: [0, 0, 0, 0, 0, 0, 0] }]
-const newQcTrend = [{ name: '质检提交时长', color: '#2563eb', values: [2287, 0, 0, 0, 0, 0, 0] }]
-
-const projectRows = computed(() => {
-  const names = db.projects.map((p) => p.name)
-  if (tab.value === 'ann') {
-    return names.map((n) => ({
-      name: n,
-      cells: [
-        { v: '0s', c: '0' },
-        { v: '0s', c: '0' },
-        { v: '0s', c: '0' },
-        { v: '0s', c: '0' }
-      ],
-      eff: '—',
-      cer: '—',
-      acc: '—'
-    }))
-  }
-  const qc = [
-    { v: '15m 51s', c: '7' },
-    { v: '15m 51s', c: '7' },
-    { v: '2m 33s', c: '2' },
-    { v: '20m 53s', c: '11' },
-    { eff: '6.3', cer: '1.83%', acc: '—' }
-  ]
-  const qc2 = [
-    { v: '1h 23m', c: '11' },
-    { v: '1h 23m', c: '11' },
-    { v: '13m 17s', c: '2' },
-    { v: '38m 29s', c: '5' },
-    { eff: '9.3', cer: '1.06%', acc: '—' }
-  ]
-  const qc3 = [
-    { v: '12m 11s', c: '1' },
-    { v: '12m 11s', c: '1' },
-    { v: '12m 11s', c: '1' },
-    { v: '0s', c: '0' },
-    { eff: '15.3', cer: '1.02%', acc: '—' }
-  ]
-  const qcRows = [qc, qc2, qc3]
-  return names.map((n, i) => {
-    const src = qcRows[i] || qcRows[0]
-    return {
-      name: n,
-      cells: src.slice(0, 4) as { v: string; c: string }[],
-      eff: (src[4] as { eff: string }).eff,
-      cer: (src[4] as { cer: string }).cer,
-      acc: (src[4] as { acc: string }).acc
-    }
-  })
 })
 
-const qcTotal = { cells: [
-  { v: '1h 51m', c: '19' },
-  { v: '1h 51m', c: '19' },
-  { v: '28m 1s', c: '5' },
-  { v: '59m 22s', c: '16' }
-], eff: '9.1', cer: '1.17%', acc: '—' }
+/* ---------------- 历史统计 ---------------- */
+const histAnnFeatured = computed(() => {
+  const s = stats.value || {}
+  return [
+    { label: '工作时长', value: fmt(s.totalSeconds), icon: 'clock', tone: 'blue' as const },
+    { label: '任务数', value: String(s.totalTasks || 0), icon: 'list', tone: 'blue' as const, sub: `已提交 ${s.submittedTasks || 0}` },
+    { label: '已提交', value: String(s.submittedTasks || 0), icon: 'send', tone: 'gray' as const },
+    { label: '上传时长', value: '—', icon: 'upload', tone: 'gray' as const }
+  ]
+})
+const histAnnCompact = computed(() => {
+  const s = stats.value || {}
+  return [
+    { label: '有效时长', value: fmt(s.validSeconds), icon: 'checkCircle', tone: 'gray' as const },
+    { label: '无效时长', value: '0s', icon: 'xCircle', tone: 'orange' as const },
+    { label: '返工数', value: String(s.reworkTasks || 0), icon: 'refresh', tone: 'gray' as const },
+    { label: '上传数', value: '—', icon: 'upload', tone: 'gray' as const }
+  ]
+})
+const histQcFeatured = computed(() => {
+  const s = stats.value || {}
+  return [
+    { label: '工作时长', value: fmt(s.totalSeconds), icon: 'clock', tone: 'blue' as const },
+    { label: '任务数', value: String(s.totalTasks || 0), icon: 'list', tone: 'blue' as const, sub: `已提交 ${s.submittedTasks || 0}` },
+    { label: '已提交', value: String(s.submittedTasks || 0), icon: 'send', tone: 'gray' as const },
+    { label: '上传时长', value: '—', icon: 'upload', tone: 'gray' as const }
+  ]
+})
+
+const histLabels = computed(() => (stats.value?.trend || []).map((t: any) => t.label))
+const histAnnDuration = computed(() => {
+  const trend = stats.value?.trend || []
+  return [
+    { name: '工作时长', color: '#2563eb', values: trend.map((t: any) => t.seconds) },
+    { name: '有效时长', color: '#22d3ee', values: trend.map(() => 0) },
+    { name: '无效时长', color: '#f59e0b', values: trend.map(() => 0) }
+  ]
+})
+const histAnnTasks = computed(() => {
+  const trend = stats.value?.trend || []
+  return [
+    { name: '任务数', color: '#2563eb', values: trend.map((t: any) => t.tasks) },
+    { name: '已提交任务', color: '#06b6d4', values: trend.map((t: any) => t.submitted) },
+    { name: '返工', color: '#f59e0b', values: trend.map((t: any) => t.rework) }
+  ]
+})
+const histQcDuration = histAnnDuration
+const histQcTasks = histAnnTasks
+
+/* ---------------- 历史统计(新) ---------------- */
+const newAnnCards = computed(() => {
+  const s = stats.value || {}
+  return [
+    { label: '标注提交时长', value: fmt(s.submitSeconds), sub: `共 ${s.submittedTasks || 0} 条` },
+    { label: '标注有效时长', value: fmt(s.validSeconds), sub: `${s.validTasks || 0} 条 · 占提交 ${pct(s.validSeconds || 0, s.submitSeconds || 0)}%` },
+    { label: '标注通过时长', value: fmt(s.passSeconds), sub: `${s.validTasks || 0} 条 · 占有效 ${pct(s.passSeconds || 0, s.validSeconds || 0)}%` },
+    { label: '验收提交时长', value: '—', sub: '按任务验收记录统计' },
+    { label: '验收有效时长', value: '—', sub: '按任务验收记录统计' }
+  ]
+})
+const newQcCards = computed(() => {
+  const s = stats.value || {}
+  return [
+    { label: '质检提交时长', value: fmt(s.submitSeconds), sub: `共 ${s.totalTasks || 0} 条` },
+    { label: '质检有效时长', value: fmt(s.validSeconds), sub: `${s.validTasks || 0} 条 · 占提交 ${pct(s.validSeconds || 0, s.submitSeconds || 0)}%` },
+    { label: '质检通过时长', value: fmt(s.passSeconds), sub: `${s.validTasks || 0} 条 · 占有效 ${pct(s.passSeconds || 0, s.validSeconds || 0)}%` },
+    { label: '验收提交时长', value: '—', sub: '按任务验收记录统计' },
+    { label: '验收有效时长', value: '—', sub: '按任务验收记录统计' }
+  ]
+})
+
+const funnelAnn = computed(() => {
+  const s = stats.value || {}
+  return {
+    base: { label: '标注提交时长', count: `${s.submittedTasks || 0} 条`, dur: fmt(s.submitSeconds), pct: '100.0%' },
+    groups: [
+      {
+        title: '标注环节',
+        rows: [
+          { label: '标注有效时长', count: `${s.validTasks || 0} 条`, dur: fmt(s.validSeconds), pct: `${pct(s.validSeconds || 0, s.submitSeconds || 0)}%` },
+          { label: '标注通过时长', count: `${s.validTasks || 0} 条`, dur: fmt(s.passSeconds), pct: `${pct(s.passSeconds || 0, s.submitSeconds || 0)}%` }
+        ]
+      },
+      {
+        title: '质检环节',
+        rows: [
+          { label: '质检提交时长', count: '不适用', dur: '—', pct: '0%', na: true },
+          { label: '质检有效时长', count: '不适用', dur: '—', pct: '0%', na: true },
+          { label: '质检通过时长', count: '不适用', dur: '—', pct: '0%', na: true }
+        ]
+      },
+      {
+        title: '验收环节',
+        rows: [
+          { label: '验收提交时长', count: '不适用', dur: '—', pct: '0%', na: true },
+          { label: '验收有效时长', count: '不适用', dur: '—', pct: '0%', na: true }
+        ]
+      }
+    ]
+  }
+})
+const funnelQc = computed(() => {
+  const s = stats.value || {}
+  return {
+    base: { label: '质检提交时长', count: `${s.totalTasks || 0} 条`, dur: fmt(s.totalSeconds), pct: '100.0%' },
+    groups: [
+      {
+        title: '标注环节',
+        rows: [
+          { label: '标注提交时长', count: '不适用', dur: '—', pct: '0%', na: true },
+          { label: '标注有效时长', count: '不适用', dur: '—', pct: '0%', na: true },
+          { label: '标注通过时长', count: '不适用', dur: '—', pct: '0%', na: true }
+        ]
+      },
+      {
+        title: '质检环节',
+        rows: [
+          { label: '质检有效时长', count: `${s.totalTasks || 0} 条`, dur: fmt(s.totalSeconds), pct: '100.0%' },
+          { label: '质检通过时长', count: `${s.qcPass || 0} 条`, dur: fmt(s.passSeconds), pct: `${s.qcPassRate || 0}%` }
+        ]
+      },
+      {
+        title: '验收环节',
+        rows: [
+          { label: '验收提交时长', count: '不适用', dur: '—', pct: '0%', na: true },
+          { label: '验收有效时长', count: '不适用', dur: '—', pct: '0%', na: true }
+        ]
+      }
+    ]
+  }
+})
+
+const newAnnMetrics = computed(() => {
+  const s = stats.value || {}
+  return [
+    { label: '标注提交时长', value: fmt(s.submitSeconds), sub: String(s.submittedTasks || 0) },
+    { label: '标注有效时长', value: fmt(s.validSeconds), sub: String(s.validTasks || 0) },
+    { label: '标注通过时长', value: fmt(s.passSeconds), sub: String(s.validTasks || 0) },
+    { label: '驳回待返工', value: String(s.reworkTasks || 0), sub: '项' },
+    { label: '人效', value: '—', sub: 'min/h' },
+    { label: '标注 CER', value: '—', sub: '样本不足' },
+    { label: '标注句准率', value: '—', sub: '样本不足' }
+  ]
+})
+const newQcMetrics = computed(() => {
+  const s = stats.value || {}
+  return [
+    { label: '质检提交时长', value: fmt(s.totalSeconds), sub: String(s.totalTasks || 0) },
+    { label: '质检有效时长', value: fmt(s.validSeconds), sub: String(s.validTasks || 0) },
+    { label: '质检通过时长', value: fmt(s.passSeconds), sub: String(s.qcPass || 0) },
+    { label: '质检驳回时长', value: '—', sub: String(s.rejectCount || 0) },
+    { label: '人效', value: '—', sub: 'min/h' },
+    { label: '质检 CER', value: '—', sub: '样本不足' },
+    { label: '质检句准率', value: '—', sub: '样本不足' }
+  ]
+})
+
+const newLabels = computed(() => (stats.value?.trend || []).map((t: any) => t.label))
+const newAnnTrend = computed(() => [{
+  name: '标注提交时长', color: '#2563eb',
+  values: (stats.value?.trend || []).map((t: any) => t.seconds)
+}])
+const newQcTrend = newAnnTrend
+
+const projectRows = computed(() => {
+  const rows = stats.value?.projectRows || []
+  return rows.map((r: any) => ({
+    name: r.name,
+    cells: [
+      { v: fmt(r.seconds), c: String(r.tasks || 0) },
+      { v: fmt(r.seconds), c: String(r.tasks || 0) },
+      { v: String(r.done || 0), c: '已完成' },
+      { v: String(r.rework || 0), c: '返工' }
+    ],
+    eff: '—',
+    cer: '—',
+    acc: '—'
+  }))
+})
+
+const qcTotal = computed(() => {
+  const s = stats.value || {}
+  return {
+    cells: [
+      { v: fmt(s.totalSeconds), c: String(s.totalTasks || 0) },
+      { v: fmt(s.totalSeconds), c: String(s.totalTasks || 0) },
+      { v: fmt(s.passSeconds), c: String(s.qcPass || 0) },
+      { v: '—', c: String(s.rejectCount || 0) }
+    ],
+    eff: '—', cer: '—', acc: '—'
+  }
+})
 
 function exportDaily() {
+  const s = stats.value || {}
   downloadCsv('我的统计-按日历史明细.csv', [
-    ['日期', '任务数', '有效任务', '任务时长', '有效时长', '标注耗时'],
-    [from.value, '0', '0', '0s', '0s', '0s']
+    ['日期', '任务数', '已提交', '返工', '时长'],
+    ...(s.trend || []).map((t: any) => [t.day, t.tasks, t.submitted, t.rework, fmt(t.seconds)])
   ])
   toast('已导出按日历史明细', 'ok')
 }

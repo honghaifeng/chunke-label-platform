@@ -14,7 +14,7 @@ from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Upload
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import advanced, ai_api, auth, db, editing, enterprise, extras, flow, ops, prelabel, serviceops, workbench
+from . import advanced, ai_api, auth, db, editing, enterprise, extras, flow, ops, prelabel, serviceops, vendor, workbench
 
 BASE_DIR = db.BASE_DIR
 STATIC_DIR = os.path.join(BASE_DIR, "app", "static")
@@ -28,6 +28,7 @@ app.include_router(advanced.router)
 app.include_router(editing.router)
 app.include_router(serviceops.router)
 app.include_router(ai_api.router)
+app.include_router(vendor.router)
 
 
 @app.middleware("http")

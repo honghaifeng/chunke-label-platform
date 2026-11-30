@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
-import { db, fmtDuration } from '@/mock'
+import { db, fmtDuration } from '@/api/state'
+import { loadProjectTasks } from '@/api/sync'
 import { toast } from '@/composables/toast'
 import Icon from '@/components/Icon.vue'
 
@@ -22,14 +23,13 @@ const list = computed(() => {
 
 const view = computed(() =>
   list.value.map((t) => {
-    const total = t.segments.length
-    const pending = t.segments.filter((s) => s.status === 'pending').length
-    const passed = t.segments.filter((s) => s.status === 'passed').length
-    const rejected = t.segments.filter((s) => s.status === 'rejected').length
-    const label = rejected > 0 ? '已退回' : passed > 0 ? '质检通过' : t.status
-    return { ...t, total, annotated: total - pending, passed, rejected, label }
+    return { ...t, label: t.rework ? '已退回' : t.status }
   })
 )
+
+onMounted(async () => {
+  await refresh()
+})
 
 function statusTag(s: string) {
   if (s === '待领取') return 'gray'
@@ -41,9 +41,14 @@ function statusTag(s: string) {
   if (s === '已退回') return 'red'
   return 'gray'
 }
-function refresh() {
-  refreshAt.value = new Date().toLocaleTimeString('zh-CN', { hour12: false })
-  toast('任务列表已刷新（演示）', 'info')
+async function refresh() {
+  try {
+    await loadProjectTasks(pid.value)
+    refreshAt.value = new Date().toLocaleTimeString('zh-CN', { hour12: false })
+    toast('任务列表已刷新', 'info')
+  } catch (e) {
+    toast((e as Error).message || '任务列表加载失败', 'err')
+  }
 }
 function toggle(id: number) {
   checked.value = checked.value.includes(id) ? checked.value.filter((x) => x !== id) : [...checked.value, id]
@@ -111,12 +116,9 @@ function toggleAll() {
                 <span v-if="t.label === '待领取'" class="plain">{{ t.label }}</span>
                 <span v-else class="tag" :class="statusTag(t.label)">{{ t.label }}</span>
               </td>
-              <td>已标注 {{ t.annotated }}/{{ t.total }} 段</td>
+              <td>已标注 {{ t.progress || 0 }}%</td>
               <td class="nowrap">
-                <template v-if="t.passed > 0 || t.rejected > 0">
-                  <span class="ok">通过 {{ t.passed }}</span>
-                  <span class="no">拒绝 {{ t.rejected }}</span>
-                </template>
+                <span v-if="t.rework" class="no">已退回</span>
                 <span v-else class="muted">—</span>
               </td>
               <td>{{ t.assignee || '—' }}</td>

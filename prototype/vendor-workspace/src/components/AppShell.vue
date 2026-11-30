@@ -2,7 +2,8 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useSession } from '@/stores/session'
-import { db, projectById } from '@/mock'
+import { db, projectById } from '@/api/state'
+import { loadOrgs, loadProjects } from '@/api/sync'
 import Icon from '@/components/Icon.vue'
 
 const route = useRoute()
@@ -96,7 +97,10 @@ function onResize() {
   collapsed.value = window.innerWidth < 1024
 }
 
-onMounted(() => window.addEventListener('resize', onResize))
+onMounted(() => {
+  window.addEventListener('resize', onResize)
+  Promise.all([loadOrgs(), loadProjects()]).catch(() => undefined)
+})
 onBeforeUnmount(() => window.removeEventListener('resize', onResize))
 </script>
 

@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import { db } from '@/mock'
+import { computed, onMounted, ref } from 'vue'
+import { db } from '@/api/state'
 import { toast } from '@/composables/toast'
 import Icon from '@/components/Icon.vue'
+import { loadOrgMembers, loadProjects } from '@/api/sync'
 
 const q = ref('')
 const project = ref('全部项目')
@@ -10,9 +11,17 @@ const dept = ref('全部部门')
 const status = ref('全部状态')
 const page = ref(1)
 
+onMounted(async () => {
+  try {
+    await Promise.all([loadOrgMembers(), loadProjects()])
+  } catch {
+    /* 加载失败时保留空列表 */
+  }
+})
+
 const rows = computed(() =>
   db.members
-    .filter((m) => (q.value ? m.name.includes(q.value) || m.id.includes(q.value) : true))
+    .filter((m) => (q.value ? m.name.includes(q.value) || String(m.id).includes(q.value) : true))
     .filter((m) => (dept.value === '全部部门' ? true : false))
     .filter((m) => (status.value === '全部状态' ? true : status.value === '已配置'))
 )

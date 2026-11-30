@@ -776,6 +776,47 @@ def _ensure_column(conn: sqlite3.Connection, table: str, column: str, ddl: str) 
         conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
 
 
+def backfill_annotation_segments() -> None:
+    """把 annotations.payload.segments 回填到 annotation_segments。
+
+    只处理「尚无分段记录」的标注，重复启动不会产生重复数据；
+    旧标注通过原有接口保存时只写 payload，这里保证供应商工作台能读到分段。
+    """
+    with connect() as conn:
+        anns = conn.execute(
+            "SELECT a.id,a.task_id,a.payload,a.status FROM annotations a"
+            " WHERE a.payload LIKE '%segments%'"
+            " AND NOT EXISTS(SELECT 1 FROM annotation_segments s WHERE s.annotation_id=a.id)"
+        ).fetchall()
+        if not anns:
+            return
+        ts = now()
+        for ann in anns:
+            try:
+                payload = json.loads(ann["payload"] or "{}")
+            except (TypeError, ValueError):
+                continue
+            segs = payload.get("segments") if isinstance(payload, dict) else None
+            if not isinstance(segs, list):
+                continue
+            status = "done" if ann["status"] in ("submitted", "approved") else "pending"
+            for i, seg in enumerate(segs, start=1):
+                if not isinstance(seg, dict):
+                    continue
+                try:
+                    start = max(0.0, float(seg.get("start", 0)))
+                    end = max(start, float(seg.get("end", 0)))
+                except (TypeError, ValueError):
+                    start, end = 0.0, 0.0
+                conn.execute(
+                    "INSERT INTO annotation_segments(task_id,annotation_id,idx,\"start\",\"end\","
+                    "speaker,text,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                    (ann["task_id"], ann["id"], i, round(start, 2), round(end, 2),
+                     str(seg.get("speaker") or seg.get("spk") or ""), str(seg.get("text") or ""), status, ts, ts),
+                )
+        conn.commit()
+
+
 def init_db() -> None:
     os.makedirs(MEDIA_DIR, exist_ok=True)
     os.makedirs(TMP_DIR, exist_ok=True)
@@ -825,6 +866,80 @@ def init_db() -> None:
         _ensure_column(conn, "datasets", "sync_enabled", "INTEGER NOT NULL DEFAULT 0")
         _ensure_column(conn, "datasets", "storage", "TEXT NOT NULL DEFAULT 'local'")
         _ensure_column(conn, "users", "language", "TEXT NOT NULL DEFAULT 'zh'")
+        # v10：供应商工作台字段（成员电话 / 组织类型 / 项目语种与工时 / 任务外部号与质检节点）
+        _ensure_column(conn, "users", "phone", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(conn, "orgs", "org_type", "TEXT NOT NULL DEFAULT 'vendor'")
+        _ensure_column(conn, "projects", "lang", "TEXT NOT NULL DEFAULT '普通话'")
+        _ensure_column(conn, "projects", "target_hours", "REAL NOT NULL DEFAULT 0")
+        _ensure_column(conn, "projects", "allocated_hours", "REAL NOT NULL DEFAULT 0")
+        _ensure_column(conn, "projects", "plan_hours", "REAL NOT NULL DEFAULT 0")
+        _ensure_column(conn, "projects", "plan_assigned", "REAL NOT NULL DEFAULT 0")
+        _ensure_column(conn, "tasks", "external_id", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(conn, "tasks", "qc_node", "TEXT NOT NULL DEFAULT ''")
+        # v10：长音频分段 / 分段质检 / 交付批次 / 交付节点
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS annotation_segments(
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              task_id INTEGER NOT NULL,
+              annotation_id INTEGER NOT NULL,
+              idx INTEGER NOT NULL DEFAULT 0,
+              "start" REAL NOT NULL DEFAULT 0,
+              "end" REAL NOT NULL DEFAULT 0,
+              speaker TEXT NOT NULL DEFAULT '',
+              text TEXT NOT NULL DEFAULT '',
+              status TEXT NOT NULL DEFAULT 'pending',
+              qc_note TEXT NOT NULL DEFAULT '',
+              easy INTEGER NOT NULL DEFAULT 0,
+              created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS ix_segments_task ON annotation_segments(task_id,annotation_id);
+
+            CREATE TABLE IF NOT EXISTS segment_qc_records(
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              segment_id INTEGER NOT NULL,
+              task_id INTEGER NOT NULL,
+              reviewer_id INTEGER NOT NULL,
+              result TEXT NOT NULL DEFAULT 'passed',
+              reason TEXT NOT NULL DEFAULT '',
+              comment TEXT NOT NULL DEFAULT '',
+              created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS ix_seg_qc_task ON segment_qc_records(task_id);
+
+            CREATE TABLE IF NOT EXISTS delivery_batches(
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              project_id INTEGER NOT NULL,
+              code TEXT NOT NULL,
+              name TEXT NOT NULL DEFAULT '',
+              task_count INTEGER NOT NULL DEFAULT 0,
+              hours REAL NOT NULL DEFAULT 0,
+              status TEXT NOT NULL DEFAULT 'pending',
+              acceptor_id INTEGER,
+              created_by INTEGER,
+              created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL,
+              UNIQUE(project_id, code)
+            );
+            CREATE INDEX IF NOT EXISTS ix_delivery_batches_project ON delivery_batches(project_id,status);
+
+            CREATE TABLE IF NOT EXISTS delivery_nodes(
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              batch_id INTEGER,
+              project_id INTEGER NOT NULL,
+              name TEXT NOT NULL DEFAULT '',
+              task_count INTEGER NOT NULL DEFAULT 0,
+              hours REAL NOT NULL DEFAULT 0,
+              accuracy REAL NOT NULL DEFAULT 0,
+              cer REAL NOT NULL DEFAULT 0,
+              status TEXT NOT NULL DEFAULT 'pending',
+              acceptor TEXT NOT NULL DEFAULT '',
+              created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS ix_delivery_nodes_project ON delivery_nodes(project_id,batch_id);
+            """
+        )
         conn.executescript(
             """
             CREATE INDEX IF NOT EXISTS idx_tasks_project_status ON tasks(project_id,status);
@@ -863,6 +978,7 @@ def init_db() -> None:
         _migrate_v9()
         _seed_ai_demo_media()
         normalize_media_paths()
+        backfill_annotation_segments()
         return
 
     ts = now()
@@ -1001,6 +1117,7 @@ def init_db() -> None:
     _migrate_v8()
     _migrate_v9()
     normalize_media_paths()
+    backfill_annotation_segments()
     log(uids["admin"], "init", "system", "初始化平台数据与演示任务")
 
 

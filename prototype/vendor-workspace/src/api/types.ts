@@ -1,3 +1,5 @@
+/* 供应商工作台领域模型：字段命名与后端 /api/vendor 的 camelCase 输出保持一致。 */
+
 export interface Org {
   code: string
   name: string
@@ -39,15 +41,21 @@ export interface Segment {
 
 export interface Task {
   id: number
+  externalId?: string
   projectId: number
   duration: number
   segments: Segment[]
   status: '待领取' | '标注中' | '待质检' | '质检中' | '已通过' | '已退回'
+  statusKey?: string
   assignee: string
   qcNode: string
   submittedAt?: string
   updatedAt?: string
   rework?: boolean
+  reworkCount?: number
+  progress?: number
+  name?: string
+  mediaUrl?: string
 }
 
 export interface ReworkItem {
@@ -62,6 +70,7 @@ export interface ReworkItem {
 
 export interface Batch {
   id: string
+  batchId?: number
   projectId: number
   name: string
   tasks: number
@@ -71,13 +80,31 @@ export interface Batch {
   createdAt: string
 }
 
+export interface DeliveryNode {
+  id: string
+  nodeId?: number
+  batch?: string
+  batchId?: number
+  projectId: number
+  name: string
+  tasks: number
+  hours: number
+  accuracy: number
+  cer: number
+  status: string
+  acceptor: string
+  updatedAt: string
+}
+
 export interface Member {
   id: number
   name: string
   account: string
   phone: string
   role: string
+  roleCode?: string
   orgRole: string
+  orgRoleCode?: string
   dept: string
   subOrg: string
   status: '活跃' | '停用'
@@ -111,3 +138,6 @@ export interface QualityRecord {
   text: string
   qcAt: string
 }
+
+/** 质检驳回错误类型：与后端 flow.ERROR_TYPES 保持一致。 */
+export const ERROR_TYPES = ['漏标', '错标', '框选偏差', '标签错误', '属性错误', '其他'] as const

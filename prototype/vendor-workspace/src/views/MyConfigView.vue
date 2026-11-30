@@ -1,12 +1,24 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { onMounted, ref } from 'vue'
 import { toast } from '@/composables/toast'
+import { vendorApi } from '@/api/vendor'
 
 const langs = ref<string[]>([])
 const draft = ref('')
 const gender = ref('')
 const birthYear = ref('')
 const years = Array.from({ length: 60 }, (_, i) => String(2006 - i))
+
+onMounted(async () => {
+  try {
+    const { preferences } = await vendorApi.preferences()
+    langs.value = preferences?.languages || []
+    gender.value = preferences?.gender || ''
+    birthYear.value = preferences?.birthYear || ''
+  } catch (e: any) {
+    toast(e?.message || '个人配置加载失败', 'err')
+  }
+})
 
 function addLang() {
   const v = draft.value.trim()
@@ -19,9 +31,18 @@ function addLang() {
 function removeLang(i: number) {
   langs.value.splice(i, 1)
 }
-function save() {
+async function save() {
   if (!langs.value.length || !gender.value || !birthYear.value) return toast('请完整填写必填项', 'err')
-  toast('个人配置已保存（演示）', 'ok')
+  try {
+    await vendorApi.savePreferences({
+      languages: langs.value,
+      gender: gender.value,
+      birthYear: birthYear.value
+    })
+    toast('个人配置已保存', 'ok')
+  } catch (e: any) {
+    toast(e?.message || '保存失败', 'err')
+  }
 }
 </script>
 

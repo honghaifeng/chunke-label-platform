@@ -1,18 +1,21 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import Waveform from '@/components/Waveform.vue'
 import Modal from '@/components/Modal.vue'
-import { db, fmtDuration, fmtTime, segmentStats, taskById } from '@/mock'
-import type { Segment } from '@/mock/types'
+import { db, fmtDuration, fmtTime, segmentStats } from '@/api/state'
+import type { Segment, Task } from '@/api/types'
+import { vendorApi } from '@/api/vendor'
+import { toTask } from '@/api/sync'
 import { toast } from '@/composables/toast'
 
 const route = useRoute()
 const router = useRouter()
 const pid = Number(route.params.pid)
-const task = computed(() => taskById(Number(route.params.tid))!)
+const tid = Number(route.params.tid)
+const task = ref<Task | null>(null)
 
-const selectedId = ref<number | null>(task.value?.segments[0]?.id ?? null)
+const selectedId = ref<number | null>(null)
 const filter = ref<'all' | 'pending' | 'draft' | 'done'>('all')
 const speakerFilter = ref('全部说话人')
 const easyOnly = ref(false)
@@ -20,7 +23,7 @@ const zoom = ref(1)
 const playhead = ref(0)
 const playing = ref(false)
 const speed = ref(1)
-const savedAt = ref('09:12:40')
+const savedAt = ref('未保存')
 const dirty = ref(false)
 const editText = ref('')
 const sideTab = ref<'list' | 'rules'>('list')
@@ -30,20 +33,45 @@ const showDict = ref(false)
 const showRules = ref(false)
 const showDone = ref(false)
 const footOpen = ref(true)
+const saving = ref(false)
 
 let timer: number | null = null
 
+onMounted(async () => {
+  try {
+    const data = await vendorApi.annotation(tid)
+    task.value = {
+      ...toTask(data.task),
+      segments: (data.segments || []).map((s: any) => ({
+        id: s.id,
+        idx: s.idx,
+        start: s.start,
+        end: s.end,
+        speaker: s.speaker,
+        status: s.status,
+        text: s.text,
+        qcNote: s.qcNote || '',
+        easy: Boolean(s.easy)
+      }))
+    }
+    selectedId.value = task.value.segments[0]?.id ?? null
+    savedAt.value = data.annotation?.updatedAt || '未保存'
+  } catch (e) {
+    toast((e as Error).message || '标注数据加载失败', 'err')
+  }
+})
+
 const speakers = computed(() => {
-  const set = new Set(task.value.segments.map((s) => s.speaker))
+  const set = new Set((task.value?.segments || []).map((s) => s.speaker))
   return Array.from(set).sort()
 })
 
 const selected = computed<Segment | undefined>(() => task.value?.segments.find((s) => s.id === selectedId.value))
 
-const stats = computed(() => segmentStats(task.value.segments))
+const stats = computed(() => segmentStats(task.value?.segments || []))
 
 const list = computed(() => {
-  let rows = task.value.segments
+  let rows = task.value?.segments || []
   if (filter.value === 'pending') rows = rows.filter((s) => s.status === 'pending')
   if (filter.value === 'draft') rows = rows.filter((s) => s.status === 'draft')
   if (filter.value === 'done') rows = rows.filter((s) => s.status === 'done')
@@ -58,11 +86,12 @@ watch(selected, (s) => {
 
 function select(id: number, seek = true) {
   selectedId.value = id
-  const s = task.value.segments.find((x) => x.id === id)
+  const s = task.value?.segments.find((x) => x.id === id)
   if (s && seek) playhead.value = s.start
 }
 
 function onCreate(p: { start: number; end: number; speaker: string }) {
+  if (!task.value) return
   const maxIdx = Math.max(...task.value.segments.map((s) => s.idx), 0)
   const seg: Segment = {
     id: task.value.id * 1000 + maxIdx + 500,
@@ -105,7 +134,7 @@ function setStatus(status: Segment['status']) {
 }
 
 function removeSeg() {
-  if (!selected.value) return
+  if (!selected.value || !task.value) return
   const id = selected.value.id
   task.value.segments = task.value.segments.filter((s) => s.id !== id)
   selectedId.value = task.value.segments[0]?.id ?? null
@@ -113,14 +142,24 @@ function removeSeg() {
   toast('已删除拉框', 'info')
 }
 
-function saveDraft() {
+async function saveDraft() {
   applyText()
-  savedAt.value = new Date().toLocaleTimeString('zh-CN', { hour12: false })
-  dirty.value = false
-  toast('草稿已保存', 'ok')
+  if (!task.value) return
+  saving.value = true
+  try {
+    const resp = await vendorApi.saveAnnotation(tid, task.value.segments)
+    savedAt.value = resp.savedAt || new Date().toLocaleTimeString('zh-CN', { hour12: false })
+    dirty.value = false
+    toast('草稿已保存', 'ok')
+  } catch (e) {
+    toast((e as Error).message || '保存失败', 'err')
+  } finally {
+    saving.value = false
+  }
 }
 
 function nextOf(status: Segment['status']) {
+  if (!task.value) return
   const rows = task.value.segments
   const start = rows.findIndex((s) => s.id === selectedId.value)
   const ordered = [...rows.slice(start + 1), ...rows.slice(0, start + 1)]
@@ -129,23 +168,34 @@ function nextOf(status: Segment['status']) {
   else toast(status === 'pending' ? '没有待标注的转写框了' : '没有草稿状态的转写框了', 'info')
 }
 
-function submit() {
+async function submit() {
+  if (!task.value) return
   applyText()
   const done = task.value.segments.filter((s) => s.status === 'done' && s.text.trim())
   if (done.length !== task.value.segments.length) {
     showSubmitFail.value = true
     return
   }
+  saving.value = true
+  try {
+    await vendorApi.submitAnnotation(tid, task.value.segments)
+  } catch (e) {
+    toast((e as Error).message || '提交失败', 'err')
+    saving.value = false
+    return
+  }
+  saving.value = false
   task.value.status = '待质检'
   task.value.submittedAt = new Date().toLocaleString('zh-CN', { hour12: false })
   db.tasks.forEach((t) => {
-    if (t.id === task.value.id) Object.assign(t, task.value)
+    if (t.id === task.value?.id) Object.assign(t, task.value)
   })
   toast('标注已提交，任务进入质检队列', 'ok')
   setTimeout(() => router.push(`/vendor/project/${pid}/long-audio`), 400)
 }
 
 function doReset() {
+  if (!task.value) return
   task.value.segments.forEach((s) => {
     s.text = ''
     s.status = 'pending'
@@ -158,6 +208,7 @@ function doReset() {
 }
 
 function togglePlay() {
+  if (!task.value) return
   if (playing.value) {
     stop()
     return
@@ -165,6 +216,7 @@ function togglePlay() {
   if (playhead.value >= task.value.duration) playhead.value = 0
   playing.value = true
   timer = window.setInterval(() => {
+    if (!task.value) return
     playhead.value = Math.min(task.value.duration, playhead.value + 0.1 * speed.value)
     if (playhead.value >= task.value.duration) stop()
   }, 100)

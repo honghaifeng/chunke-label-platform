@@ -1,33 +1,97 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { db, projectById } from '@/mock'
+import { db, projectById } from '@/api/state'
 import StatusTag from '@/components/StatusTag.vue'
 import { toast } from '@/composables/toast'
 import Icon from '@/components/Icon.vue'
+import { vendorApi } from '@/api/vendor'
+import { loadDeliveries } from '@/api/sync'
 
 const route = useRoute()
 const router = useRouter()
 const pid = computed(() => Number(route.params.pid))
 const project = computed(() => projectById(pid.value))
-const batches = computed(() => db.batches.filter((b) => b.projectId === pid.value))
+const batches = computed(() => db.batches.filter((b: any) => b.projectId === pid.value))
 const tab = ref<'nodes' | 'batches'>('nodes')
 const chip = ref('全部')
 
 const chips = ['全部', '待提交', '待分配验收员', '验收中', '平台验收通过', '平台驳回', '申诉中', '已废弃']
 
-const nodeRows = [
-  {
-    name: '20261117质检通过', annotator: '泽漆', qc: '杭州春客', tasks: '1 条/0.2h',
-    accuracy: '100.00%', accuracySub: '0/90', cer: '1.0%', status: '平台验收通过',
-    batch: '20261117194859_qu...', createdAt: '2026-11-17 19:48'
-  },
-  {
-    name: '20261110质检通过', annotator: '泽漆', qc: '杭州春客', tasks: '1 条/0.2h',
-    accuracy: '–', accuracySub: '', cer: '–', status: '已废弃',
-    batch: '20261110134656_jrv...', createdAt: '2026-11-10 13:46'
+const nodeRows = computed(() => db.nodes
+  .filter((n: any) => n.projectId === pid.value)
+  .filter((n: any) => chip.value === '全部' || n.status === chip.value)
+  .map((n: any) => ({
+    id: n.nodeId,
+    name: n.name,
+    annotator: n.acceptor || '—',
+    qc: n.acceptor || '—',
+    tasks: `${n.tasks} 条/${n.hours}h`,
+    accuracy: n.accuracy ? `${Number(n.accuracy).toFixed(2)}%` : '–',
+    accuracySub: '',
+    cer: n.cer ? `${n.cer}%` : '–',
+    status: n.status,
+    batch: n.batch || '—',
+    createdAt: n.updatedAt || ''
+  })))
+
+const accStats = computed(() => {
+  const nodes = db.nodes.filter((n: any) => n.projectId === pid.value)
+  const batched = nodes.filter((n: any) => n.batch)
+  return {
+    total: nodes.length,
+    unbatched: nodes.length - batched.length,
+    batched: batched.length,
+    hours: Math.round(nodes.reduce((s: number, n: any) => s + (n.hours || 0), 0) * 100) / 100
   }
-]
+})
+
+async function refresh() {
+  try {
+    await loadDeliveries(pid.value)
+  } catch (e) {
+    toast((e as Error).message || '交付数据加载失败', 'err')
+  }
+}
+
+async function submitFirst() {
+  const b: any = batches.value.find((x: any) => x.status === '待提交')
+  if (!b) {
+    toast('没有待提交的批次', 'info')
+    return
+  }
+  try {
+    await vendorApi.submitBatch(b.batchId)
+    toast('已提交平台验收', 'ok')
+    await refresh()
+  } catch (e) {
+    toast((e as Error).message || '提交失败', 'err')
+  }
+}
+
+async function acceptBatch(b: any) {
+  try {
+    await vendorApi.acceptBatch(b.batchId, { result: 'approved', comment: '交付工作台验收通过' })
+    toast(`批次 ${b.id} 验收通过`, 'ok')
+    await refresh()
+  } catch (e) {
+    toast((e as Error).message || '验收失败', 'err')
+  }
+}
+
+async function createNode() {
+  const name = window.prompt('验收节点名称', `验收节点 ${new Date().toLocaleDateString('zh-CN')}`)
+  if (!name) return
+  try {
+    await vendorApi.createNode(pid.value, { name, tasks: 0, hours: 0 })
+    toast('已创建验收节点', 'ok')
+    await refresh()
+  } catch (e) {
+    toast((e as Error).message || '创建失败', 'err')
+  }
+}
+
+onMounted(refresh)
 </script>
 
 <template>
@@ -46,10 +110,10 @@ const nodeRows = [
 
     <div class="acc-body">
       <div class="acc-actions">
-        <button class="btn" @click="toast('已提交平台验收（演示）', 'ok')">
+        <button class="btn" @click="submitFirst">
           <Icon name="upload" :size="13" />提交平台验收
         </button>
-        <button class="btn primary" @click="toast('已创建验收节点（演示）', 'ok')">
+        <button class="btn primary" @click="createNode">
           <Icon name="plus" :size="13" color="#fff" />创建验收节点
         </button>
       </div>
@@ -57,22 +121,22 @@ const nodeRows = [
       <div class="acc-stats">
         <div class="acc-stat">
           <div class="stat-top"><span>节点总数</span><Icon name="info" :size="12" color="#9ca3af" /></div>
-          <div class="stat-value">2</div>
+          <div class="stat-value">{{ accStats.total }}</div>
           <Icon class="stat-ico" name="cube" :size="16" color="#9ca3af" />
         </div>
         <div class="acc-stat">
           <div class="stat-top"><span>未组批节点</span><Icon name="info" :size="12" color="#9ca3af" /></div>
-          <div class="stat-value">0</div>
+          <div class="stat-value">{{ accStats.unbatched }}</div>
           <Icon class="stat-ico" name="clipboard" :size="16" color="#9ca3af" />
         </div>
         <div class="acc-stat">
           <div class="stat-top"><span>已入批节点</span><Icon name="info" :size="12" color="#9ca3af" /></div>
-          <div class="stat-value">1</div>
+          <div class="stat-value">{{ accStats.batched }}</div>
           <Icon class="stat-ico" name="cube" :size="16" color="#9ca3af" />
         </div>
         <div class="acc-stat">
           <div class="stat-top"><span>有效节点时长</span><Icon name="info" :size="12" color="#9ca3af" /></div>
-          <div class="stat-value">0.2<span>h</span></div>
+          <div class="stat-value">{{ accStats.hours }}<span>h</span></div>
           <Icon class="stat-ico" name="clock" :size="16" color="#9ca3af" />
         </div>
       </div>
@@ -97,7 +161,7 @@ const nodeRows = [
             <input class="mini-input" placeholder="最大值" />
             <div class="spacer"></div>
             <button class="back-btn" disabled>退回返修</button>
-            <span class="count">共 2 条</span>
+            <span class="count">共 {{ nodeRows.length }} 条</span>
             <button class="reset-link" @click="toast('已重置筛选', 'info')">重置筛选</button>
           </div>
 
@@ -140,7 +204,7 @@ const nodeRows = [
           <div class="tbl-foot">
             <span class="muted">已选 0 个节点，其中 0 个可组批</span>
             <div class="spacer"></div>
-            <span class="muted">共 2 条</span>
+            <span class="muted">共 {{ nodeRows.length }} 条</span>
             <button class="page-btn" disabled>‹</button>
             <span class="muted">1 / 1</span>
             <button class="page-btn" disabled>›</button>
@@ -163,7 +227,8 @@ const nodeRows = [
               <td>{{ b.acceptor || '—' }}</td>
               <td><StatusTag :text="b.status" /></td>
               <td>
-                <button class="btn sm ghost" @click="toast(`已提交批次 ${b.id}（演示）`, 'ok')">提交</button>
+                <button class="btn sm ghost" @click="b.batchId && vendorApi.submitBatch(b.batchId).then(refresh)">提交</button>
+                <button class="btn sm ghost" @click="acceptBatch(b)">验收</button>
                 <button class="btn sm ghost" @click="router.push(`/vendor/project/${pid}/acceptance/nodes`)">节点</button>
               </td>
             </tr>

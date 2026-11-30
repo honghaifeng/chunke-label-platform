@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { fmtTime } from '@/mock'
+import { fmtTime } from '@/api/state'
 import { toast } from '@/composables/toast'
 
 const route = useRoute()

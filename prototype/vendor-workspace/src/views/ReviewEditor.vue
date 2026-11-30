@@ -1,18 +1,22 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import Waveform from '@/components/Waveform.vue'
 import Modal from '@/components/Modal.vue'
-import { db, fmtDuration, fmtTime, segmentStats, taskById } from '@/mock'
-import type { Segment } from '@/mock/types'
+import { db, fmtDuration, fmtTime, segmentStats } from '@/api/state'
+import { ERROR_TYPES } from '@/api/types'
+import type { Segment, Task } from '@/api/types'
+import { vendorApi } from '@/api/vendor'
+import { toTask } from '@/api/sync'
 import { toast } from '@/composables/toast'
 
 const route = useRoute()
 const router = useRouter()
 const pid = Number(route.params.pid)
-const task = computed(() => taskById(Number(route.params.tid))!)
+const tid = Number(route.params.tid)
+const task = ref<Task | null>(null)
 
-const selectedId = ref<number | null>(task.value?.segments[0]?.id ?? null)
+const selectedId = ref<number | null>(null)
 const filter = ref<'all' | 'pending' | 'rejected'>('all')
 const speakerFilter = ref('全部说话人')
 const sideTab = ref<'list' | 'rules'>('list')
@@ -20,21 +24,46 @@ const playhead = ref(0)
 const playing = ref(false)
 const speed = ref(1)
 const zoom = ref(1)
-const qcNode = ref(task.value?.qcNode || '质检节点 A')
+const qcNode = ref('质检节点 A')
 const rejectTarget = ref<Segment | null>(null)
-const rejectReason = ref(db.invalidReasons[0])
+const rejectReason = ref<string>(ERROR_TYPES[0])
 const rejectNote = ref('')
 const showAllReject = ref(false)
 const allRejectReason = ref('整体质量不达标')
+const submitting = ref(false)
 
 let timer: number | null = null
 
-const speakers = computed(() => Array.from(new Set(task.value.segments.map((s) => s.speaker))).sort())
-const stats = computed(() => segmentStats(task.value.segments, 'qc'))
-const selected = computed(() => task.value.segments.find((s) => s.id === selectedId.value))
+onMounted(async () => {
+  try {
+    const data = await vendorApi.annotation(tid)
+    task.value = {
+      ...toTask(data.task),
+      segments: (data.segments || []).map((s: any) => ({
+        id: s.id,
+        idx: s.idx,
+        start: s.start,
+        end: s.end,
+        speaker: s.speaker,
+        status: s.status === 'draft' || s.status === 'done' ? 'passed' : s.status,
+        text: s.text,
+        qcNote: s.qcNote || '',
+        easy: Boolean(s.easy)
+      }))
+    }
+    qcNode.value = data.task?.qcNode || '质检节点 A'
+  } catch (e) {
+    toast((e as Error).message || '质检数据加载失败', 'err')
+  }
+  selectedId.value = task.value?.segments[0]?.id ?? null
+})
+
+const speakers = computed(() => Array.from(new Set((task.value?.segments || []).map((s) => s.speaker))).sort())
+const stats = computed(() => segmentStats(task.value?.segments || [], 'qc'))
+const selected = computed(() => task.value?.segments.find((s) => s.id === selectedId.value))
 
 const list = computed(() => {
-  let rows = task.value.segments
+  let rows = task.value?.segments || []
   if (filter.value === 'pending') rows = rows.filter((s) => s.status === 'pending')
   if (filter.value === 'rejected') rows = rows.filter((s) => s.status === 'rejected')
   if (speakerFilter.value !== '全部说话人') rows = rows.filter((s) => s.speaker === speakerFilter.value)
@@ -43,32 +72,47 @@ const list = computed(() => {
 
 function select(id: number) {
   selectedId.value = id
-  const s = task.value.segments.find((x) => x.id === id)
+  const s = task.value?.segments.find((x) => x.id === id)
   if (s) playhead.value = s.start
 }
 
-function pass(seg: Segment) {
+async function pass(seg: Segment) {
+  try {
+    await vendorApi.segmentQc(seg.id, { result: 'passed' })
+  } catch (e) {
+    toast((e as Error).message || '操作失败', 'err')
+    return
+  }
   seg.status = 'passed'
   seg.qcNote = ''
   toast(`#${seg.idx} 已通过`, 'ok')
 }
 
-function askReject(seg: Segment) {
+async function askReject(seg: Segment) {
   rejectTarget.value = seg
-  rejectReason.value = invalidReasons[0]
+  rejectReason.value = ERROR_TYPES[0]
   rejectNote.value = ''
 }
 
-function confirmReject() {
+async function confirmReject() {
   const seg = rejectTarget.value
   if (!seg) return
+  const reason = rejectReason.value
+  const note = rejectNote.value
+  try {
+    await vendorApi.segmentQc(seg.id, { result: 'rejected', reason, comment: note })
+  } catch (e) {
+    toast((e as Error).message || '操作失败', 'err')
+    return
+  }
   seg.status = 'rejected'
-  seg.qcNote = `${rejectReason.value}${rejectNote.value ? ' · ' + rejectNote.value : ''}`
+  seg.qcNote = `${reason}${note ? ' · ' + note : ''}`
   rejectTarget.value = null
   toast(`#${seg.idx} 已拒绝：${seg.qcNote}`, 'info')
 }
 
 function nextOf(status: Segment['status']) {
+  if (!task.value) return
   const rows = task.value.segments
   const start = rows.findIndex((s) => s.id === selectedId.value)
   const ordered = [...rows.slice(start + 1), ...rows.slice(0, start + 1)]
@@ -77,18 +121,52 @@ function nextOf(status: Segment['status']) {
   else toast(status === 'pending' ? '没有待质检的转写框了' : '没有被拒绝的转写框', 'info')
 }
 
-function submitNode() {
+async function submitNode() {
+  if (!task.value || !stats.value) return
   if (stats.value.pending > 0) {
     toast(`还有 ${stats.value.pending} 框未质检`, 'err')
     return
   }
-  task.value.status = stats.value.rejected > 0 ? '已退回' : '已通过'
+  const rejected = stats.value.rejected > 0
+  submitting.value = true
+  try {
+    await vendorApi.submitQc(tid, {
+      segments: task.value.segments.map((s) => ({
+        id: s.id,
+        result: s.status === 'rejected' ? 'rejected' : 'passed',
+        comment: s.qcNote || ''
+      })),
+      result: rejected ? 'rejected' : 'approved',
+      score: Math.round(((task.value.segments.length - stats.value.rejected) / task.value.segments.length) * 100)
+    })
+  } catch (e) {
+    toast((e as Error).message || '提交失败', 'err')
+    submitting.value = false
+    return
+  }
+  submitting.value = false
+  task.value.status = rejected ? '已退回' : '已通过'
   task.value.qcNode = qcNode.value
-  toast(stats.value.rejected > 0 ? '节点已提交，任务退回返修' : '节点已提交，质检通过', 'ok')
+  toast(rejected ? '节点已提交，任务退回返修' : '节点已提交，质检通过', 'ok')
   setTimeout(() => router.push(`/vendor/project/${pid}/long-audio-review`), 400)
 }
 
-function submitAllReject() {
+async function submitAllReject() {
+  if (!task.value) return
+  submitting.value = true
+  try {
+    await vendorApi.submitQc(tid, {
+      result: 'rejected',
+      scope: 'whole',
+      reason: allRejectReason.value,
+      comment: allRejectReason.value
+    })
+  } catch (e) {
+    toast((e as Error).message || '打回失败', 'err')
+    submitting.value = false
+    return
+  }
+  submitting.value = false
   task.value.status = '已退回'
   task.value.segments.forEach((s) => {
     s.status = 'rejected'
@@ -100,9 +178,11 @@ function submitAllReject() {
 }
 
 function togglePlay() {
+  if (!task.value) return
   if (playing.value) return stop()
   playing.value = true
   timer = window.setInterval(() => {
+    if (!task.value) return
     playhead.value = Math.min(task.value.duration, playhead.value + 0.1 * speed.value)
     if (playhead.value >= task.value.duration) stop()
   }, 100)
@@ -288,7 +368,7 @@ onBeforeUnmount(stop)
       </div>
       <label class="muted" style="font-size: 12px">无效原因</label>
       <select v-model="rejectReason" class="select" style="width: 100%; margin: 6px 0 12px">
-        <option v-for="r in db.invalidReasons" :key="r">{{ r }}</option>
+        <option v-for="r in ERROR_TYPES" :key="r">{{ r }}</option>
       </select>
       <label class="muted" style="font-size: 12px">补充说明</label>
       <textarea v-model="rejectNote" class="textarea" rows="3" style="width: 100%; margin-top: 6px" placeholder="可选，填写具体问题描述"></textarea>

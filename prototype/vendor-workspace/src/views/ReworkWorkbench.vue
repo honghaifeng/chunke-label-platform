@@ -1,18 +1,49 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import { useRoute } from 'vue-router'
+import { computed, onMounted, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import Icon from '@/components/Icon.vue'
+import { vendorApi } from '@/api/vendor'
 import { toast } from '@/composables/toast'
 
 const route = useRoute()
+const router = useRouter()
 const pid = computed(() => Number(route.params.pid))
 
 const keyword = ref('')
 const reason = ref('all')
+const rows = ref<any[]>([])
+const loading = ref(false)
+
+const list = computed(() => rows.value.filter((r) =>
+  (!keyword.value || String(r.taskId).includes(keyword.value.trim())) &&
+  (reason.value === 'all' || r.reason === reason.value)
+))
+
+async function refresh() {
+  loading.value = true
+  try {
+    const { items } = await vendorApi.reworkEvents(pid.value, 'mine')
+    rows.value = items
+  } catch (e) {
+    toast((e as Error).message || '返修任务加载失败', 'err')
+  } finally {
+    loading.value = false
+  }
+}
 
 function continuous() {
-  toast('当前没有分配给你的待返修任务', 'info')
+  if (!list.value.length) {
+    toast('当前没有分配给你的待返修任务', 'info')
+    return
+  }
+  open(list.value[0].taskId)
 }
+
+function open(tid: number) {
+  router.push(`/vendor/project/${pid.value}/long-audio/annotate/${tid}`)
+}
+
+onMounted(refresh)
 </script>
 
 <template>
@@ -28,11 +59,11 @@ function continuous() {
           <Icon name="search" :size="14" color="#8a919f" />
           <input v-model="keyword" placeholder="按任务 ID 搜索" />
         </div>
-        <div class="rw-sel">
-          <span>{{ reason }}</span>
+        <div class="rw-sel" @click="reason = reason === 'all' ? '其他' : 'all'">
+          <span>{{ reason === 'all' ? '全部原因' : reason }}</span>
           <Icon name="caretUpDown" :size="13" color="#8a919f" />
         </div>
-        <button class="btn rw-refresh" @click="toast('已刷新', 'info')"><Icon name="refresh" :size="13" />刷新</button>
+        <button class="btn rw-refresh" :disabled="loading" @click="refresh"><Icon name="refresh" :size="13" />刷新</button>
         <button class="btn primary rw-primary" @click="continuous"><Icon name="play" :size="12" color="#fff" />连续返修</button>
       </div>
 
@@ -49,15 +80,25 @@ function continuous() {
             </tr>
           </thead>
           <tbody>
-            <tr>
+            <tr v-if="!list.length">
               <td colspan="6" class="rw-empty">当前没有待返修任务</td>
+            </tr>
+            <tr v-for="r in list" :key="r.taskId">
+              <td><a class="rw-link" @click="open(r.taskId)">#{{ r.taskId }}</a></td>
+              <td>{{ r.method }}</td>
+              <td>{{ r.source }}</td>
+              <td>{{ r.reason }}</td>
+              <td>{{ r.times }} 次 · {{ r.status }}</td>
+              <td style="text-align: right">
+                <button class="btn sm ghost" @click="open(r.taskId)">去返修</button>
+              </td>
             </tr>
           </tbody>
         </table>
       </div>
 
       <div class="rw-foot">
-        <span>共 0 条</span>
+        <span>共 {{ list.length }} 条</span>
         <div class="spacer"></div>
         <button class="page-btn" disabled>上一页</button>
         <span class="pg">1 / 1</span>
@@ -90,6 +131,9 @@ function continuous() {
   color: #111827; text-align: left; white-space: nowrap;
 }
 .rw-table td { padding: 0 8px; font-size: 14px; color: #1e293b; }
+.rw-table tbody td { height: 44px; }
+.rw-link { color: #111827; font-weight: 600; cursor: pointer; }
+.rw-link:hover { color: var(--primary); }
 .rw-empty { height: 112px; text-align: center; color: #6b7280; }
 .rw-foot { display: flex; align-items: center; gap: 8px; padding: 18px 0 0; font-size: 14px; color: #6b7280; }
 .rw-foot .spacer, .rw-toolbar .spacer { flex: 1; }

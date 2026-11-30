@@ -1,7 +1,9 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { projectById } from '@/mock'
+import { projectById } from '@/api/state'
+import { loadProject } from '@/api/sync'
+import { toast } from '@/composables/toast'
 import Icon from '@/components/Icon.vue'
 
 const route = useRoute()
@@ -13,6 +15,14 @@ const keyword = ref('')
 const suffix = ref('')
 const hours = ref<number | string>(0)
 const subOrgs = computed(() => project.value?.subOrgs || [])
+
+onMounted(async () => {
+  try {
+    await loadProject(pid.value)
+  } catch (e) {
+    toast((e as Error).message || '项目加载失败', 'err')
+  }
+})
 
 const percent = computed(() => {
   if (!project.value?.targetHours) return 0

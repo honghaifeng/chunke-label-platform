@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { db } from '@/mock'
+import { db } from '@/api/state'
+import { loadProjects } from '@/api/sync'
 import Icon from '@/components/Icon.vue'
 import { toast } from '@/composables/toast'
 
@@ -30,9 +31,22 @@ const stats = computed(() => [
   { label: '本页总目标时长', value: totalPlan.value, unit: 'h', icon: 'hourglass', bg: '#fffbeb', color: '#f59e0b' }
 ])
 
-function refresh() {
-  toast('进度已刷新')
+async function refresh() {
+  try {
+    await loadProjects()
+    toast('进度已刷新')
+  } catch (e) {
+    toast((e as Error).message || '刷新失败', 'err')
+  }
 }
+
+onMounted(async () => {
+  try {
+    await loadProjects()
+  } catch (e) {
+    toast((e as Error).message || '项目加载失败', 'err')
+  }
+})
 
 function detail(id: number) {
   router.push(`/vendor/project/${id}`)

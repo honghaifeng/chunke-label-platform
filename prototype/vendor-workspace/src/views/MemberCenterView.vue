@@ -1,13 +1,19 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import { db } from '@/mock'
+import { computed, onMounted, ref } from 'vue'
+import { db } from '@/api/state'
+import { useSession } from '@/stores/session'
+import { vendorApi } from '@/api/vendor'
+import { loadOrgs, loadOrgMembers } from '@/api/sync'
 import Icon from '@/components/Icon.vue'
 import { toast } from '@/composables/toast'
 
+const session = useSession()
 const treeSelected = ref<'all' | string>('all')
 const tab = ref<'active' | 'disabled'>('active')
 const keyword = ref('')
 const idKeyword = ref('')
+
+const orgName = computed(() => db.orgs.find((o) => o.code === session.orgCode)?.name || '当前组织')
 
 const list = computed(() => {
   let rows = db.members
@@ -21,9 +27,27 @@ const list = computed(() => {
 const activeCount = computed(() => db.members.filter((m) => m.status === '活跃').length)
 const disabledCount = computed(() => db.members.filter((m) => m.status === '停用').length)
 
-function action(name: string, member: string) {
-  toast(`${name}：${member}（演示）`, 'info')
+async function refresh() {
+  try {
+    await Promise.all([loadOrgMembers(), loadOrgs()])
+  } catch (e) {
+    toast((e as Error).message || '成员加载失败', 'err')
+  }
 }
+
+async function toggleStatus(m: any) {
+  const next = m.status === '活跃' ? 'disabled' : 'active'
+  try {
+    await vendorApi.updateOrgMember(m.id, { status: next })
+    toast(next === 'active' ? '已启用成员' : '已停用成员', 'ok')
+    await refresh()
+    tab.value = next === 'active' ? 'active' : 'disabled'
+  } catch (e) {
+    toast((e as Error).message || '操作失败', 'err')
+  }
+}
+
+onMounted(refresh)
 </script>
 
 <template>
@@ -40,19 +64,19 @@ function action(name: string, member: string) {
           <div class="tree-item" :class="{ active: treeSelected === 'all' }" @click="treeSelected = 'all'">
             <span class="tree-icon"><Icon name="users" :size="13" :color="treeSelected === 'all' ? '#1677ff' : '#8a919f'" /></span>
             <span>全部成员</span>
-            <span class="count">(27)</span>
+            <span class="count">({{ db.members.length }})</span>
           </div>
           <div class="tree-item" :class="{ active: treeSelected === 'org' }" style="padding-left: 24px" @click="treeSelected = 'org'">
             <span class="tree-icon"><Icon name="home" :size="13" :color="treeSelected === 'org' ? '#1677ff' : '#8a919f'" /></span>
             <span>杭州春客</span>
-            <span class="count">(27)</span>
+            <span class="count">({{ db.members.length }})</span>
           </div>
         </div>
       </div>
 
       <div class="card right-card">
         <div class="mc-top">
-          <div class="sel-label">选中组织：<b>{{ treeSelected === 'all' ? '全部成员' : '杭州春客' }}</b> <span class="muted">({{ tab === 'active' ? activeCount : disabledCount }})</span></div>
+          <div class="sel-label">选中组织：<b>{{ treeSelected === 'all' ? '全部成员' : orgName }}</b> <span class="muted">({{ tab === 'active' ? activeCount : disabledCount }})</span></div>
           <div class="spacer"></div>
           <div class="search-box">
             <Icon name="search" :size="13" color="#8a919f" />
@@ -89,23 +113,23 @@ function action(name: string, member: string) {
               <td>{{ m.id }}</td>
               <td>{{ m.name }}</td>
               <td class="muted ell" :title="m.phone">{{ m.phone }}</td>
-              <td class="muted ell" title="杭州春客">杭州春客</td>
+              <td class="muted ell" :title="orgName">{{ orgName }}</td>
               <td>{{ m.orgRole }}</td>
               <td class="muted">{{ m.recording }}</td>
               <td><span class="tag green dot">{{ m.status }}</span></td>
               <td class="ops">
-                <button class="btn ghost sm" title="重置密码" @click="action('重置密码', m.name)">
+                <button class="btn ghost sm" :title="m.status === '活跃' ? '停用成员' : '启用成员'" @click="toggleStatus(m)">
                   <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.3">
                     <rect x="3.5" y="7" width="9" height="6.5" rx="1" />
                     <path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" />
                   </svg>
                 </button>
-                <button class="btn ghost sm" title="查看任务" @click="action('查看任务', m.name)">
+                <button class="btn ghost sm" title="查看任务" @click="toast('查看任务：' + m.name, 'info')">
                   <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.3">
                     <path d="M2 4.5h4l1.2 1.5H14v6.5H2z" />
                   </svg>
                 </button>
-                <button class="btn ghost sm" title="成员详情" @click="action('成员详情', m.name)">
+                <button class="btn ghost sm" title="成员详情" @click="toast('成员详情：' + m.name, 'info')">
                   <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.3">
                     <circle cx="8" cy="5.5" r="2.3" />
                     <path d="M3.5 13c.6-2.4 2.3-3.6 4.5-3.6s3.9 1.2 4.5 3.6" />

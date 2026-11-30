@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { db, projectById } from '@/mock'
+import { db, projectById } from '@/api/state'
 import { toast } from '@/composables/toast'
+import { vendorApi } from '@/api/vendor'
+import { loadProjects } from '@/api/sync'
 
 const route = useRoute()
 const pid = computed(() => Number(route.params.pid || 0))
@@ -10,12 +12,33 @@ const project = computed(() => (pid.value ? projectById(pid.value) : undefined))
 
 const selected = ref<number>(pid.value || 0)
 const uploaderAsAnnotator = ref(true)
-const allReasons = [
-  '底噪', '没有人说话', '音频内容不全', '声音听不清', '音频经过特殊处理', '直接读本',
-  '敏感内容', '无声音', '非目标语种', '数据缺失', '多人说话', '唱歌/表演性语言', '错读'
-]
+const allReasons = ref<string[]>([])
 const chosen = ref<string[]>([])
+const canEdit = ref(false)
 const activeProject = computed(() => projectById(selected.value))
+
+async function loadConfig() {
+  if (!selected.value) return
+  try {
+    const data = await vendorApi.projectConfig(selected.value)
+    uploaderAsAnnotator.value = data.uploaderAsAnnotator
+    chosen.value = [...(data.invalidReasons || [])]
+    allReasons.value = data.allReasons || []
+    canEdit.value = Boolean(data.canEdit)
+  } catch (e: any) {
+    toast(e?.message || '项目配置加载失败', 'err')
+  }
+}
+onMounted(async () => {
+  try {
+    await loadProjects()
+  } catch { /* 保留现有列表 */ }
+  if (!selected.value || !db.projects.some((p) => p.id === selected.value)) {
+    selected.value = db.projects[0]?.id || 0
+  }
+  await loadConfig()
+})
+watch(selected, loadConfig)
 
 function toggle(r: string) {
   chosen.value = chosen.value.includes(r) ? chosen.value.filter((x) => x !== r) : [...chosen.value, r]
@@ -23,6 +46,19 @@ function toggle(r: string) {
 function reset() {
   chosen.value = []
   uploaderAsAnnotator.value = true
+}
+async function save() {
+  if (!selected.value) return toast('请先选择项目', 'err')
+  if (!canEdit.value) return toast('仅项目经理和企业管理员可编辑', 'err')
+  try {
+    await vendorApi.saveProjectConfig(selected.value, {
+      uploaderAsAnnotator: uploaderAsAnnotator.value,
+      invalidReasons: chosen.value
+    })
+    toast('项目配置已保存', 'ok')
+  } catch (e: any) {
+    toast(e?.message || '保存失败', 'err')
+  }
 }
 </script>
 
@@ -77,7 +113,7 @@ function reset() {
       </div>
       <div class="actions">
         <button class="btn" @click="reset">重置</button>
-        <button class="btn primary" @click="toast(selected ? '项目配置已保存（演示）' : '请先选择项目', selected ? 'ok' : 'err')">保存配置</button>
+        <button class="btn primary" @click="save">保存配置</button>
       </div>
     </section>
   </div>

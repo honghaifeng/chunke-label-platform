@@ -1,0 +1,150 @@
+/* 供应商工作台接口封装，字段与后端 /api/vendor 的 camelCase 输出一致。 */
+import { http } from './client'
+
+export interface ApiUser { id: number; username: string; name: string; role: string; roleLabel?: string }
+
+export interface OverviewResp {
+  user: ApiUser
+  tenant: { id: number; code: string; name: string } | null
+  org: { id: number; code: string; name: string; type: string } | null
+  counts: { projects: number; myTasks: number; toReview: number; toAccept: number }
+}
+
+export interface OrgItem {
+  id: number; code: string; name: string; type: string; vendor: boolean; role: string; members: number
+}
+
+export const vendorApi = {
+  overview: () => http.get<OverviewResp>('/api/vendor/overview'),
+  orgs: () => http.get<{ orgs: OrgItem[] }>('/api/vendor/orgs'),
+
+  projects: (status = '') => http.get<{ projects: any[] }>(`/api/vendor/projects${status ? `?status=${status}` : ''}`),
+  project: (pid: number) => http.get<{ project: any }>(`/api/vendor/projects/${pid}`),
+  projectTasks: (pid: number, scope = '', status = '') => {
+    const q = new URLSearchParams()
+    if (scope) q.set('scope', scope)
+    if (status) q.set('status', status)
+    const s = q.toString()
+    return http.get<{ tasks: any[] }>(`/api/vendor/projects/${pid}/tasks${s ? `?${s}` : ''}`)
+  },
+
+  claim: (tid: number) => http.post<{ ok: boolean; task: any }>(`/api/vendor/tasks/${tid}/claim`),
+  annotation: (tid: number) =>
+    http.get<{ task: any; annotation: any; segments: any[] }>(`/api/vendor/tasks/${tid}/annotation`),
+  saveAnnotation: (tid: number, segments: any[]) =>
+    http.put<{ ok: boolean; annotationId: number; savedAt: string; segments: any[] }>(
+      `/api/vendor/tasks/${tid}/annotation`, { segments }
+    ),
+  submitAnnotation: (tid: number, segments: any[]) =>
+    http.post<{ ok: boolean; status: string; statusLabel: string }>(
+      `/api/vendor/tasks/${tid}/annotation/submit`, { segments }
+    ),
+
+  qcQueue: (pid: number) => http.get<{ tasks: any[] }>(`/api/vendor/projects/${pid}/qc-queue`),
+  segmentQc: (sid: number, body: { result: string; reason?: string; comment?: string }) =>
+    http.post<{ ok: boolean; segment: any }>(`/api/vendor/segments/${sid}/qc`, body),
+  submitQc: (tid: number, body: any) =>
+    http.post<{ ok: boolean; result: string; status: string; statusLabel: string }>(
+      `/api/vendor/tasks/${tid}/qc/submit`, body
+    ),
+
+  reworkEvents: (pid: number, scope = '', reason = '') => {
+    const q = new URLSearchParams()
+    if (scope) q.set('scope', scope)
+    if (reason) q.set('reason', reason)
+    const s = q.toString()
+    return http.get<{ items: any[] }>(`/api/vendor/projects/${pid}/rework-events${s ? `?${s}` : ''}`)
+  },
+  assignRework: (tid: number, annotatorId: number) =>
+    http.post<{ ok: boolean }>(`/api/vendor/rework/${tid}/assign`, { annotatorId }),
+
+  deliveries: (pid: number) =>
+    http.get<{ batches: any[]; nodes: any[] }>(`/api/vendor/projects/${pid}/deliveries`),
+  createBatch: (pid: number, body: any) =>
+    http.post<{ ok: boolean; id: number; code: string }>(`/api/vendor/projects/${pid}/deliveries/batches`, body),
+  createNode: (pid: number, body: any) =>
+    http.post<{ ok: boolean; id: number }>(`/api/vendor/projects/${pid}/deliveries/nodes`, body),
+  submitBatch: (bid: number) =>
+    http.post<{ ok: boolean; status: string; statusLabel: string }>(`/api/vendor/delivery-batches/${bid}/submit`),
+  acceptBatch: (bid: number, body: { result: string; score?: number; comment?: string }) =>
+    http.post<{ ok: boolean; status: string; statusLabel: string }>(`/api/vendor/deliveries/${bid}/accept`, body),
+
+  projectMembers: (pid: number) => http.get<{ members: any[] }>(`/api/vendor/projects/${pid}/members`),
+  addProjectMember: (pid: number, body: { userId?: number; username?: string; role: string }) =>
+    http.post<{ ok: boolean; userId: number }>(`/api/vendor/projects/${pid}/members`, body),
+  updateProjectMember: (pid: number, uid: number, role: string) =>
+    http.patch<{ ok: boolean }>(`/api/vendor/projects/${pid}/members/${uid}`, { role }),
+  removeProjectMember: (pid: number, uid: number) =>
+    http.del<{ ok: boolean }>(`/api/vendor/projects/${pid}/members/${uid}`),
+
+  orgMembers: (keyword = '') =>
+    http.get<{ members: any[] }>(`/api/vendor/org/members${keyword ? `?keyword=${encodeURIComponent(keyword)}` : ''}`),
+  createOrgMember: (body: any) => http.post<{ ok: boolean; id: number; defaultPassword: string | null }>('/api/vendor/org/members', body),
+  updateOrgMember: (uid: number, body: any) => http.patch<{ ok: boolean }>(`/api/vendor/org/members/${uid}`, body),
+  deleteOrgMember: (uid: number) => http.del<{ ok: boolean }>(`/api/vendor/org/members/${uid}`),
+
+  invitations: (params: { status?: string; mode?: string } = {}) => {
+    const q = new URLSearchParams()
+    if (params.status) q.set('status', params.status)
+    if (params.mode) q.set('mode', params.mode)
+    const s = q.toString()
+    return http.get<{ invitations: any[] }>(`/api/vendor/org/invitations${s ? `?${s}` : ''}`)
+  },
+  createInvitation: (body: any) => http.post<{ ok: boolean; invitation: any }>('/api/vendor/org/invitations', body),
+  decideInvitation: (iid: number, result: 'approved' | 'rejected') =>
+    http.post<{ ok: boolean; status: string }>(`/api/vendor/invitations/${iid}/decide`, { result }),
+
+  permissions: () => http.get<{ roles: string[]; permissions: any[] }>('/api/vendor/permissions'),
+  savePermissions: (updates: { role: string; code: string; allowed: boolean }[]) =>
+    http.put<{ ok: boolean }>('/api/vendor/permissions', { updates }),
+
+  stats: (pid: number) => http.get<any>(`/api/vendor/projects/${pid}/stats`),
+
+  // ---- P2：统计 / 错题 / 配置 / 考试 / 台本评审 ----
+  myStats: (params: { projectId?: number; role?: string } = {}) => {
+    const q = new URLSearchParams()
+    if (params.projectId) q.set('project_id', String(params.projectId))
+    if (params.role) q.set('role', params.role)
+    const s = q.toString()
+    return http.get<any>(`/api/vendor/stats/my${s ? `?${s}` : ''}`)
+  },
+  orgStats: (params: { projectId?: number; role?: string } = {}) => {
+    const q = new URLSearchParams()
+    if (params.projectId) q.set('project_id', String(params.projectId))
+    if (params.role) q.set('role', params.role)
+    const s = q.toString()
+    return http.get<any>(`/api/vendor/stats/org${s ? `?${s}` : ''}`)
+  },
+  quality: (pid: number) => http.get<any>(`/api/vendor/projects/${pid}/quality`),
+  mistakes: (params: { scope?: string; role?: string; projectId?: number } = {}) => {
+    const q = new URLSearchParams()
+    if (params.scope) q.set('scope', params.scope)
+    if (params.role) q.set('role', params.role)
+    if (params.projectId) q.set('project_id', String(params.projectId))
+    const s = q.toString()
+    return http.get<{ items: any[]; byType: any[]; total: number; learnedCount: number }>(
+      `/api/vendor/mistakes${s ? `?${s}` : ''}`
+    )
+  },
+  learnMistake: (qid: number, learned = true) =>
+    http.post<{ ok: boolean; id: number; status: string; learned?: boolean }>(`/api/vendor/mistakes/${qid}/learn`, { learned }),
+
+  projectConfig: (pid: number) => http.get<any>(`/api/vendor/projects/${pid}/config`),
+  saveProjectConfig: (pid: number, body: { uploaderAsAnnotator: boolean; invalidReasons: string[] }) =>
+    http.put<{ ok: boolean }>(`/api/vendor/projects/${pid}/config`, body),
+
+  exam: (pid: number) => http.get<any>(`/api/vendor/projects/${pid}/exam`),
+  submitExam: (pid: number, body: { paperId: number; answers: number[] }) =>
+    http.post<any>(`/api/vendor/projects/${pid}/exam/submit`, body),
+
+  scriptReviews: (projectId = 0) =>
+    http.get<any>(`/api/vendor/script-reviews${projectId ? `?project_id=${projectId}` : ''}`),
+  assignScript: (projectId = 0) =>
+    http.post<any>(`/api/vendor/script-reviews/assign${projectId ? `?project_id=${projectId}` : ''}`),
+  decideScript: (sid: number, result: 'approved' | 'rejected', comment = '') =>
+    http.post<{ ok: boolean }>(`/api/vendor/script-reviews/${sid}/decide`, { result, comment }),
+
+  preferences: () => http.get<{ preferences: any }>('/api/preferences'),
+  savePreferences: (preferences: any) =>
+    http.put<{ ok: boolean; preferences: any }>('/api/preferences', { preferences })
+}

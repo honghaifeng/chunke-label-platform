@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import Icon from '@/components/Icon.vue'
 import StatTile from '@/components/stats/StatTile.vue'
@@ -7,7 +7,13 @@ import TrendChart from '@/components/stats/TrendChart.vue'
 import FunnelRows from '@/components/stats/FunnelRows.vue'
 import { toast } from '@/composables/toast'
 import { downloadCsv } from '@/composables/download'
+import { db } from '@/api/state'
+import { vendorApi } from '@/api/vendor'
+import { loadProjects } from '@/api/sync'
 
+const route = useRoute()
+const pid = ref<number>(Number(route.params.pid) || 0)
+const data = ref<any>(null)
 const scope = ref<'total' | 'range'>('total')
 const group = ref<'all' | 'project'>('all')
 const personScope = ref('all')
@@ -16,82 +22,80 @@ const includeHoliday = ref(true)
 const personTab = ref<'ann' | 'qc'>(useRoute().query.person === 'qc' ? 'qc' : 'ann')
 const sortBy = ref(personTab.value === 'ann' ? '标注提交时长' : '质检提交时长')
 
-const cards = [
-  { label: '总上传时长', value: '4h 8m', sub: '录音 63 条（含切片失败与作废）' },
-  { label: '有效上传时长', value: '4h 8m', sub: '有效录音 63 条 · 占 100%' },
-  { label: '标注提交时长', value: '2h 31m', sub: '完成率 61%' },
-  { label: '标注有效时长', value: '1h 37m', sub: '有效率 64%' },
-  { label: '验收有效时长', value: '44m 14s', sub: '验收有效率 100%' }
-]
+function fmt(sec: number) {
+  const n = Math.max(0, Math.round(Number(sec) || 0))
+  const h = Math.floor(n / 3600)
+  const m = Math.floor((n % 3600) / 60)
+  const s = n % 60
+  if (h) return `${h}h ${m}m ${s}s`
+  if (m) return `${m}m ${s}s`
+  return `${s}s`
+}
+async function load() {
+  if (!pid.value) return
+  try {
+    data.value = await vendorApi.quality(pid.value)
+  } catch (e: any) {
+    toast(e?.message || '质效看板加载失败', 'err')
+  }
+}
+onMounted(async () => {
+  try {
+    await loadProjects()
+  } catch { /* 保留现有列表 */ }
+  if (!pid.value || !db.projects.some((p) => p.id === pid.value)) {
+    pid.value = db.projects[0]?.id || 0
+  }
+  await load()
+})
+watch(pid, load)
 
-const funnel = {
-  base: { label: '有效上传时长', count: '63 条', dur: '4h 8m', pct: '100.0%' },
-  groups: [
-    {
-      title: '标注环节',
-      rows: [
-        { label: '标注提交时长', count: '36 条', dur: '2h 31m', pct: '61.0%' },
-        { label: '标注有效时长', count: '24 条', dur: '1h 37m', pct: '39.1%' },
-        { label: '标注通过时长', count: '18 条', dur: '1h 10m', pct: '28.3%' }
-      ]
-    },
-    {
-      title: '质检环节',
-      rows: [
-        { label: '质检提交时长', count: '30 条', dur: '2h 4m', pct: '50.1%' },
-        { label: '质检有效时长', count: '30 条', dur: '2h 4m', pct: '50.1%' },
-        { label: '质检通过时长', count: '16 条', dur: '41m 10s', pct: '16.6%' }
-      ]
-    },
-    {
-      title: '验收环节',
-      rows: [
-        { label: '验收提交时长', count: '17 条', dur: '44m 14s', pct: '17.8%' },
-        { label: '验收有效时长', count: '17 条', dur: '44m 14s', pct: '17.8%' }
-      ]
-    }
-  ]
+const cards = computed(() => (data.value?.cards || []).map((c: any) => ({
+  label: c.label,
+  value: `${c.value}h`,
+  sub: c.sub
+})))
+
+const funnel = computed(() => {
+  const f = data.value?.funnel
+  if (!f) return { base: { label: '有效上传时长', count: '0 条', dur: '0s', pct: '0%' }, groups: [] }
+  return {
+    base: { label: f.base.label, count: `${f.base.count} 条`, dur: `${f.base.hours}h`, pct: `${f.base.pct}%` },
+    groups: (f.groups || []).map((g: any) => ({
+      title: g.title,
+      rows: (g.rows || []).map((r: any) => ({
+        label: r.label,
+        count: `${r.count} 条`,
+        dur: `${r.hours}h`,
+        pct: `${r.pct}%`
+      }))
+    }))
+  }
+})
+
+function metricRows(title: string) {
+  const rows = funnel.value.groups.flatMap((g: any) => g.rows).filter((r: any) => r.label.includes(title))
+  return rows.map((r: any) => ({ label: r.label, value: r.dur, sub: r.count }))
 }
 
-const annMetrics = [
-  { label: '标注提交时长', value: '2h 31m', sub: '36' },
-  { label: '标注有效时长', value: '1h 37m', sub: '24' },
-  { label: '标注通过时长', value: '1h 10m', sub: '18' },
-  { label: '驳回待返工', value: '59m 22s', sub: '' },
-  { label: '人效', value: '7.0', sub: 'min/h' },
-  { label: '标注 CER', value: '—', sub: '样本不足（0 字）' },
-  { label: '标注句准率', value: '—', sub: '样本不足（0 句）' }
-]
-const qcMetrics = [
-  { label: '质检提交时长', value: '2h 4m', sub: '' },
-  { label: '质检有效时长', value: '2h 4m', sub: '' },
-  { label: '质检通过时长', value: '41m 10s', sub: '' },
-  { label: '质检驳回时长', value: '0s', sub: '' },
-  { label: '人效', value: '8.9', sub: 'min/h' },
-  { label: '质检 CER', value: '1.35%', sub: '基于 1.1万 字 · 17 条任务（抽检）' },
-  { label: '质检句准率', value: '—', sub: '样本不足（0 句）' }
-]
+const annMetrics = computed(() => metricRows('标注'))
+const qcMetrics = computed(() => metricRows('质检'))
 
-const trendLabels = ['11-18', '11-19', '11-20', '11-21', '11-22', '11-23', '11-24']
-const trendSeries = [{ name: '有效上传时长', color: '#2563eb', values: [0, 0, 0, 0, 0, 0, 0] }]
+const trendLabels = computed(() => (data.value?.trend || []).map((t: any) => t.label))
+const trendSeries = computed(() => [{
+  name: '上传任务', color: '#2563eb',
+  values: (data.value?.trend || []).map((t: any) => t.seconds)
+}])
 
-const people = computed(() =>
-  personTab.value === 'ann'
-    ? [
-        { rank: 1, name: '泽漆', sec: 3315, text: '55m 15s' },
-        { rank: 2, name: '柠檬', sec: 2070, text: '34m 30s' },
-        { rank: 3, name: '唐舞麟', sec: 1928, text: '32m 8s' },
-        { rank: 4, name: '胡军', sec: 1788, text: '29m 48s' }
-      ]
-    : [
-        { rank: 1, name: '杭州春客', sec: 6660, text: '1h 51m', count: '—' },
-        { rank: 2, name: '胡军', sec: 219, text: '3m 39s', count: '—' },
-        { rank: 3, name: '柠檬', sec: 147, text: '2m 27s', count: '—' },
-        { rank: 4, name: '唐舞麟', sec: 29, text: '29s', count: '—' }
-      ]
-)
-const avg = computed(() => (personTab.value === 'ann' ? 2275 : 1773))
-const maxSec = computed(() => (personTab.value === 'ann' ? 3315 : 6660))
+const people = computed(() => {
+  const list = data.value?.people?.[personTab.value === 'ann' ? 'annotator' : 'reviewer'] || []
+  return list.map((p: any, i: number) => ({ rank: i + 1, name: p.name, sec: p.seconds, text: fmt(p.seconds), count: `${p.tasks} 条` }))
+})
+const avg = computed(() => {
+  const list = people.value
+  return list.length ? Math.round(list.reduce((s: number, p: any) => s + p.sec, 0) / list.length) : 0
+})
+const maxSec = computed(() => Math.max(1, ...people.value.map((p: any) => p.sec)))
 const sortLabel = computed(() => (personTab.value === 'ann' ? '标注提交时长' : '质检提交时长'))
 function switchPersonTab(t: 'ann' | 'qc') {
   personTab.value = t
@@ -101,11 +105,7 @@ function switchPersonTab(t: 'ann' | 'qc') {
 function exportCsv() {
   downloadCsv('供应商质效看板.csv', [
     ['指标', '值', '说明'],
-    ['总上传时长', '4h 8m', '录音 63 条（含切片失败与作废）'],
-    ['有效上传时长', '4h 8m', '有效录音 63 条 · 占 100%'],
-    ['标注提交时长', '2h 31m', '完成率 61%'],
-    ['标注有效时长', '1h 37m', '有效率 64%'],
-    ['验收有效时长', '44m 14s', '验收有效率 100%']
+    ...cards.value.map((c: any) => [c.label, c.value, c.sub])
   ])
   toast('已导出 CSV', 'ok')
 }
@@ -126,13 +126,10 @@ function exportCsv() {
     </div>
 
     <div class="qa-filters">
-      <button class="sp-btn proj-btn" @click="toast('项目范围：全部 3 个项目', 'info')">
-        <Icon name="folder" :size="13" />全部 3 个项目
-        <span class="updown">
-          <Icon name="chevronUp" :size="10" />
-          <Icon name="chevronDown" :size="10" />
-        </span>
-      </button>
+      <select v-model.number="pid" class="person-select" style="min-width: 180px">
+        <option v-if="!db.projects.length" :value="0" disabled>暂无项目</option>
+        <option v-for="p in db.projects" :key="p.id" :value="p.id">{{ p.name }}</option>
+      </select>
       <div class="scope-tabs">
         <button class="scope-pill" :class="{ on: scope === 'total' }" @click="scope = 'total'">总量变动</button>
         <button class="scope-text" :class="{ on: scope === 'range' }" @click="scope = 'range'">范围内变动</button>
@@ -178,7 +175,7 @@ function exportCsv() {
       <div class="sp-panel-hd">
         <h2>标注</h2>
         <span class="spacer"></span>
-        <span class="meta-txt">活跃标注员 4 人</span>
+        <span class="meta-txt">活跃标注员 {{ (data?.people?.annotator || []).length }} 人</span>
       </div>
       <div class="sp-tiles metric-tiles">
         <StatTile v-for="m in annMetrics" :key="m.label" :label="m.label" :value="m.value" :sub="m.sub" variant="tile" tip />
@@ -190,7 +187,7 @@ function exportCsv() {
         <h2>质检</h2>
         <span class="live-tag">抽检</span>
         <span class="spacer"></span>
-        <span class="meta-txt">质检员 4 人</span>
+        <span class="meta-txt">质检员 {{ (data?.people?.reviewer || []).length }} 人</span>
       </div>
       <div class="sp-tiles metric-tiles">
         <StatTile v-for="m in qcMetrics" :key="m.label" :label="m.label" :value="m.value" :sub="m.sub" variant="tile" tip />

@@ -31,7 +31,7 @@ function reset() {
         挂起任务管理
       </h1>
       <span class="sub">查看并管理所有挂起中的标注任务，支持再分配与无效化操作</span>
-      <button class="refresh-btn" title="刷新" @click="toast('已刷新', 'success')">
+      <button class="refresh-btn" title="刷新" @click="toast('已刷新', 'ok')">
         <Icon name="refresh" :size="17" color="#6b7280" />
       </button>
     </div>

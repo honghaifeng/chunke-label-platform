@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import { db } from '@/mock'
+import { computed, onMounted, ref } from 'vue'
+import { db } from '@/api/state'
+import { loadOrgs } from '@/api/sync'
 import Modal from '@/components/Modal.vue'
 import Icon from '@/components/Icon.vue'
 import { toast } from '@/composables/toast'
@@ -8,12 +9,22 @@ import { toast } from '@/composables/toast'
 const tab = ref<'tree' | 'invite'>('tree')
 const showCreate = ref(false)
 const subName = ref('')
-const subOrgs = ref([{ name: '杭州春客', level: 1, members: 27 }])
-const selected = ref('杭州春客')
+const subOrgs = ref<{ name: string; level: number; members: number }[]>([])
+const selected = ref('')
+
+onMounted(async () => {
+  try {
+    await loadOrgs()
+    subOrgs.value = db.orgs.map((o, i) => ({ name: o.name, level: i === 0 ? 1 : 2, members: o.members }))
+    selected.value = subOrgs.value[0]?.name || ''
+  } catch {
+    subOrgs.value = []
+  }
+})
 const showInvite = ref(false)
 const inviteLink = ref('https://ding-tag.dingtalk.com/invite/sub-org/demo-8f3a')
 
-const current = computed(() => subOrgs.value.find((s) => s.name === selected.value) || subOrgs.value[0])
+const current = computed(() => subOrgs.value.find((s) => s.name === selected.value) || subOrgs.value[0] || { name: '—', level: 0, members: 0 })
 const orgMembers = computed(() => db.members)
 
 function create() {

@@ -1,32 +1,46 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import { db } from '@/mock'
+import { computed, onMounted, ref } from 'vue'
+import { useRoute } from 'vue-router'
+import { db } from '@/api/state'
+import { loadProjectTasks } from '@/api/sync'
+import { toast } from '@/composables/toast'
 import Icon from '@/components/Icon.vue'
 
+const route = useRoute()
+const pid = computed(() => Number(route.params.pid || 0))
 const tab = ref<'annotate' | 'qc'>('annotate')
 const page = ref(1)
-const members = [
-  { name: '泽漆', roles: ['标注员', '质检员'] },
-  { name: '唐舞麟', roles: ['标注员', '质检员'] },
-  { name: '柠檬', roles: ['标注员', '质检员'] },
-  { name: '胡军', roles: ['标注员', '质检员'] }
-]
-const activeMember = ref('泽漆')
+const activeMember = ref('')
+
+const members = computed(() => {
+  const names = Array.from(new Set(db.tasks.map((t) => t.assignee).filter(Boolean)))
+  return names.map((name) => ({ name, roles: ['标注员', '质检员'] }))
+})
 
 const rows = computed(() =>
-  db.tasks.filter((t) => t.assignee === activeMember.value).slice(0, 5)
+  db.tasks
+    .filter((t) => t.projectId === pid.value && (!activeMember.value || t.assignee === activeMember.value))
+    .slice(0, 20)
 )
 
-function versionOf(id: number) {
-  return id === 11074116 ? 13 : 1 + (id % 3)
+onMounted(async () => {
+  try {
+    await loadProjectTasks(pid.value)
+    activeMember.value = members.value[0]?.name || ''
+  } catch (e) {
+    toast((e as Error).message || '明细数据加载失败', 'err')
+  }
+})
+
+function versionOf(t: { reworkCount?: number }) {
+  return 1 + (t.reworkCount || 0)
 }
-function spentOf(id: number, duration: number) {
-  if (id === 11074116) return '118m50s'
+function spentOf(duration: number) {
   const m = Math.floor(duration / 60)
-  return `${m}m${duration % 60}s`
+  return `${m}m${Math.floor(duration % 60)}s`
 }
-function annotatedAt(id: number) {
-  return id === 11074116 ? '2026年11月14日 20:09' : '2026年11月14日 20:09'
+function annotatedAt(t: { submittedAt?: string; updatedAt?: string }) {
+  return t.submittedAt || t.updatedAt || '—'
 }
 </script>
 
@@ -43,7 +57,7 @@ function annotatedAt(id: number) {
           <Icon name="search" :size="14" color="#9ca3af" />
           <input placeholder="搜索成员" />
         </div>
-        <div class="member-count">共 4 名成员</div>
+        <div class="member-count">共 {{ members.length }} 名成员</div>
         <div class="member-list">
           <button
             v-for="m in members"
@@ -63,7 +77,7 @@ function annotatedAt(id: number) {
           </button>
         </div>
         <div class="left-pager">
-          <span class="muted">第 1/1 页 · 共 4 条</span>
+          <span class="muted">第 1/1 页 · 共 {{ members.length }} 条</span>
           <div class="spacer"></div>
           <button class="page-btn" disabled>上一页</button>
           <button class="page-btn" disabled>下一页</button>
@@ -92,9 +106,9 @@ function annotatedAt(id: number) {
                 <td><span class="status-done">已质检</span></td>
                 <td>{{ t.segments.length }}</td>
                 <td>{{ t.segments.length }}</td>
-                <td>{{ versionOf(t.id) }}</td>
-                <td>{{ spentOf(t.id, t.duration) }}</td>
-                <td class="muted">{{ annotatedAt(t.id) }}</td>
+                <td>{{ versionOf(t) }}</td>
+                <td>{{ spentOf(t.duration) }}</td>
+                <td class="muted">{{ annotatedAt(t) }}</td>
                 <td class="muted">{{ t.updatedAt || '—' }}</td>
               </tr>
             </tbody>

@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import type { Segment } from '@/mock/types'
-import { mulberry32 } from '@/mock/data'
-import { fmtTime } from '@/mock'
+import type { Segment } from '@/api/types'
+import { mulberry32 } from '@/utils/format'
+import { fmtTime } from '@/api/state'
 
 const props = withDefaults(
   defineProps<{

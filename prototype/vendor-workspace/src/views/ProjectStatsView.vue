@@ -1,90 +1,204 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import Icon from '@/components/Icon.vue'
 import StatTile from '@/components/stats/StatTile.vue'
 import TrendChart from '@/components/stats/TrendChart.vue'
 import { toast } from '@/composables/toast'
 import { downloadCsv } from '@/composables/download'
+import { db } from '@/api/state'
+import { vendorApi } from '@/api/vendor'
+import { loadProjects } from '@/api/sync'
 
 const route = useRoute()
 const mode = ref<'realtime' | 'history'>(route.query.mode === 'history' ? 'history' : 'realtime')
 const preset = ref<'7' | '30'>(mode.value === 'history' ? '30' : '7')
-const from = ref(mode.value === 'history' ? '2026-10-27' : '2026-11-19')
-const to = ref('2026-11-25')
+const from = ref('')
+const to = ref('')
+const selected = ref<number>(Number(route.params.pid) || 0)
+const stats = ref<any>(null)
+const tasks = ref<any[]>([])
+const loading = ref(false)
 
-function pickRange(days: '7' | '30') {
-  preset.value = days
-  from.value = days === '7' ? '2026-11-19' : '2026-10-27'
-  to.value = '2026-11-25'
+function fmt(sec: number) {
+  const n = Math.max(0, Math.round(Number(sec) || 0))
+  const h = Math.floor(n / 3600)
+  const m = Math.floor((n % 3600) / 60)
+  const s = n % 60
+  if (h) return `${h}h ${m}m ${s}s`
+  if (m) return `${m}m ${s}s`
+  return `${s}s`
+}
+function pct(a: number, b: number) {
+  return b ? Math.round((a / b) * 1000) / 10 : 0
+}
+function days(n: number) {
+  const out: string[] = []
+  const now = new Date()
+  for (let i = n - 1; i >= 0; i -= 1) {
+    const d = new Date(now.getTime() - i * 86400000)
+    out.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`)
+  }
+  return out
+}
+function syncRange(n: number) {
+  const list = days(n)
+  from.value = list[0]
+  to.value = list[list.length - 1]
+}
+
+function pickRange(p: '7' | '30' | 7 | 30) {
+  const key = String(p) as '7' | '30'
+  preset.value = key
+  syncRange(p === '7' ? 7 : 30)
 }
 
 function switchMode(m: 'realtime' | 'history') {
   mode.value = m
-  pickRange(m === 'history' ? '30' : '7')
+  pickRange(m === 'history' ? 30 : 7)
 }
 
-const realtimeFeatured = [
-  { label: '任务总数', value: '0', icon: 'listTodo', tone: 'blue' as const },
-  { label: '总时长', value: '—', icon: 'clock', tone: 'gray' as const },
-  { label: '有效任务', value: '0', icon: 'checkCircle', tone: 'gray' as const, sub: '有效占比 0.0%' },
-  { label: '有效时长', value: '—', icon: 'timer', tone: 'gray' as const }
-]
-const realtimeCompact = [
-  { label: '标注耗时', value: '—', icon: 'penTool', tone: 'gray' as const },
-  { label: '质检耗时', value: '—', icon: 'shield', tone: 'gray' as const }
-]
-const accuracy = [
-  { label: '最终版句准率', value: '100.00%', count: '90 / 90' },
-  { label: '提交版句准率', value: '100.00%', count: '86 / 86' },
-  { label: '长音频规则（>60字）', value: '100.00%', count: '17 / 17' },
-  { label: '短音频规则（≤60字）', value: '100.00%', count: '73 / 73' }
-]
+async function load() {
+  const pid = selected.value || db.projects[0]?.id
+  if (!pid) return
+  selected.value = pid
+  loading.value = true
+  try {
+    const [s, t] = await Promise.all([vendorApi.stats(pid), vendorApi.projectTasks(pid)])
+    stats.value = s
+    tasks.value = t.tasks || []
+  } catch (e: any) {
+    toast(e?.message || '项目统计加载失败', 'err')
+  } finally {
+    loading.value = false
+  }
+}
+onMounted(async () => {
+  syncRange(7)
+  try {
+    await loadProjects()
+  } catch { /* 保留现有列表 */ }
+  if (!selected.value || !db.projects.some((p) => p.id === selected.value)) {
+    selected.value = db.projects[0]?.id || 0
+  }
+  await load()
+})
+watch(selected, load)
 
-const historyFeatured = [
-  { label: '总时长', value: '1h 3m 28s', icon: 'clock', tone: 'blue' as const, sub: '按时长贡献 2 人', subTone: 'green' as const, subPill: true, spark: [500, 500, 500, 500, 3800, 3800, 3800, 3800, 3800, 3800] },
-  { label: '总任务数', value: '5', icon: 'list', tone: 'blue' as const, sub: '已上传 5 批 · 已提交 1' },
-  { label: '已提交任务', value: '1', icon: 'send', tone: 'blue' as const, sub: '占总任务 20.0%' },
-  { label: '完成率', value: '20.0%', icon: 'percent', tone: 'orange' as const, progress: 20 }
-]
-const historyCompact = [
-  { label: '有效时长', value: '12m 11s', icon: 'clock', tone: 'gray' as const },
-  { label: '已提交时长', value: '12m 11s', icon: 'clock', tone: 'gray' as const },
-  { label: '已上传时长', value: '1h 3m 28s', icon: 'clock', tone: 'gray' as const },
-  { label: '上传数', value: '5', icon: 'upload', tone: 'orange' as const },
-  { label: '质检完成数', value: '1', icon: 'checkCircle', tone: 'gray' as const },
-  { label: '质检通过数', value: '1', icon: 'shield', tone: 'gray' as const },
-  { label: '质检驳回数', value: '0', icon: 'xCircle', tone: 'gray' as const },
-  { label: '返工数', value: '0', icon: 'refresh', tone: 'gray' as const },
-  { label: '发布完成数', value: '0', icon: 'checkCircle', tone: 'gray' as const },
-  { label: '任务正确率', value: '100.0%', icon: 'percent', tone: 'gray' as const },
-  { label: '质检通过率', value: '100.0%', icon: 'percent', tone: 'gray' as const },
-  { label: '返工率', value: '0.0%', icon: 'percent', tone: 'gray' as const }
-]
+const realtimeFeatured = computed(() => {
+  const s = stats.value || {}
+  const c = s.counts || {}
+  return [
+    { label: '任务总数', value: String(c.total || 0), icon: 'listTodo', tone: 'blue' as const },
+    { label: '总时长', value: `${s.hours || 0}h`, icon: 'clock', tone: 'gray' as const },
+    { label: '有效任务', value: String(c.done || 0), icon: 'checkCircle', tone: 'gray' as const, sub: `有效占比 ${pct(c.done || 0, c.total || 0)}%` },
+    { label: '有效时长', value: `${s.doneHours || 0}h`, icon: 'timer', tone: 'gray' as const }
+  ]
+})
+const realtimeCompact = computed(() => {
+  const s = stats.value || {}
+  return [
+    { label: '返工任务', value: String(s.reworkTasks || 0), icon: 'refresh', tone: 'gray' as const },
+    { label: '质检通过率', value: `${s.qcPassRate || 0}%`, icon: 'shield', tone: 'gray' as const }
+  ]
+})
+const accuracy = computed(() => {
+  const s = stats.value || {}
+  const value = `${s.segmentPassRate || 0}%`
+  const count = `${s.segmentPassed || 0} / ${s.segmentTotal || 0}`
+  return [
+    { label: '最终版句准率', value, count },
+    { label: '提交版句准率', value, count },
+    { label: '长音频规则（>60字）', value: '—', count: '—' },
+    { label: '短音频规则（≤60字）', value: '—', count: '—' }
+  ]
+})
 
-const chartLabels = ['11/05', '11/06', '11/07', '11/08', '11/09', '11/10', '11/11', '11/12', '11/13', '11/14', '11/15', '11/16', '11/17', '11/18', '11/19', '11/20', '11/21', '11/22', '11/23', '11/24']
-const durationSeries = [
-  { name: '总时长', color: '#2563eb', values: [900, 900, 900, 900, 900, 900, 900, 3808, 3808, 3808, 3808, 3808, 3808, 3808, 3808, 3808, 3808, 3808, 3808, 3808] },
-  { name: '有效时长', color: '#22d3ee', values: [731, 731, 731, 731, 731, 731, 731, 731, 290, 731, 731, 731, 731, 731, 731, 731, 731, 731, 731, 731] }
-]
-const taskSeries = [
-  { name: '总任务数', color: '#2563eb', values: [5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5] },
-  { name: '已提交任务', color: '#06b6d4', values: [0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1] },
-  { name: '质检通过', color: '#f59e0b', values: [0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1] },
-  { name: '返工', color: '#ec4899', values: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }
-]
+const historyFeatured = computed(() => {
+  const s = stats.value || {}
+  const c = s.counts || {}
+  const total = c.total || 0
+  const done = c.done || 0
+  const submitted = (c.submitted || 0) + (c.reviewDone || 0)
+  return [
+    { label: '总时长', value: `${s.hours || 0}h`, icon: 'clock', tone: 'blue' as const, sub: `有效时长 ${s.doneHours || 0}h` },
+    { label: '总任务数', value: String(total), icon: 'list', tone: 'blue' as const, sub: `待领取 ${c.pending || 0} · 标注中 ${c.doing || 0}` },
+    { label: '已提交任务', value: String(submitted), icon: 'send', tone: 'blue' as const, sub: `占总任务 ${pct(submitted, total)}%` },
+    { label: '完成率', value: `${pct(done, total)}%`, icon: 'percent', tone: 'orange' as const, progress: pct(done, total) }
+  ]
+})
+const historyCompact = computed(() => {
+  const s = stats.value || {}
+  const c = s.counts || {}
+  return [
+    { label: '有效时长', value: `${s.doneHours || 0}h`, icon: 'clock', tone: 'gray' as const },
+    { label: '已提交时长', value: '—', icon: 'clock', tone: 'gray' as const },
+    { label: '已上传时长', value: `${s.hours || 0}h`, icon: 'clock', tone: 'gray' as const },
+    { label: '上传数', value: String(c.total || 0), icon: 'upload', tone: 'orange' as const },
+    { label: '质检完成数', value: String(c.reviewDone || 0), icon: 'checkCircle', tone: 'gray' as const },
+    { label: '质检通过数', value: String(c.done || 0), icon: 'shield', tone: 'gray' as const },
+    { label: '质检驳回数', value: String(s.reworkTasks || 0), icon: 'xCircle', tone: 'gray' as const },
+    { label: '返工数', value: String(s.reworkTasks || 0), icon: 'refresh', tone: 'gray' as const },
+    { label: '发布完成数', value: String(c.done || 0), icon: 'checkCircle', tone: 'gray' as const },
+    { label: '任务正确率', value: '—', icon: 'percent', tone: 'gray' as const },
+    { label: '质检通过率', value: `${s.qcPassRate || 0}%`, icon: 'percent', tone: 'gray' as const },
+    { label: '返工率', value: `${s.reworkRate || 0}%`, icon: 'percent', tone: 'gray' as const }
+  ]
+})
+
+const chartLabels = computed(() => days(7).map((d) => d.slice(5)))
+const durationSeries = computed(() => {
+  const list = days(7)
+  const totals = list.map((d) => tasks.value.filter((t) => (t.updatedAt || '').startsWith(d)).reduce((sum, t) => sum + (t.duration || 0), 0))
+  const done = list.map((d) => tasks.value.filter((t) => t.statusKey === 'done' && (t.updatedAt || '').startsWith(d)).reduce((sum, t) => sum + (t.duration || 0), 0))
+  return [
+    { name: '总时长', color: '#2563eb', values: totals },
+    { name: '有效时长', color: '#22d3ee', values: done }
+  ]
+})
+const taskSeries = computed(() => {
+  const list = days(7)
+  const total = list.map((d) => tasks.value.filter((t) => (t.createdAt || '').startsWith(d)).length)
+  const submitted = list.map((d) => tasks.value.filter((t) => (t.submittedAt || '').startsWith(d)).length)
+  const passed = list.map((d) => tasks.value.filter((t) => t.statusKey === 'done' && (t.updatedAt || '').startsWith(d)).length)
+  const rework = list.map((d) => tasks.value.filter((t) => (t.reworkCount || 0) > 0 && (t.updatedAt || '').startsWith(d)).length)
+  return [
+    { name: '总任务数', color: '#2563eb', values: total },
+    { name: '已提交任务', color: '#06b6d4', values: submitted },
+    { name: '质检通过', color: '#f59e0b', values: passed },
+    { name: '返工', color: '#ec4899', values: rework }
+  ]
+})
 
 const rankTab = ref<'time' | 'task'>('time')
-const rankRows = [
-  { rank: 1, name: 'denice', time: '51m 17s', sec: 3077, validTime: '0s', invalidTime: '0s', tasks: 4, rework: 0 },
-  { rank: 2, name: '泽漆', time: '12m 11s', sec: 731, validTime: '0s', invalidTime: '0s', tasks: 1, rework: 0 }
-]
-const rankMax = Math.max(...rankRows.map((r) => r.sec))
+const rankRows = computed(() => {
+  const map = new Map<string, { name: string; sec: number; tasks: number; rework: number }>()
+  for (const t of tasks.value) {
+    const name = t.assignee?.name || '未分配'
+    const cur = map.get(name) || { name, sec: 0, tasks: 0, rework: 0 }
+    cur.sec += t.duration || 0
+    cur.tasks += 1
+    if ((t.reworkCount || 0) > 0) cur.rework += 1
+    map.set(name, cur)
+  }
+  const rows = [...map.values()].sort((a, b) => (rankTab.value === 'time' ? b.sec - a.sec : b.tasks - a.tasks))
+  return rows.map((r, i) => ({
+    rank: i + 1,
+    name: r.name,
+    time: fmt(r.sec),
+    sec: r.sec,
+    validTime: '—',
+    invalidTime: '—',
+    tasks: r.tasks,
+    rework: r.rework
+  }))
+})
+const rankMax = computed(() => Math.max(1, ...rankRows.value.map((r) => r.sec)))
 
 function exportDaily() {
   downloadCsv('项目统计-按日历史明细.csv', [
     ['日期', '任务数', '任务时长', '有效任务', '有效时长', '标注耗时', '质检耗时'],
-    ['2026-11-19', '0', '0s', '0', '0s', '0s', '0s']
+    ...days(7).map((d, i) => [d, String(taskSeries.value[0].values[i]), `${durationSeries.value[0].values[i]}s`, String(taskSeries.value[2].values[i]), `${durationSeries.value[1].values[i]}s`, '—', '—'])
   ])
   toast('已导出按日历史明细', 'ok')
 }
@@ -96,6 +210,10 @@ function exportDaily() {
       <h1>项目统计</h1>
       <span class="sub">查看项目整体进度、趋势与人员表现</span>
       <div class="head-actions project-actions">
+        <select v-model.number="selected" class="select" style="width: 260px; height: 32px">
+          <option v-if="!db.projects.length" :value="0" disabled>暂无项目</option>
+          <option v-for="p in db.projects" :key="p.id" :value="p.id">{{ p.name }}</option>
+        </select>
         <button class="audio-pill" @click="toast('数据模态：音频项目')">
           <span class="badge"><Icon name="sparkle" :size="12" /></span>
           音频项目
@@ -144,10 +262,10 @@ function exportDaily() {
               </thead>
               <tbody>
                 <tr>
-                  <td>#1708003</td>
-                  <td class="right">90</td>
-                  <td class="right">90</td>
-                  <td class="right">100.00%</td>
+                  <td>项目合计</td>
+                  <td class="right">{{ stats?.segmentTotal ?? 0 }}</td>
+                  <td class="right">{{ stats?.segmentPassed ?? 0 }}</td>
+                  <td class="right">{{ stats?.segmentPassRate ?? 0 }}%</td>
                 </tr>
               </tbody>
             </table>

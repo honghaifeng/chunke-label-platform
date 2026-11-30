@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import Icon from '@/components/Icon.vue'
 import StatTile from '@/components/stats/StatTile.vue'
 import TrendChart from '@/components/stats/TrendChart.vue'
 import { toast } from '@/composables/toast'
 import { downloadCsv } from '@/composables/download'
+import { vendorApi } from '@/api/vendor'
 
 const route = useRoute()
 const mode = ref<'realtime' | 'history'>(route.query.mode === 'history' ? 'history' : 'realtime')
@@ -13,67 +14,128 @@ const rank = ref<'annotator' | 'reviewer'>('annotator')
 const rankSort = ref<'time' | 'task'>('time')
 const keyword = ref('')
 const preset = ref<'7' | '30'>(mode.value === 'history' ? '30' : '7')
-const from = ref('2026-11-19')
-const to = ref('2026-11-25')
+const from = ref('')
+const to = ref('')
+const stats = ref<any>(null)
 
-function pickRange(days: '7' | '30') {
-  preset.value = days
-  from.value = days === '7' ? '2026-11-19' : '2026-10-27'
-  to.value = '2026-11-25'
+function fmt(sec: number) {
+  const n = Math.max(0, Math.round(Number(sec) || 0))
+  const h = Math.floor(n / 3600)
+  const m = Math.floor((n % 3600) / 60)
+  const s = n % 60
+  if (h) return `${h}h ${m}m ${s}s`
+  if (m) return `${m}m ${s}s`
+  return `${s}s`
+}
+function pct(a: number, b: number) {
+  return b ? Math.round((a / b) * 1000) / 10 : 0
+}
+function days(n: number) {
+  const out: string[] = []
+  const now = new Date()
+  for (let i = n - 1; i >= 0; i -= 1) {
+    const d = new Date(now.getTime() - i * 86400000)
+    out.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`)
+  }
+  return out
+}
+function pickRange(p: '7' | '30' | 7 | 30) {
+  const key = String(p) as '7' | '30'
+  preset.value = key
+  const list = days(key === '7' ? 7 : 30)
+  from.value = list[0]
+  to.value = list[list.length - 1]
 }
 function switchMode(m: 'realtime' | 'history') {
   mode.value = m
-  pickRange(m === 'realtime' ? '7' : '30')
+  pickRange(m === 'realtime' ? 7 : 30)
 }
+async function load() {
+  try {
+    stats.value = await vendorApi.orgStats({ role: rank.value === 'annotator' ? 'annotator' : 'reviewer' })
+  } catch (e: any) {
+    toast(e?.message || '团队统计加载失败', 'err')
+  }
+}
+onMounted(async () => {
+  pickRange(7)
+  await load()
+})
+watch(rank, load)
 
-const dailyRows = [
-  { date: '2026-11-19', member: '泽漆', tasks: 2, valid: 2, skipped: 0, taskTime: '5m 24s', validTime: '5m 24s', invalidTime: '0s', workTime: '41m 39s' }
-]
+const dailyRows = computed(() =>
+  (stats.value?.ranking || []).map((r: any) => ({
+    date: '累计',
+    member: r.name,
+    tasks: r.tasks,
+    valid: r.done,
+    skipped: 0,
+    taskTime: fmt(r.seconds),
+    validTime: fmt(r.seconds),
+    invalidTime: '0s',
+    workTime: fmt(r.seconds)
+  }))
+)
 
-const featured = [
-  { label: '总时长', value: '4h 8m 46s', icon: 'clock', tone: 'blue' as const, spark: [1600, 1600, 1600, 1600, 1600, 1620] },
-  { label: '总任务数', value: '63', icon: 'list', tone: 'blue' as const, sub: '已上传 63 批 · 已提交 24' },
-  { label: '已提交任务', value: '24', icon: 'send', tone: 'blue' as const, sub: '占总任务 38.1%' },
-  { label: '完成率', value: '38.1%', icon: 'percent', tone: 'orange' as const }
-]
-const compact = [
-  { label: '已提交时长', value: '1h 37m 21s', icon: 'clock', tone: 'gray' as const },
-  { label: '已上传时长', value: '4h 8m 46s', icon: 'clock', tone: 'gray' as const },
-  { label: '质检通过数', value: '16', icon: 'shield', tone: 'gray' as const },
-  { label: '返工数', value: '0', icon: 'refresh', tone: 'gray' as const },
-  { label: '上传数', value: '63', icon: 'upload', tone: 'orange' as const },
-  { label: '质检通过率', value: '100.0%', icon: 'percent', tone: 'gray' as const },
-  { label: '返工率', value: '0.0%', icon: 'percent', tone: 'gray' as const },
-  { label: '活跃标注员', value: '12', icon: 'users', tone: 'green' as const }
-]
+const featured = computed(() => {
+  const t = stats.value?.totals || {}
+  const completed = pct(t.done || 0, t.tasks || 0)
+  return [
+    { label: '总时长', value: fmt(t.seconds), icon: 'clock', tone: 'blue' as const },
+    { label: '总任务数', value: String(t.tasks || 0), icon: 'list', tone: 'blue' as const, sub: `已完成 ${t.done || 0}` },
+    { label: '已完成任务', value: String(t.done || 0), icon: 'send', tone: 'blue' as const, sub: `占总任务 ${completed}%` },
+    { label: '完成率', value: `${completed}%`, icon: 'percent', tone: 'orange' as const }
+  ]
+})
+const compact = computed(() => {
+  const t = stats.value?.totals || {}
+  return [
+    { label: '成员数', value: String(t.members || 0), icon: 'users', tone: 'green' as const },
+    { label: '总时长', value: fmt(t.seconds), icon: 'clock', tone: 'gray' as const },
+    { label: '已完成', value: String(t.done || 0), icon: 'shield', tone: 'gray' as const },
+    { label: '返工数', value: String(t.rework || 0), icon: 'refresh', tone: 'gray' as const },
+    { label: '任务数', value: String(t.tasks || 0), icon: 'upload', tone: 'orange' as const },
+    { label: '返工率', value: `${pct(t.rework || 0, t.tasks || 0)}%`, icon: 'percent', tone: 'gray' as const }
+  ]
+})
 
-const labels = ['11/19', '11/20', '11/21', '11/22', '11/23', '11/24']
-const durationSeries = [{ name: '总时长', color: '#2563eb', values: [14902, 14902, 14902, 14902, 14902, 14926] }]
-const taskSeries = [
-  { name: '总任务数', color: '#2563eb', values: [63, 63, 63, 63, 63, 63] },
-  { name: '已提交任务', color: '#06b6d4', values: [24, 24, 24, 24, 24, 24] },
-  { name: '质检通过', color: '#f59e0b', values: [16, 16, 16, 16, 16, 16] },
-  { name: '返工', color: '#ec4899', values: [0, 0, 0, 0, 0, 0] }
-]
+const labels = computed(() => (stats.value?.trend || []).map((t: any) => t.label))
+const durationSeries = computed(() => [{
+  name: '总时长', color: '#2563eb',
+  values: (stats.value?.trend || []).map((t: any) => t.seconds)
+}])
+const taskSeries = computed(() => {
+  const trend = stats.value?.trend || []
+  return [
+    { name: '总任务数', color: '#2563eb', values: trend.map((t: any) => t.tasks) },
+    { name: '已提交任务', color: '#06b6d4', values: trend.map((t: any) => t.submitted) },
+    { name: '返工', color: '#ec4899', values: trend.map(() => 0) }
+  ]
+})
 
-const rankRows = [
-  { rank: 1, name: 'denice', time: '1h 20m 29s', validTime: '0s', invalidTime: '0s', tasks: 18, submitted: 0, rework: 0 },
-  { rank: 2, name: '泽漆', time: '58m 2s', validTime: '0s', invalidTime: '0s', tasks: 15, submitted: 6, rework: 0 },
-  { rank: 3, name: '柠檬', time: '34m 30s', validTime: '0s', invalidTime: '0s', tasks: 7, submitted: 7, rework: 0 },
-  { rank: 4, name: '唐舞麟', time: '32m 8s', validTime: '0s', invalidTime: '0s', tasks: 8, submitted: 5, rework: 0 },
-  { rank: 5, name: '胡军', time: '29m 48s', validTime: '0s', invalidTime: '0s', tasks: 7, submitted: 6, rework: 0 },
-  { rank: 6, name: '杭州春客', time: '6m 38s', validTime: '0s', invalidTime: '0s', tasks: 5, submitted: 0, rework: 0 }
-]
+const rankRows = computed(() => {
+  const rows = [...(stats.value?.ranking || [])].filter((r: any) => !keyword.value || r.name.includes(keyword.value))
+  rows.sort((a: any, b: any) => (rankSort.value === 'time' ? b.seconds - a.seconds : b.tasks - a.tasks))
+  return rows.map((r: any, i: number) => ({
+    rank: i + 1,
+    name: r.name,
+    time: fmt(r.seconds),
+    validTime: fmt(r.seconds),
+    invalidTime: '0s',
+    tasks: r.tasks,
+    submitted: r.submitted,
+    rework: r.rework
+  }))
+})
 
 function search() {
-  toast(keyword.value ? `未找到「${keyword.value}」相关成员` : '请输入成员姓名')
+  if (!keyword.value) toast('请输入成员姓名')
 }
 function exportDaily() {
-  downloadCsv('团队工作统计-按日历史明细.csv', [
-    ['日期', '成员', '任务数', '有效任务', '跳过数', '任务时长', '有效时长', '无效时长', '工作耗时'],
-    [dailyRows[0].date, dailyRows[0].member, dailyRows[0].tasks, dailyRows[0].valid, dailyRows[0].skipped, dailyRows[0].taskTime, dailyRows[0].validTime, dailyRows[0].invalidTime, dailyRows[0].workTime]
-  ])
-  toast('已导出按日历史明细', 'ok')
+  downloadCsv('团队工作统计.csv',
+    [['成员', '任务数', '有效任务', '任务时长', '有效时长', '工作耗时'],
+      ...dailyRows.value.map((r: any) => [r.member, r.tasks, r.valid, r.taskTime, r.validTime, r.workTime])])
+  toast('已导出团队统计', 'ok')
 }
 </script>
 

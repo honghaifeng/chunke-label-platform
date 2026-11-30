@@ -1,12 +1,24 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import { db } from '@/mock'
+import { computed, onMounted, ref } from 'vue'
+import { db } from '@/api/state'
+import { loadOrgMembers } from '@/api/sync'
 import { toast } from '@/composables/toast'
 import Icon from '@/components/Icon.vue'
 
 const depts = ref<{ name: string; count: number }[]>([])
 const name = ref('')
 const active = ref('')
+
+onMounted(async () => {
+  try {
+    await loadOrgMembers()
+    const names = Array.from(new Set(db.members.map((m) => m.dept).filter(Boolean)))
+    depts.value = names.map((name) => ({ name, count: db.members.filter((m) => m.dept === name).length }))
+    active.value = depts.value[0]?.name || ''
+  } catch {
+    depts.value = []
+  }
+})
 
 const activeMembers = computed(() =>
   active.value ? db.members.filter((m) => m.dept === active.value).slice(0, 10) : []
@@ -18,7 +30,7 @@ function add() {
   if (depts.value.some((d) => d.name === v)) return toast('部门已存在', 'err')
   depts.value.push({ name: v, count: 0 })
   name.value = ''
-  toast('部门已创建（演示）', 'ok')
+  toast('部门已创建（后端部门接口待接入）', 'info')
 }
 </script>
 

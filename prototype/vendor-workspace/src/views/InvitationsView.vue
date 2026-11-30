@@ -1,5 +1,8 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { onMounted, ref } from 'vue'
+import { db } from '@/api/state'
+import { vendorApi } from '@/api/vendor'
+import { loadInvitations } from '@/api/sync'
 import { toast } from '@/composables/toast'
 
 const tab = ref<'link' | 'records'>('link')
@@ -7,12 +10,40 @@ const dept = ref('未指定')
 const policy = ref('自动加入')
 const expire = ref('3 天（默认）')
 const maxUse = ref('')
+const loading = ref(false)
 
-function generate() {
-  const link = `https://ding-tag.dingtalk.com/invite/${Math.random().toString(36).slice(2, 10)}`
-  navigator.clipboard?.writeText(link).catch(() => undefined)
-  toast('邀请链接已生成并复制（演示）', 'ok')
+async function refresh() {
+  try {
+    await loadInvitations()
+  } catch (e) {
+    toast((e as Error).message || '邀请记录加载失败', 'err')
+  }
 }
+
+async function generate() {
+  loading.value = true
+  try {
+    const days = Number((expire.value.match(/\d+/) || ['3'])[0])
+    const resp = await vendorApi.createInvitation({
+      mode: policy.value === '需审批' ? 'approval' : 'direct',
+      role: 'annotator',
+      dept: dept.value === '未指定' ? '' : dept.value,
+      expireDays: days,
+      note: maxUse.value
+    })
+    const link = `${window.location.origin}${resp.invitation.link}`
+    navigator.clipboard?.writeText(link).catch(() => undefined)
+    toast('邀请链接已生成并复制', 'ok')
+    await refresh()
+    tab.value = 'records'
+  } catch (e) {
+    toast((e as Error).message || '生成失败', 'err')
+  } finally {
+    loading.value = false
+  }
+}
+
+onMounted(refresh)
 </script>
 
 <template>
@@ -77,9 +108,20 @@ function generate() {
 
       <div v-else>
         <table class="table">
-          <thead><tr><th>邀请链接</th><th>所属部门</th><th>加入策略</th><th>有效期</th><th>使用次数</th><th>创建时间</th><th>操作</th></tr></thead>
+          <thead><tr><th>邀请链接</th><th>所属部门</th><th>加入策略</th><th>有效期</th><th>使用次数</th><th>创建时间</th><th>状态</th></tr></thead>
+          <tbody>
+            <tr v-for="inv in db.invitations" :key="inv.id">
+              <td class="mono">{{ inv.link }}</td>
+              <td>{{ inv.dept }}</td>
+              <td>{{ inv.modeLabel }}</td>
+              <td>{{ inv.expiresAt || '长期' }}</td>
+              <td>{{ inv.uses }}</td>
+              <td>{{ inv.createdAt }}</td>
+              <td>{{ inv.statusLabel }}</td>
+            </tr>
+          </tbody>
         </table>
-        <div class="empty">
+        <div v-if="!db.invitations.length" class="empty">
           <p class="empty-title">暂无邀请记录</p>
           <p class="empty-sub">生成邀请链接后，使用记录会出现在这里。</p>
         </div>

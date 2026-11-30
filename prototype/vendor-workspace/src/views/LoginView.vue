@@ -6,21 +6,24 @@ import { toast } from '@/composables/toast'
 
 const router = useRouter()
 const session = useSession()
-const account = ref('chunke_001')
-const password = ref('demo123456')
+const account = ref('admin')
+const password = ref('chunke123')
 const loading = ref(false)
 
-function submit() {
+async function submit() {
   if (!account.value.trim()) {
     toast('请输入账号', 'err')
     return
   }
   loading.value = true
-  setTimeout(() => {
-    session.login(account.value.trim())
-    loading.value = false
+  try {
+    await session.login(account.value.trim(), password.value)
     router.push('/orgs')
-  }, 260)
+  } catch (e) {
+    toast((e as Error).message || '登录失败', 'err')
+  } finally {
+    loading.value = false
+  }
 }
 </script>
 
@@ -36,13 +39,13 @@ function submit() {
         <li>质检逐框通过与返修对比</li>
         <li>交付批次与验收节点管理</li>
       </ul>
-      <div class="hint">当前为高保真原型，使用演示数据，不连接真实环境</div>
+      <div class="hint">演示账号 admin / chunke123，登录后读取平台真实数据</div>
     </div>
 
     <div class="login-right">
       <div class="login-card">
         <h2>账号登录</h2>
-        <div class="sub muted">演示账号已预填，直接登录即可</div>
+        <div class="sub muted">演示账号 admin / chunke123 已预填</div>
         <label>账号</label>
         <input v-model="account" class="input" placeholder="请输入手机号 / 账号" @keyup.enter="submit" />
         <label>密码</label>

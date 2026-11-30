@@ -28,18 +28,20 @@
 
 ### 供应商工作台高保真原型（`prototype/vendor-workspace/`）
 
-仓库内另附一套独立的 **Vue 3 + Vite** 前端原型，还原钉钉「ding-tag」标注平台供应商侧（`/vendor/*`）的页面与交互，用于设计评审与客户演示，不依赖本仓库后端：
+仓库内另附一套 **Vue 3 + Vite** 供应商工作台，还原钉钉「ding-tag」标注平台供应商侧（`/vendor/*`）的页面与交互，数据层已对接本仓库后端的 `/api/vendor/*`：
 
 ```bash
+# 先启动本仓库后端（8100），再启动前端（Vite 将 /api、/media 代理到 8100）
+.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8100
 cd prototype/vendor-workspace
 npm install
 npm run dev          # http://127.0.0.1:5173
 ```
 
-- 演示账号：`chunke_001` / `demo123456`（任意密码均可，演示数据）。
+- 演示账号：`admin` / `chunke123`（平台管理员）或 `liuxiao` / `chunke123`（项目经理）。
 - 覆盖长音频拉框标注、质检、返修、交付验收、数据统计、错题与组织管理。
-- 其中 15 个页面已按真实站 1440×1000 DOM 实测逐像素校准。
-- 详细说明见 [prototype/vendor-workspace/README.md](prototype/vendor-workspace/README.md)。
+- 47 个路由页面已无 mock 残留；验收命令 `npm run audit:routes`、`npm run typecheck`、`npm run build`。
+- 进度、差距与遗留项见 [docs/vendor-workspace-roadmap.md](docs/vendor-workspace-roadmap.md)。
 
 ---
 
@@ -714,18 +716,19 @@ python3 scripts/import_datasets.py --root /data/datasets --only all
 
 ### 8.1 供应商工作台高保真原型（可选演示）
 
-`prototype/vendor-workspace/` 是一套独立可运行的 **Vue 3 + Vite + TypeScript + Pinia** 前端原型，用于还原钉钉「ding-tag」标注平台供应商侧（`/vendor/*`）的页面与交互，适合设计评审与客户演示，无需启动 FastAPI 后端。
+`prototype/vendor-workspace/` 是一套 **Vue 3 + Vite + TypeScript + Pinia** 供应商工作台，页面已对接本仓库后端 `/api/vendor/*`，需先启动 FastAPI（8100）。
 
 ```bash
+.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8100
 cd prototype/vendor-workspace
 npm install
 npm run dev          # http://127.0.0.1:5173
 ```
 
-- 演示账号：`chunke_001` / `demo123456`（密码不校验，纯演示）。
-- 覆盖范围：长音频拉框标注、质检、返修、交付验收、数据统计、错题广场、组织与成员管理、各类配置页，共 50+ 页面。
-- 还原精度：15 个核心页面按真实站 1440×1000 DOM 实测逐像素校准（页面头、表格、按钮、分段切换、空态、分页）。
-- 数据说明：全部为内存中的演示数据，刷新即还原；成员、任务、返修/错题/挂起数量与真实演示账号口径一致，不包含任何真实凭据。
+- 演示账号：`admin` / `chunke123`（平台管理员）、`liuxiao` / `chunke123`（项目经理）。
+- 覆盖范围：长音频拉框标注、质检、返修、交付验收、数据统计、错题广场、组织与成员管理、各类配置页，共 47 个路由页面。
+- 数据说明：统一走 `/api/vendor/*` 并持久化到 SQLite；`src/mock` 已删除，`npm run audit:routes` 校验 0 mock 残留。
+- 验收结果与遗留项：见 [docs/vendor-workspace-roadmap.md](docs/vendor-workspace-roadmap.md)。
 - 详细路由清单、目录结构、设计令牌与已知边界见 [prototype/vendor-workspace/README.md](prototype/vendor-workspace/README.md)。
 
 ---

@@ -1,12 +1,15 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { db, projectById } from '@/mock'
+import { db, projectById } from '@/api/state'
+import { loadProjectTasks } from '@/api/sync'
+import { useSession } from '@/stores/session'
 import { toast } from '@/composables/toast'
 import Icon from '@/components/Icon.vue'
 
 const route = useRoute()
 const router = useRouter()
+const session = useSession()
 const pid = computed(() => Number(route.params.pid || 0))
 const project = computed(() => projectById(pid.value))
 const scope = ref<'all' | 'mine'>('all')
@@ -15,40 +18,46 @@ const from = ref('')
 const to = ref('')
 const page = ref(1)
 
-const ids = [2146028, 2146027, 2146026, 2146025, 2041025]
-const names = [
-  '10-15分钟_合并第3批-3.jsonl',
-  '10-15分钟_合并第3批-2.jsonl',
-  '10-15分钟_合并第3批-1.jsonl',
-  '任务_10782811第2批-1.jsonl',
-  '任务_10792318-1.jsonl'
-]
-
 function mmss(sec: number) {
   const m = Math.floor(sec / 60)
   const s = sec % 60
   return `${m}m ${String(s).padStart(2, '0')}s`
 }
 
+function displayName(t: any) {
+  if (t.name) return t.name
+  if (t.mediaUrl) return decodeURIComponent(String(t.mediaUrl).split('/').pop() || '')
+  return `任务_${t.id}.jsonl`
+}
+
 const rows = computed(() =>
   db.tasks
     .filter((t) => t.projectId === pid.value)
+    .filter((t) => (scope.value === 'mine' ? t.assignee === session.user.name : true))
+    .filter((t) => (q.value ? String(t.externalId || t.id).includes(q.value.trim()) : true))
     .slice()
     .sort((a, b) => b.id - a.id)
-    .filter((t) => (q.value ? String(t.id).includes(q.value.trim()) : true))
     .slice(0, 20)
-    .map((t, i) => ({
-      id: ids[i] || ids[0],
-      name: names[i] || names[0],
-      uploader: 'denice',
+    .map((t) => ({
+      id: t.externalId || t.id,
+      name: displayName(t),
+      uploader: t.assignee || '—',
       duration: mmss(t.duration),
-      slices: 1,
-      uploadedAt: i === 4 ? '2026年11月5日 14:24' : i === 2 || i === 3 ? '2026年11月12日 23:10' : '2026年11月12日 23:11'
+      slices: Math.max(1, Math.round((t.progress || 0) / 20)),
+      uploadedAt: t.updatedAt || t.submittedAt || '—'
     }))
 )
 
+onMounted(async () => {
+  try {
+    await loadProjectTasks(pid.value)
+  } catch (e) {
+    toast((e as Error).message || '标注数据加载失败', 'err')
+  }
+})
+
 function fill() {
-  toast('填写录音属性（演示）', 'info')
+  toast('录音属性由标注任务元数据提供，暂不支持在此修改', 'info')
 }
 </script>
 
