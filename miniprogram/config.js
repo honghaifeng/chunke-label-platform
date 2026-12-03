@@ -3,5 +3,5 @@ module.exports = {
   showDemoAccount: true,
   sampleRate: 16000,
   maxDurationSeconds: 60,
-  enablePaymentFeatures: false
+  enablePaymentFeatures: true
 }

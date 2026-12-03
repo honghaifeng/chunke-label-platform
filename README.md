@@ -152,11 +152,11 @@ module.exports = {
   showDemoAccount: true,               // 生产必须改为 false
   sampleRate: 16000,
   maxDurationSeconds: 60,
-  enablePaymentFeatures: false         // 隐藏钱包和提现咨询入口，功能代码保留
+  enablePaymentFeatures: true          // true 显示钱包和提现咨询入口；false 隐藏入口，功能代码保留
 }
 ```
 
-- **支付入口当前默认隐藏**：`enablePaymentFeatures: false` 时，“我的 → 我的钱包”和“客服与提现咨询”不显示，小程序端暂不提供充值提现入口。钱包、独立提现页、支付接口及后端结算代码全部保留；后续完成支付审核与真实验收后，改为 `true` 并重新上传即可恢复。
+- **支付入口开关**：`enablePaymentFeatures: true` 时，“我的 → 我的钱包”和“客服与提现咨询”正常显示，用户可充值、查看流水、发起提现。改为 `false` 时入口隐藏，但钱包、独立提现页、支付接口及后端结算代码全部保留；重新上传即可切换。
 - 本地演示账号：`wangmin` / `chunke123`；开发者工具可关闭域名校验，真机必须配置 `request` 与 `uploadFile` HTTPS 合法域名。
 - 微信一键登录已在 `POST /api/collection/auth/wechat` 实现。服务端需配置 `WX_MINIPROGRAM_APPID` 和 `WX_MINIPROGRAM_SECRET`，未配置时明确返回 503，不伪造微信身份。
 - 录音和定位分别需要麦克风与位置权限；基础库或微信版本不支持对应支付能力时，应先在真机验证再发布。

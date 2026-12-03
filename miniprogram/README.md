@@ -16,7 +16,7 @@
 
 1. **先浏览、后登录**：首页、任务中心默认以游客态展示，不强制授权手机号、头像、昵称；只有用户主动领取任务时才要求登录并补齐资料。
 2. **文案正式、对外可发布**：页面不保留英文装饰占位文案（如 `VOICES OF CHINA`、`PUBLIC TASKS`、`WELCOME BACK` 等），统一使用简体中文品牌语。
-3. **支付入口按需隐藏**：`config.enablePaymentFeatures` 为 `false` 时，小程序端隐藏「我的钱包」与「客服与提现咨询」入口；钱包、提现页面及后端能力代码完整保留，后续改回 `true` 即可恢复。
+3. **支付入口按需开关**：`config.enablePaymentFeatures` 控制「我的钱包」与「客服与提现咨询」入口显示；钱包、提现页面及后端能力代码完整保留，改回 `false` 即可隐藏。
 4. **弱网可靠**：录音先封装为 WAV 保存在本机，上传失败保留原文件，可在「待上传录音」页单条续传或批量重传。
 
 ## 页面清单
@@ -55,14 +55,16 @@ module.exports = {
   showDemoAccount: true,               // 生产必须改为 false
   sampleRate: 16000,
   maxDurationSeconds: 60,
-  enablePaymentFeatures: false         // false 时隐藏钱包与提现咨询入口，代码保留
+  enablePaymentFeatures: true          // true 显示钱包与提现咨询入口；false 隐藏，代码保留
 }
 ```
 
+- `enablePaymentFeatures: true` 时：
+  - 「我的 → 我的钱包」和「客服与提现咨询」正常显示；
+  - 用户可进入钱包查看余额、充值、提现记录，并发起提现申请。
 - `enablePaymentFeatures: false` 时：
-  - 「我的 → 我的钱包」和「客服与提现咨询」不显示；
-  - `pages/wallet/*`、`pages/withdraw/*`、支付相关 JS 与后端接口代码完整保留；
-  - 后续完成微信支付审核与真实验收后，改为 `true` 并重新上传即可恢复入口。
+  - 上述入口隐藏；
+  - `pages/wallet/*`、`pages/withdraw/*`、支付相关 JS 与后端接口代码完整保留，改为 `true` 并重新上传即可恢复。
 
 ## 交互回归测试
 
@@ -81,9 +83,14 @@ node tests/run-tests.js
 
 ## 最近变更
 
-### v1.1.5（当前开发版）
+### v1.1.6（当前开发版）
+
+- **开启充值提现**：`miniprogram/config.js` 中 `enablePaymentFeatures` 设为 `true`，小程序端重新显示「我的钱包」和「客服与提现咨询」入口。
+- **保留隐藏能力**：将开关改回 `false` 即可再次隐藏入口，钱包与提现页面代码不删除。
+
+### v1.1.5
 
 - **文案整改**：移除所有面向用户的英文占位/装饰文案，统一为正式简体中文。
 - **游客体验保留**：首页、任务中心、「我的」页游客态继续可用；公开任务展示真实语料数据。
-- **支付入口继续隐藏**：`enablePaymentFeatures: false` 控制下，小程序端不显示钱包与提现咨询入口。
+- **支付入口隐藏**：`enablePaymentFeatures: false` 控制下，小程序端不显示钱包与提现咨询入口。
 - **交互回归**：14 项小程序交互测试全部通过。

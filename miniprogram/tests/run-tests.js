@@ -385,11 +385,11 @@ function testAvatarAndUpdates() {
 
 function testPaymentEntryVisibility() {
   const config = require('../config')
-  assert.strictEqual(config.enablePaymentFeatures, false)
+  assert.strictEqual(config.enablePaymentFeatures, true)
   const template = require('fs').readFileSync(path.join(root, 'pages/profile/profile.wxml'), 'utf8')
   assert.strictEqual(template.split('wx:if="{{enablePaymentFeatures}}"').length - 1, 2)
   const page = createPage('pages/profile/profile.js')
-  assert.strictEqual(page.data.enablePaymentFeatures, false)
+  assert.strictEqual(page.data.enablePaymentFeatures, true)
   assert(require('fs').existsSync(path.join(root, 'pages/wallet/wallet.js')))
   assert(require('fs').existsSync(path.join(root, 'pages/withdraw/withdraw.js')))
   const login = createPage('pages/login/login.js')
@@ -400,7 +400,7 @@ function testPaymentEntryVisibility() {
       assert(!require('fs').readFileSync(wxmlPath, 'utf8').includes('wx:for="{{['), `${wxmlPath} 不应直接使用数组字面量`)
     }
   }
-  log('支付入口默认隐藏且钱包提现代码完整保留，WXML 无数组字面量渲染')
+  log('支付入口已开启且钱包提现代码完整保留，WXML 无数组字面量渲染')
 }
 
 async function main() {
