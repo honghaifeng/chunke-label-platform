@@ -1,0 +1,52 @@
+<view class="page batch-page" wx:if="{{assignment}}">
+  <view class="batch-hero">
+    <view class="batch-orbit"></view>
+    <view class="batch-hero-content">
+      <view class="batch-kicker">COLLECTION BATCH <text>连续采集</text></view>
+      <view class="batch-title">{{assignment.title}}</view>
+      <view class="batch-number">{{assignment.batchNo}} · {{assignment.region}}</view>
+      <view class="task-tags"><view class="tag">{{assignment.dialect}}</view><view class="tag warm">{{assignment.scenario}}</view></view>
+
+      <view class="progress-summary">
+        <view data-key="approved" bindtap="changeFilter"><text class="summary-value">{{assignment.progress.approved}}</text><text class="summary-label">已通过</text></view>
+        <view data-key="submitted" bindtap="changeFilter"><text class="summary-value">{{assignment.progress.submitted}}</text><text class="summary-label">质检中</text></view>
+        <view data-key="rejected" bindtap="changeFilter"><text class="summary-value">{{assignment.progress.rejected}}</text><text class="summary-label">待返修</text></view>
+        <view data-key="todo" bindtap="changeFilter"><text class="summary-value">{{assignment.progress.pending}}</text><text class="summary-label">待录制</text></view>
+      </view>
+      <view class="batch-progress-track"><view style="width: {{assignment.progress.total ? assignment.progress.approved * 100 / assignment.progress.total : 0}}%"></view></view>
+      <view class="progress-note"><text>共 {{assignment.progress.total}} 条</text><text>质检通过后计入完成</text></view>
+      <button wx:if="{{assignment.nextTaskId}}" class="continue-button" bindtap="continueTask">{{continueText}} <text>→</text></button>
+      <view wx:else class="all-submitted"><text>✓</text> 本套语料已全部提交，可查看质检结果</view>
+    </view>
+  </view>
+
+  <view class="section-title">语料清单 <text class="minor">{{tasks.length}} 条文本</text></view>
+  <scroll-view class="filter-scroll" scroll-x enhanced show-scrollbar="{{false}}">
+    <view class="filters">
+      <view wx:for="{{filters}}" wx:key="key" class="filter {{activeFilter === item.key ? 'active' : ''}}" data-key="{{item.key}}" bindtap="changeFilter">
+        {{item.label}}<text>{{item.count}}</text>
+      </view>
+    </view>
+  </scroll-view>
+
+  <view wx:if="{{visibleTasks.length}}" class="batch-task-list">
+    <view wx:for="{{visibleTasks}}" wx:key="id" class="batch-task-item card pressable" hover-class="pressable-hover" data-id="{{item.id}}" bindtap="openTask">
+      <view class="item-position">{{item.itemPosition}}</view>
+      <view class="item-content">
+        <view class="item-prompt">{{item.promptText}}</view>
+        <view wx:if="{{item.status === 'rejected' && item.recording.reviewComment}}" class="item-comment">{{item.recording.reviewComment}}</view>
+        <view class="item-meta">{{item.scenario}} · 建议 {{item.recommendedSeconds}} 秒</view>
+      </view>
+      <view class="item-side">
+        <view class="task-status status-{{item.status}}">{{item.statusLabel}}</view>
+        <view class="chevron">›</view>
+      </view>
+    </view>
+  </view>
+  <view wx:else class="empty-state card">
+    <view class="empty-symbol">音</view>
+    <view class="empty-title">当前筛选下没有语料</view>
+    <view class="empty-note">切换到其他状态继续查看</view>
+  </view>
+</view>
+<view wx:else class="loading-state">正在整理整套语料…</view>

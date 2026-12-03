@@ -11,10 +11,13 @@ import { toast } from '@/composables/toast'
 const session = useSession()
 const treeSelected = ref<'all' | string>('all')
 const tab = ref<'active' | 'disabled'>('active')
+const scope = ref<'internal' | 'external'>('internal')
 const keyword = ref('')
 const idKeyword = ref('')
 
-const orgName = computed(() => db.orgs.find((o) => o.code === session.orgCode)?.name || '当前组织')
+const orgName = computed(() => scope.value === 'external'
+  ? '外部发音人组'
+  : db.orgs.find((o) => o.code === session.orgCode)?.name || '当前组织')
 
 const list = computed(() => {
   let rows = db.members
@@ -30,10 +33,17 @@ const disabledCount = computed(() => db.members.filter((m) => m.status === '停�
 
 async function refresh() {
   try {
-    await Promise.all([loadOrgMembers(), loadOrgs()])
+    await Promise.all([loadOrgMembers('', scope.value), loadOrgs()])
   } catch (e) {
     toast((e as Error).message || '成员加载失败', 'err')
   }
+}
+
+function changeScope(next: 'internal' | 'external') {
+  if (scope.value === next) return
+  scope.value = next
+  treeSelected.value = 'all'
+  refresh()
 }
 
 async function toggleStatus(m: any) {
@@ -111,9 +121,14 @@ onMounted(refresh)
     <div class="page-head">
       <h1>成员管理</h1>
       <span class="sub">查看当前组织及所有下级组织的成员</span>
-      <button class="btn primary" @click="openAdd">
+      <button v-if="scope === 'internal'" class="btn primary" @click="openAdd">
         <Icon name="plus" :size="13" color="#fff" />新增成员
       </button>
+    </div>
+
+    <div class="member-scope-tabs">
+      <button :class="{ on: scope === 'internal' }" @click="changeScope('internal')">内部成员</button>
+      <button :class="{ on: scope === 'external' }" @click="changeScope('external')">外部发音人</button>
     </div>
 
     <div class="two-col">
@@ -130,12 +145,17 @@ onMounted(refresh)
             <span>杭州春客</span>
             <span class="count">({{ db.members.length }})</span>
           </div>
+          <div class="tree-item" :class="{ active: scope === 'external' }" style="padding-left: 24px" @click="changeScope('external')">
+            <span class="tree-icon"><Icon name="users" :size="13" :color="scope === 'external' ? '#1677ff' : '#8a919f'" /></span>
+            <span>外部发音人</span>
+            <span class="count">({{ scope === 'external' ? db.members.length : 0 }})</span>
+          </div>
         </div>
       </div>
 
       <div class="card right-card">
         <div class="mc-top">
-          <div class="sel-label">选中组织：<b>{{ treeSelected === 'all' ? '全部成员' : orgName }}</b> <span class="muted">({{ tab === 'active' ? activeCount : disabledCount }})</span></div>
+          <div class="sel-label">选中组织：<b>{{ scope === 'external' ? '外部发音人' : treeSelected === 'all' ? '全部成员' : orgName }}</b> <span class="muted">({{ tab === 'active' ? activeCount : disabledCount }})</span></div>
           <div class="spacer"></div>
           <div class="search-box">
             <Icon name="search" :size="13" color="#8a919f" />
@@ -176,7 +196,7 @@ onMounted(refresh)
               <td>{{ m.orgRole }}</td>
               <td class="muted">{{ m.recording }}</td>
               <td><span class="tag green dot">{{ m.status }}</span></td>
-              <td class="ops">
+              <td v-if="scope === 'internal'" class="ops">
                 <button class="btn ghost sm" :title="m.status === '活跃' ? '停用成员' : '启用成员'" @click="toggleStatus(m)">
                   <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.3">
                     <rect x="3.5" y="7" width="9" height="6.5" rx="1" />
@@ -200,6 +220,7 @@ onMounted(refresh)
                   </svg>
                 </button>
               </td>
+              <td v-else class="muted">仅查看</td>
             </tr>
             <tr v-if="!list.length">
               <td colspan="8"><div class="empty">没有符合条件的成员</div></td>
@@ -244,6 +265,9 @@ onMounted(refresh)
 </template>
 
 <style scoped>
+.member-scope-tabs { display: flex; gap: 4px; margin-bottom: 14px; padding: 4px; width: fit-content; border-radius: 8px; background: #f2f3f5; }
+.member-scope-tabs button { height: 30px; padding: 0 14px; border: none; border-radius: 6px; background: transparent; color: var(--ink-3); font: inherit; cursor: pointer; }
+.member-scope-tabs button.on { background: #fff; color: var(--ink-1); box-shadow: 0 1px 2px rgba(0,0,0,.06); }
 .two-col { display: grid; grid-template-columns: 184px minmax(0, 1fr); gap: 16px; align-items: stretch; }
 .side-card { min-height: 0; }
 .right-card { display: flex; flex-direction: column; min-width: 0; }

@@ -9,6 +9,21 @@ const session = useSession()
 const account = ref('admin')
 const password = ref('chunke123')
 const loading = ref(false)
+const demoAccounts = [
+  { role: '平台管理员', username: 'admin' },
+  { role: '项目经理', username: 'liuxiao' },
+  { role: '标注员 · 王敏', username: 'wangmin' },
+  { role: '标注员 · 李强', username: 'liqiang' },
+  { role: '质检员', username: 'zhoulan' },
+  { role: '验收员', username: 'acceptor' },
+  { role: '客户代表', username: 'client' },
+  { role: '租户管理员', username: 'tb_admin' }
+]
+
+function fillDemoAccount(username: string) {
+  account.value = username
+  password.value = 'chunke123'
+}
 
 async function submit() {
   if (!account.value.trim()) {
@@ -53,6 +68,12 @@ async function submit() {
         <button class="btn primary" style="width: 100%; height: 36px; margin-top: 18px" :disabled="loading" @click="submit">
           {{ loading ? '登录中…' : '登 录' }}
         </button>
+        <div class="demo-title"><span>选择角色快速登录</span><strong>统一密码：chunke123</strong></div>
+        <div class="demo-grid">
+          <button v-for="item in demoAccounts" :key="item.username" type="button" class="demo-account" :class="{ active: account === item.username }" @click="fillDemoAccount(item.username)">
+            <strong>{{ item.role }}</strong><span>{{ item.username }}</span>
+          </button>
+        </div>
         <div class="foot muted">登录即代表同意《服务协议》与《隐私政策》（演示占位）</div>
       </div>
     </div>
@@ -72,8 +93,18 @@ async function submit() {
 .login-left ul { list-style: none; padding: 0; margin: 0; color: #d7dbe2; line-height: 2.1; font-size: 13px; }
 .login-left li::before { content: '·'; color: var(--primary); margin-right: 8px; font-weight: 700; }
 .hint { margin-top: 40px; font-size: 12px; color: #8f96a1; border-top: 1px solid rgba(255,255,255,.1); padding-top: 16px; }
-.login-right { flex: 1; display: grid; place-items: center; background: #fafbfc; }
-.login-card { width: 340px; background: #fff; padding: 32px; border-radius: 10px; box-shadow: var(--shadow); }
+.login-right { flex: 1; display: grid; place-items: center; background: #fafbfc; overflow: auto; padding: 32px 20px; }
+.login-card { width: 460px; max-width: 100%; background: #fff; padding: 32px; border-radius: 10px; box-shadow: var(--shadow); }
+.demo-title { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 24px; padding-top: 18px; border-top: 1px solid var(--line); font-size: 12px; color: var(--ink-2); }
+.demo-title strong { color: var(--primary); font-weight: 500; white-space: nowrap; }
+.demo-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 12px; }
+.demo-account { min-width: 0; padding: 9px 10px; border: 1px solid var(--line); border-radius: 7px; background: #fff; color: var(--ink-2); text-align: left; cursor: pointer; }
+.demo-account strong, .demo-account span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.demo-account strong { font-size: 12px; font-weight: 500; }
+.demo-account span { margin-top: 2px; color: var(--ink-3); font-size: 11px; }
+.demo-account:hover, .demo-account.active { border-color: var(--primary); background: #eff6ff; color: var(--primary); }
+.demo-account.active span { color: var(--primary); }
+@media (max-width: 760px) { .login-left { display: none; } .login-right { padding: 18px; } .login-card { padding: 22px; } .demo-grid { grid-template-columns: 1fr; } }
 .login-card h2 { margin: 0 0 6px; font-size: 20px; }
 .login-card .sub { font-size: 12px; margin-bottom: 22px; }
 .login-card label { display: block; font-size: 12px; color: var(--ink-2); margin: 14px 0 6px; }

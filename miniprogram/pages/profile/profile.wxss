@@ -1,0 +1,64 @@
+.profile-heading { padding-bottom: 25rpx; }
+.profile-hero { position: relative; overflow: hidden; padding: 32rpx 28rpx 27rpx; border-radius: 32rpx; background: linear-gradient(140deg, #1b5744, #10382e); color: #ffffff; box-shadow: 0 18rpx 40rpx rgba(20,65,49,.17); }
+.profile-orb { position: absolute; border: 1rpx solid rgba(232,185,121,.16); border-radius: 50%; }
+.profile-orb.one { top: -130rpx; right: -80rpx; width: 330rpx; height: 330rpx; }
+.profile-orb.two { right: 90rpx; bottom: -200rpx; width: 300rpx; height: 300rpx; border-color: rgba(255,255,255,.06); }
+.profile-main { position: relative; display: flex; align-items: center; gap: 18rpx; }
+.profile-avatar { display: flex; align-items: center; justify-content: center; flex: 0 0 100rpx; width: 100rpx; min-width: 100rpx; max-width: 100rpx; height: 100rpx; min-height: 100rpx; margin: 0; overflow: hidden; border: 4rpx solid rgba(255,255,255,.32); border-radius: 50%; background: #e1ebe3; color: #284e41; font-family: "Songti SC", serif; font-size: 38rpx; }
+.avatar-picker { padding: 0; line-height: 1; }
+.avatar-image { display: block; flex: none; width: 100rpx; min-width: 100rpx; max-width: 100rpx; height: 100rpx; min-height: 100rpx; border-radius: 50%; }
+.profile-identity { flex: 1; min-width: 0; }
+.profile-name { overflow: hidden; font-size: 34rpx; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
+.speaker-code { margin-top: 3rpx; color: #aec8ba; font-size: 19rpx; letter-spacing: 2rpx; }
+.avatar-hint { margin-top: 3rpx; color: #8eac9b; font-size: 17rpx; }
+.qualification { flex: none; padding: 7rpx 14rpx; border: 1rpx solid rgba(255,255,255,.1); border-radius: 999rpx; background: rgba(255,255,255,.09); color: #d6e4da; font-size: 18rpx; white-space: nowrap; }
+.qualification-approved { background: rgba(154,201,165,.17); color: #c2e2c9; }
+.qualification-rejected { background: rgba(220,145,117,.17); color: #efc4b2; }
+.profile-stats { position: relative; display: flex; align-items: center; margin-top: 29rpx; padding-top: 24rpx; border-top: 1rpx solid rgba(255,255,255,.11); }
+.profile-stat { flex: 1; text-align: center; }
+.profile-stat-value { font-size: 28rpx; font-weight: 650; }
+.profile-stat-label { margin-top: 3rpx; color: #a7c0b2; font-size: 19rpx; }
+.stat-separator { width: 1rpx; height: 42rpx; background: rgba(255,255,255,.1); }
+
+.qualification-notice { display: flex; align-items: flex-start; margin-top: 18rpx; padding: 20rpx 22rpx; border: 1rpx solid #ebe3d3; border-radius: 20rpx; background: #f7f1e4; color: #806f51; font-size: 21rpx; line-height: 1.7; }
+.notice-mark { display: flex; align-items: center; justify-content: center; flex: none; width: 30rpx; height: 30rpx; margin: 3rpx 13rpx 0 0; border: 1rpx solid #b49c74; border-radius: 50%; font-family: serif; font-size: 18rpx; }
+.missing-notice { margin-top: 0; margin-bottom: 16rpx; }
+
+.location-card { padding: 24rpx; }
+.location-main { display: flex; align-items: center; }
+.location-symbol { display: flex; align-items: center; justify-content: center; flex: none; width: 66rpx; height: 66rpx; margin-right: 16rpx; border-radius: 20rpx; background: #e5efe6; color: #42705a; font-size: 34rpx; }
+.location-copy { flex: 1; min-width: 0; }
+.location-title { overflow: hidden; font-size: 23rpx; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
+.location-meta { margin-top: 4rpx; overflow: hidden; color: #87948c; font-size: 18rpx; text-overflow: ellipsis; white-space: nowrap; }
+.location-button { flex: none; min-width: 100rpx; min-height: 62rpx; margin: 0 0 0 12rpx; padding: 0 16rpx; border-radius: 18rpx; background: #e7f0e8; color: #286148; font-size: 21rpx; line-height: 62rpx; }
+.location-note { margin-top: 18rpx; padding-top: 16rpx; border-top: 1rpx solid #edf0eb; color: #8e9a92; font-size: 18rpx; line-height: 1.7; }
+
+.profile-form { padding: 6rpx 26rpx 29rpx; }
+.form-caption { display: flex; align-items: center; justify-content: space-between; padding: 22rpx 0 4rpx; color: #345244; font-size: 24rpx; font-weight: 650; }
+.form-caption text { color: #a0aaa3; font-size: 14rpx; font-weight: 500; letter-spacing: 2rpx; }
+.region-caption { margin-top: 24rpx; border-top: 1rpx solid #edf0eb; }
+.form-row { display: flex; gap: 16rpx; }
+.form-half { flex: 1; min-width: 0; }
+.form-half .field-picker { padding: 0 18rpx; font-size: 23rpx; }
+.consent-card { padding: 24rpx; }
+.consent-label { display: flex; align-items: flex-start; color: #64776c; font-size: 22rpx; line-height: 1.75; }
+.consent-label checkbox { flex: none; margin-top: 3rpx; transform: scale(.82); transform-origin: top left; }
+.consent-label text { flex: 1; margin-left: -8rpx; }
+.consent-link { margin-top: 16rpx; padding-top: 15rpx; border-top: 1rpx solid #edf0eb; color: #2c674f; font-size: 21rpx; text-align: right; }
+.consent-link text { margin-left: 7rpx; font-size: 27rpx; }
+.save-button { margin-top: 22rpx; }
+
+.service-card { padding: 2rpx 25rpx; }
+.service-row { display: flex; align-items: center; min-height: 112rpx; padding: 21rpx 0; }
+.service-icon { display: flex; align-items: center; justify-content: center; flex: none; width: 62rpx; height: 62rpx; margin-right: 17rpx; border-radius: 19rpx; background: #e8f0e8; color: #49705a; font-size: 22rpx; font-weight: 650; }
+.wallet-icon { background: #f5ecdc; color: #98713e; }
+.upload-icon { background: #e7eff0; color: #4b747a; }
+.wav-icon { background: #eeeee7; color: #6b786c; }
+.safe-icon { background: #e4f0e6; color: #397457; }
+.service-copy { flex: 1; min-width: 0; }
+.service-title { font-size: 25rpx; font-weight: 650; }
+.service-note { margin-top: 3rpx; color: #86938b; font-size: 20rpx; }
+.service-row .chevron { margin-left: 12rpx; }
+.service-mark { margin-left: 12rpx; padding: 6rpx 12rpx; border-radius: 10rpx; background: #eef2ec; color: #718178; font-size: 17rpx; }
+.logout-button { min-height: 86rpx; margin-top: 28rpx; border: 1rpx solid #eadfd9; border-radius: 22rpx; background: transparent; color: #a16d5d; font-size: 24rpx; }
+.version { margin: 17rpx 0 22rpx; color: #9ca69f; font-family: "Songti SC", serif; font-size: 18rpx; letter-spacing: 3rpx; text-align: center; }

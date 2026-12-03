@@ -1,0 +1,99 @@
+.wallet-hero { position: relative; overflow: hidden; border-radius: 34rpx; background: linear-gradient(140deg, #1b5744 0%, #113d31 60%, #0c3128 100%); color: #ffffff; box-shadow: 0 20rpx 42rpx rgba(18,61,47,.18); }
+.wallet-orbit { position: absolute; border: 1rpx solid rgba(237,192,133,.15); border-radius: 50%; }
+.wallet-hero .orbit-one { top: -180rpx; right: -160rpx; width: 480rpx; height: 480rpx; }
+.wallet-hero .orbit-two { right: -30rpx; bottom: -220rpx; width: 370rpx; height: 370rpx; border-color: rgba(255,255,255,.07); }
+.wallet-hero-content { position: relative; z-index: 2; padding: 30rpx 30rpx 28rpx; }
+.wallet-topline { display: flex; align-items: center; justify-content: space-between; }
+.wallet-kicker { color: #d8b37f; font-size: 17rpx; font-weight: 700; letter-spacing: 4rpx; }
+.wallet-name { margin-top: 3rpx; color: #d8e5dc; font-size: 24rpx; }
+.hero-withdraw { display: flex; align-items: center; justify-content: center; min-width: 142rpx; height: 66rpx; margin: 0; padding: 0 20rpx; border: 1rpx solid rgba(255,255,255,.25); border-radius: 999rpx; background: rgba(255,255,255,.1); color: #ffffff; font-size: 23rpx; line-height: 66rpx; }
+.hero-withdraw text { margin-left: 13rpx; color: #edc38c; font-size: 26rpx; }
+.balance-label { display: flex; align-items: center; margin-top: 36rpx; color: #b3cbbd; font-size: 21rpx; }
+.balance-label text { margin-left: 13rpx; padding: 3rpx 11rpx; border-radius: 999rpx; background: rgba(255,255,255,.08); color: #9fbbae; font-size: 17rpx; }
+.balance-value { margin-top: 2rpx; font-size: 76rpx; font-weight: 650; font-variant-numeric: tabular-nums; letter-spacing: -2rpx; line-height: 1.35; }
+.balance-value > text { margin-left: 12rpx; color: #a9c3b5; font-size: 22rpx; font-weight: 400; letter-spacing: 0; }
+.wallet-breakdown { display: flex; margin-top: 26rpx; padding-top: 23rpx; border-top: 1rpx solid rgba(255,255,255,.12); }
+.wallet-breakdown > view { position: relative; flex: 1; }
+.wallet-breakdown > view + view { padding-left: 22rpx; }
+.wallet-breakdown > view + view::before { position: absolute; top: 5rpx; bottom: 5rpx; left: 0; width: 1rpx; background: rgba(255,255,255,.09); content: ''; }
+.wallet-breakdown > view > text { display: block; color: #a5c0b1; font-size: 19rpx; }
+.wallet-breakdown > view > view { margin-top: 3rpx; font-size: 27rpx; font-weight: 600; font-variant-numeric: tabular-nums; }
+
+.recharge-card { padding: 26rpx; }
+.amount-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 14rpx; }
+.amount-option { position: relative; min-height: 126rpx; padding: 20rpx 22rpx; overflow: hidden; border: 1rpx solid #e1e7e0; border-radius: 20rpx; background: #f8faf7; color: #3d5b4d; }
+.amount-option.active { border: 2rpx solid #2a7256; background: #edf5ee; color: #18553f; }
+.amount-check { position: absolute; top: 0; right: 0; display: flex; align-items: center; justify-content: center; width: 38rpx; height: 38rpx; border-radius: 0 18rpx 0 18rpx; background: #2a7256; color: #ffffff; font-size: 19rpx; }
+.amount-yuan { font-size: 34rpx; font-weight: 700; line-height: 1.3; }
+.amount-yuan text { margin-left: 6rpx; font-size: 20rpx; font-weight: 500; }
+.amount-tokens { margin-top: 7rpx; color: #85938a; font-size: 20rpx; }
+.amount-option.active .amount-tokens { color: #668373; }
+.custom-amount { display: flex; align-items: center; min-height: 88rpx; margin-top: 18rpx; padding: 0 22rpx; border: 1rpx solid #e0e7df; border-radius: 20rpx; background: #f8faf7; color: #77887d; }
+.custom-amount.active { border-color: #61927a; background: #f0f6f0; }
+.custom-amount-label { flex: none; font-size: 22rpx; }
+.custom-amount input { flex: 1; height: 84rpx; padding: 0 18rpx; color: #254638; font-size: 27rpx; text-align: right; }
+.custom-amount > text { flex: none; color: #4b6457; font-size: 23rpx; }
+.recharge-button { position: relative; margin-top: 24rpx; }
+.recharge-button > text { position: absolute; right: 26rpx; font-size: 32rpx; font-weight: 300; }
+.payment-note { margin-top: 17rpx; color: #8a978e; font-size: 18rpx; line-height: 1.7; text-align: center; }
+.payment-note text { margin-right: 6rpx; color: #4e8467; }
+
+.record-tabs { display: flex; gap: 10rpx; margin: 34rpx 0 20rpx; padding: 6rpx; border: 1rpx solid #e5eae4; border-radius: 22rpx; background: #ebefea; }
+.record-tab { flex: 1; padding: 14rpx 0; border-radius: 17rpx; color: #718178; font-size: 24rpx; text-align: center; }
+.record-tab.active { background: #ffffff; color: #18523e; font-weight: 650; box-shadow: 0 4rpx 14rpx rgba(26,60,46,.08); }
+
+.withdrawal-card { margin-bottom: 16rpx; padding: 25rpx 26rpx 0; overflow: hidden; }
+.withdrawal-top { display: flex; align-items: flex-start; justify-content: space-between; padding-bottom: 21rpx; }
+.withdrawal-amount { font-size: 31rpx; font-weight: 700; }
+.withdrawal-amount text { font-size: 21rpx; font-weight: 500; }
+.withdrawal-yuan { margin-top: 3rpx; color: #839087; font-size: 20rpx; }
+.withdrawal-status { padding: 6rpx 14rpx; border-radius: 999rpx; background: #f5eedf; color: #8b6c37; font-size: 19rpx; }
+.withdrawal-status.paid { background: #e3f1e8; color: #277051; }
+.withdrawal-status.failed, .withdrawal-status.rejected { background: #fbeae3; color: #a34e3b; }
+.withdrawal-status.transferring { background: #e7f1f3; color: #386a77; }
+.withdrawal-bottom { display: flex; align-items: center; justify-content: space-between; min-height: 74rpx; margin: 0 -26rpx; padding: 0 26rpx; border-top: 1rpx solid #edf0eb; background: #fbfcfa; }
+.withdrawal-meta { color: #8b9790; font-size: 19rpx; }
+.withdrawal-actions { display: flex; align-items: center; }
+.cancel-button, .receive-button { min-height: 62rpx; margin: 0; padding: 0 0 0 18rpx; background: transparent; font-size: 21rpx; line-height: 62rpx; }
+.cancel-button { color: #9b6a5a; }
+.receive-button { color: #226148; font-weight: 650; }
+.receive-button text { margin-left: 5rpx; font-size: 26rpx; }
+
+.ledger-list { padding: 0 25rpx; }
+.ledger-caption { padding: 22rpx 0 12rpx; color: #8b978f; font-size: 19rpx; }
+.ledger-row { display: flex; align-items: center; padding: 22rpx 0; border-top: 1rpx solid #edf0eb; }
+.ledger-symbol { display: flex; align-items: center; justify-content: center; flex: none; width: 58rpx; height: 58rpx; margin-right: 16rpx; border-radius: 18rpx; background: #f0f2ed; color: #7a867d; font-size: 27rpx; }
+.ledger-symbol.income { background: #e6f1e8; color: #377758; }
+.ledger-copy { flex: 1; min-width: 0; }
+.ledger-title { overflow: hidden; font-size: 24rpx; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.ledger-meta { margin-top: 4rpx; color: #909b93; font-size: 18rpx; }
+.ledger-amount { flex: none; margin-left: 16rpx; font-size: 27rpx; font-weight: 700; font-variant-numeric: tabular-nums; }
+.ledger-amount text { margin-left: 4rpx; color: #8b978f; font-size: 17rpx; font-weight: 400; }
+.ledger-amount.income { color: #2c7453; }
+
+.sheet-mask { position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 100; display: flex; align-items: flex-end; background: rgba(9,29,23,.58); }
+.withdraw-sheet { width: 100%; padding: 17rpx 32rpx calc(30rpx + env(safe-area-inset-bottom)); border-radius: 36rpx 36rpx 0 0; background: #f9faf7; box-shadow: 0 -16rpx 50rpx rgba(9,29,23,.12); }
+.sheet-handle { width: 72rpx; height: 7rpx; margin: 0 auto 24rpx; border-radius: 7rpx; background: #d7dfd7; }
+.sheet-header { display: flex; align-items: center; justify-content: space-between; }
+.sheet-eyebrow { color: #a47d4e; font-size: 16rpx; font-weight: 700; letter-spacing: 4rpx; }
+.sheet-title { margin-top: 2rpx; font-size: 35rpx; font-weight: 700; }
+.sheet-close { display: flex; align-items: center; justify-content: center; width: 64rpx; height: 64rpx; margin: 0; padding: 0; border-radius: 50%; background: #ebefea; color: #6e7e74; font-size: 39rpx; font-weight: 300; line-height: 1; }
+.sheet-balance-card { display: flex; align-items: center; justify-content: space-between; margin-top: 25rpx; padding: 22rpx 24rpx; border-radius: 22rpx; background: #eaf2eb; }
+.sheet-balance-card > view:first-child > text { color: #758a7c; font-size: 20rpx; }
+.sheet-balance-card > view:first-child > view { margin-top: 2rpx; color: #285640; font-size: 29rpx; font-weight: 650; }
+.sheet-balance-card > view:first-child > view text { font-size: 19rpx; font-weight: 400; }
+.sheet-balance-yuan { color: #71857a; font-size: 20rpx; }
+.sheet-balance-yuan text { margin-left: 6rpx; color: #285640; font-size: 28rpx; font-weight: 650; }
+.sheet-field-head { display: flex; align-items: center; justify-content: space-between; margin-top: 26rpx; }
+.sheet-field-label { color: #4e6558; font-size: 23rpx; font-weight: 650; }
+.all-withdraw { min-width: 152rpx; min-height: 58rpx; margin: 0; padding: 0 19rpx; border: 1rpx solid #a9c5b2; border-radius: 999rpx; background: #edf5ee; color: #256449; font-size: 22rpx; font-weight: 600; line-height: 58rpx; }
+.all-withdraw.button-hover { background: #dcecdf; }
+.sheet-input-wrap { display: flex; align-items: center; min-height: 106rpx; margin-top: 12rpx; padding: 0 23rpx; border: 2rpx solid #6c9b80; border-radius: 22rpx; background: #ffffff; }
+.sheet-input-wrap input { flex: 1; height: 100rpx; color: #183d2f; font-size: 39rpx; font-weight: 600; font-variant-numeric: tabular-nums; }
+.sheet-input-wrap > text { flex: none; margin-left: 14rpx; color: #667c6e; font-size: 23rpx; }
+.withdraw-preview { display: flex; align-items: center; justify-content: space-between; margin-top: 14rpx; padding: 0 4rpx; color: #7c8d82; font-size: 21rpx; }
+.withdraw-preview view { color: #b06041; font-size: 29rpx; font-weight: 700; }
+.sheet-note { display: flex; align-items: flex-start; margin-top: 22rpx; padding: 18rpx 20rpx; border-radius: 17rpx; background: #eef1ec; color: #7a887e; font-size: 19rpx; line-height: 1.7; }
+.sheet-note > text { display: flex; align-items: center; justify-content: center; flex: none; width: 28rpx; height: 28rpx; margin: 3rpx 12rpx 0 0; border: 1rpx solid #98a79d; border-radius: 50%; font-family: serif; font-size: 18rpx; }
+.sheet-note > view { flex: 1; }
+.sheet-confirm { margin-top: 23rpx; }

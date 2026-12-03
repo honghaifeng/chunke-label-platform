@@ -1,0 +1,47 @@
+<view class="page uploads-page">
+  <view class="page-heading uploads-header">
+    <view class="page-heading-copy">
+      <view class="eyebrow">LOCAL RECORDINGS</view>
+      <view class="page-title">待上传录音</view>
+      <view class="page-subtitle">先存好，再送达，断网也不必担心</view>
+    </view>
+    <view class="queue-count"><text>{{items.length}}</text>条</view>
+  </view>
+
+  <view wx:if="{{items.length}}" class="queue-summary">
+    <view class="queue-shield">✓</view>
+    <view class="queue-summary-copy">
+      <view class="queue-summary-title">原始 WAV 已保存在本机</view>
+      <view class="queue-summary-note">上传成功后自动移出，失败可反复重试</view>
+    </view>
+  </view>
+  <button wx:if="{{items.length > 1}}" class="primary-button retry-all" loading="{{uploading}}" disabled="{{uploading}}" bindtap="retryAll">{{uploading ? '正在逐条上传' : '网络已恢复，全部重传'}}<text wx:if="{{!uploading}}">→</text></button>
+
+  <view wx:if="{{items.length}}" class="upload-list">
+    <view class="list-caption">本机录音 <text>{{items.length}} 条待处理</text></view>
+    <view wx:for="{{items}}" wx:key="localId" class="upload-card card">
+      <view class="upload-card-top">
+        <view class="wav-badge">WAV</view>
+        <view class="upload-copy">
+          <view class="upload-name">{{item.taskNo}}</view>
+          <view class="upload-meta">{{item.duration}}秒 · {{item.sizeText}}</view>
+          <view class="upload-spec">16kHz / 16bit / 单声道</view>
+        </view>
+        <view class="upload-state {{item.uploadFailed ? 'failed' : ''}}"><text></text>{{item.uploadFailed ? '上传中断' : '等待上传'}}</view>
+      </view>
+      <view class="upload-actions">
+        <button class="delete-button" data-id="{{item.localId}}" bindtap="removeRecording">删除录音</button>
+        <button class="continue-button" data-id="{{item.taskId}}" bindtap="continueUpload">继续上传 <text>→</text></button>
+      </view>
+    </view>
+  </view>
+
+  <view wx:else class="empty-state card uploads-empty">
+    <view class="empty-symbol">✓</view>
+    <view class="empty-title">录音都已安全送达</view>
+    <view class="empty-note">新录制的音频会先保存在这里，上传成功后自动移出</view>
+    <button class="secondary-button back-task" bindtap="goTasks">返回任务中心</button>
+  </view>
+
+  <view class="uploads-footnote">录音仅保存在当前设备，清理微信缓存前请先完成上传</view>
+</view>

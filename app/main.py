@@ -14,7 +14,7 @@ from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Upload
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import advanced, ai_api, auth, db, editing, enterprise, extras, flow, ops, prelabel, serviceops, vendor, workbench
+from . import advanced, ai_api, auth, collection, collection_imports, db, editing, enterprise, extras, flow, ops, payments, prelabel, serviceops, vendor, workbench
 
 BASE_DIR = db.BASE_DIR
 STATIC_DIR = os.path.join(BASE_DIR, "app", "static")
@@ -29,6 +29,11 @@ app.include_router(editing.router)
 app.include_router(serviceops.router)
 app.include_router(ai_api.router)
 app.include_router(vendor.router)
+app.include_router(collection.router)
+app.include_router(collection_imports.router)
+app.include_router(collection_imports.release_router)
+app.include_router(collection_imports.batch_router)
+app.include_router(payments.router)
 
 
 @app.middleware("http")
@@ -43,10 +48,14 @@ async def ip_allowlist_guard(request: Request, call_next):
 
 @app.middleware("http")
 async def no_cache_frontend(request: Request, call_next):
-    """前端页面与静态资源每次都向服务端校验，避免浏览器拿旧 JS/CSS。"""
+    """管理页面、采集动态接口不缓存，其余静态资源每次校验。"""
     resp = await call_next(request)
     path = request.url.path
-    if path == "/" or path.startswith("/static/"):
+    if path == "/collection-admin" or path.startswith("/static/collection-admin") or path.startswith("/api/collection/"):
+        resp.headers["Cache-Control"] = "no-store, max-age=0"
+        resp.headers["Pragma"] = "no-cache"
+        resp.headers["Expires"] = "0"
+    elif path == "/" or path.startswith("/static/"):
         resp.headers["Cache-Control"] = "no-cache, must-revalidate"
     return resp
 
@@ -65,6 +74,9 @@ def _startup() -> None:
     flow.migrate()
     advanced.seed_demo_v4()
     editing.seed()
+    collection.init_schema()
+    collection_imports.init_schema()
+    payments.init_schema()
 
 
 def me(request: Request) -> dict:
@@ -80,6 +92,11 @@ def index():
     return FileResponse(os.path.join(STATIC_DIR, "index.html"))
 
 
+@app.get("/collection-admin")
+def collection_admin():
+    return FileResponse(os.path.join(STATIC_DIR, "collection-admin.html"))
+
+
 @app.get("/health")
 def health():
     return {"ok": True, "time": db.now()}
@@ -93,7 +110,18 @@ def media(name: str, request: Request, token: str = ""):
     """媒体文件：登录会话或短时签名 token（供外部播放器/导出链接使用）。"""
     if not (token and ops.verify_media_token(os.path.basename(name), token)):
         auth.current_user(request)
-    path = os.path.join(db.MEDIA_DIR, os.path.basename(name))
+    name = os.path.basename(name)
+    path = os.path.join(db.MEDIA_DIR, name)
+    if not os.path.exists(path):
+        recording = db.row(
+            "SELECT file_path FROM collection_recordings WHERE file_path LIKE ? ORDER BY id DESC LIMIT 1",
+            (f"%/{name}",),
+        )
+        if recording:
+            candidate = os.path.realpath(recording["file_path"])
+            if (os.path.commonpath((candidate, os.path.realpath(db.MEDIA_DIR))) == os.path.realpath(db.MEDIA_DIR)
+                    and os.path.basename(candidate) == name and os.path.isfile(candidate)):
+                path = candidate
     if not os.path.exists(path):
         raise HTTPException(404, "文件不存在")
     return FileResponse(path)

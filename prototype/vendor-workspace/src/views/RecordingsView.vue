@@ -45,6 +45,12 @@ const rows = computed(() =>
       name: displayName(t),
       uploader: t.assignee || '—',
       duration: mmss(t.duration),
+      device: t.recordingDevice || '',
+      gender: t.speakerGender || '',
+      age: t.speakerAge || '',
+      city: t.speakerCity || '',
+      topic: t.topic || '',
+      scene: t.scene || '',
       slices: Math.max(1, Math.round((t.progress || 0) / 20)),
       uploadedAt: t.updatedAt || t.submittedAt || '—'
     }))
@@ -123,49 +129,50 @@ function exportCsv() {
         <table class="r-table">
           <thead>
             <tr>
-              <th style="width: 74px">ID</th>
-              <th style="width: 85.6px">播放</th>
-              <th style="width: 201.6px">录音名称</th>
-              <th style="width: 59.2px">上传人</th>
-              <th style="width: 71.2px">原始时长</th>
-              <th style="width: 68px">录音设备</th>
-              <th style="width: 77.5px">说话人性别</th>
-              <th style="width: 77.5px">说话人年龄</th>
-              <th style="width: 77.5px">说话人城市</th>
-              <th style="width: 68px">话题</th>
-              <th style="width: 68px">场景</th>
-              <th style="width: 72px">切片状态</th>
-              <th style="width: 53px">切片数</th>
-              <th style="width: 71px">切片时长</th>
-              <th style="width: 58px">语言</th>
-              <th style="width: 41px">方言</th>
-              <th style="width: 159px">上传时间</th>
+              <th style="width: 240px">ID</th>
+              <th style="width: 76px">播放</th>
+              <th style="width: 260px">录音名称</th>
+              <th style="width: 140px">上传人</th>
+              <th style="width: 90px">原始时长</th>
+              <th style="width: 96px">录音设备</th>
+              <th style="width: 100px">说话人性别</th>
+              <th style="width: 100px">说话人年龄</th>
+              <th style="width: 100px">说话人城市</th>
+              <th style="width: 80px">话题</th>
+              <th style="width: 80px">场景</th>
+              <th style="width: 80px">切片状态</th>
+              <th style="width: 64px">切片数</th>
+              <th style="width: 80px">切片时长</th>
+              <th style="width: 64px">语言</th>
+              <th style="width: 100px">方言</th>
+              <th style="width: 170px">上传时间</th>
               <th style="width: 82px">操作</th>
             </tr>
           </thead>
           <tbody>
             <tr v-for="r in rows" :key="r.id">
-              <td>{{ r.id }}</td>
+              <td class="id-cell" :title="String(r.id)">{{ r.id }}</td>
               <td>
                 <button class="play-link" @click="toast('试听（演示）', 'info')">
                   <Icon name="play" :size="13" />预览
                 </button>
               </td>
               <td class="name-cell" :title="r.name">{{ r.name }}</td>
-              <td>{{ r.uploader }}</td>
+              <td class="uploader-cell" :title="r.uploader">{{ r.uploader }}</td>
               <td>{{ r.duration }}</td>
-              <td v-for="k in 6" :key="k" class="fill-cell">
-                <button class="fill-btn" @click="fill">
-                  <Icon name="plus" :size="10" color="#6b7280" />填写
-                </button>
-              </td>
+              <td :title="r.device"><span v-if="r.device">{{ r.device }}</span><button v-else class="fill-btn" @click="fill"><Icon name="plus" :size="10" color="#6b7280" />填写</button></td>
+              <td :title="r.gender"><span v-if="r.gender">{{ r.gender }}</span><button v-else class="fill-btn" @click="fill"><Icon name="plus" :size="10" color="#6b7280" />填写</button></td>
+              <td :title="r.age"><span v-if="r.age">{{ r.age }}</span><button v-else class="fill-btn" @click="fill"><Icon name="plus" :size="10" color="#6b7280" />填写</button></td>
+              <td :title="r.city"><span v-if="r.city">{{ r.city }}</span><button v-else class="fill-btn" @click="fill"><Icon name="plus" :size="10" color="#6b7280" />填写</button></td>
+              <td :title="r.topic"><span v-if="r.topic">{{ r.topic }}</span><button v-else class="fill-btn" @click="fill"><Icon name="plus" :size="10" color="#6b7280" />填写</button></td>
+              <td :title="r.scene"><span v-if="r.scene">{{ r.scene }}</span><button v-else class="fill-btn" @click="fill"><Icon name="plus" :size="10" color="#6b7280" />填写</button></td>
               <td>
                 <span class="done-state"><Icon name="checkCircle" :size="12" color="#10b981" />已完成</span>
               </td>
               <td>{{ r.slices }}</td>
               <td>{{ r.duration }}</td>
-              <td>普通话</td>
-              <td>-</td>
+              <td>中文</td>
+              <td :title="project?.lang || '—'">{{ project?.lang || '—' }}</td>
               <td class="muted">{{ r.uploadedAt }}</td>
               <td><button class="invalid-btn" @click="toast('已标记无效（演示）', 'info')">无效</button></td>
             </tr>
@@ -216,18 +223,21 @@ function exportCsv() {
 .search input { flex: 1; min-width: 0; border: none; outline: none; font-size: 13px; font-family: inherit; background: transparent; }
 .spacer { flex: 1; }
 .table-card { padding: 0; overflow: hidden; border-radius: 8px; }
-.table-scroll { overflow-x: auto; }
-.r-table { width: 1465px; min-width: 1465px; border-collapse: collapse; table-layout: fixed; }
+.table-scroll { overflow-x: auto; scrollbar-width: thin; }
+.r-table { width: 2002px; min-width: 2002px; border-collapse: collapse; table-layout: fixed; }
 .r-table th {
   height: 40px; padding: 0 8px; background: #f8fafc; text-align: left; white-space: nowrap;
   font-size: 12px; font-weight: 500; color: var(--ink-3);
+  overflow: hidden; text-overflow: ellipsis;
 }
 .r-table td {
   height: 45px; padding: 0 8px; font-size: 12px; color: var(--ink-2);
   border-top: 1px solid #f1f5f9; white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis;
 }
 .r-table th:first-child, .r-table td:first-child { padding-left: 8px; }
-.name-cell { overflow: hidden; text-overflow: ellipsis; }
+.id-cell { font-family: var(--mono); font-size: 11px; }
+.name-cell, .uploader-cell { overflow: hidden; text-overflow: ellipsis; }
 .play-link {
   display: inline-flex; align-items: center; gap: 4px; border: none; background: transparent;
   color: var(--primary); font-size: 12px; font-family: inherit; cursor: pointer; padding: 0;

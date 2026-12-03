@@ -1,0 +1,28 @@
+.tasks-heading { padding-bottom: 26rpx; }
+.total-badge { display: flex; flex-direction: column; align-items: center; justify-content: center; flex: none; width: 94rpx; height: 94rpx; margin-left: 16rpx; border: 1rpx solid #dfe8df; border-radius: 28rpx; background: #eaf2eb; color: #72867a; font-size: 17rpx; }
+.total-badge text { color: #2b5c47; font-size: 30rpx; font-weight: 700; line-height: 1.25; }
+.task-filters { margin-top: 24rpx; }
+
+.task-card { position: relative; margin-bottom: 20rpx; padding: 27rpx 28rpx 0; overflow: hidden; }
+.task-card::before { position: absolute; top: 28rpx; bottom: 86rpx; left: 0; width: 5rpx; border-radius: 0 5rpx 5rpx 0; background: #d9e8dc; content: ''; }
+.card-top, .card-bottom { display: flex; align-items: center; justify-content: space-between; }
+.task-kind { display: flex; align-items: center; min-width: 0; margin-right: 16rpx; color: #496457; font-size: 21rpx; font-weight: 650; }
+.task-kind text { flex: 1; min-width: 0; margin-left: 12rpx; overflow: hidden; color: #929d96; font-size: 18rpx; font-weight: 400; text-overflow: ellipsis; white-space: nowrap; }
+.card-top .task-status { flex: none; }
+.task-tags { display: flex; gap: 10rpx; margin-top: 20rpx; }
+.task-text { margin: 20rpx 0 24rpx; color: #203d32; font-family: "Songti SC", serif; font-size: 33rpx; font-weight: 600; line-height: 1.68; }
+.batch-task-title { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; font-size: 32rpx; line-height: 1.5; }
+
+.issue-box { margin: -4rpx 0 22rpx; padding: 19rpx 20rpx; border-left: 5rpx solid #d58b6d; border-radius: 5rpx 16rpx 16rpx 5rpx; background: #fff0e8; }
+.issue-title { color: #a15840; font-size: 20rpx; font-weight: 650; }
+.issue-text { margin-top: 5rpx; color: #996853; font-size: 22rpx; line-height: 1.65; }
+.card-bottom { min-height: 78rpx; margin: 0 -28rpx; padding: 17rpx 28rpx; border-top: 1rpx solid #edf0eb; background: #fbfcfa; }
+.card-bottom .task-region { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-region { max-width: 66%; color: #86928b; font-size: 20rpx; }
+.task-action { flex: none; margin-left: 16rpx; color: #226148; font-size: 22rpx; font-weight: 650; }
+.task-action text { margin-left: 8rpx; font-size: 27rpx; font-weight: 400; }
+
+.batch-progress-block { margin: -8rpx 0 22rpx; }
+.batch-progress-copy { display: flex; justify-content: space-between; margin-bottom: 10rpx; color: #71847a; font-size: 20rpx; }
+.batch-progress-track { height: 9rpx; overflow: hidden; border-radius: 999rpx; background: #e7ede6; }
+.batch-progress-track view { height: 100%; border-radius: inherit; background: linear-gradient(90deg, #d6a35f, #edc58f); }

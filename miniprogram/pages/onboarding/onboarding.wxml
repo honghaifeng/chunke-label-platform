@@ -1,0 +1,39 @@
+<view class="onboarding-page">
+  <view class="onboarding-top">
+    <view class="top-orb"></view>
+    <view class="onboarding-brand">
+      <view class="brand-mark">语</view>
+      <view class="brand-name">XR方言留声机</view>
+    </view>
+    <view class="setup-step">首次使用 <text>01 / 01</text></view>
+    <view class="setup-heading">先认识一下你</view>
+    <view class="setup-subtitle">你的身份，会与每一份乡音一起被妥善记录</view>
+  </view>
+
+  <view class="setup-card">
+    <view class="avatar-section">
+      <button class="avatar-button" open-type="chooseAvatar" bind:chooseavatar="onChooseAvatar">
+        <image wx:if="{{avatarUrl}}" class="avatar-preview" src="{{avatarUrl}}" mode="aspectFill" />
+        <view wx:else class="avatar-placeholder"><text>＋</text><view>选择头像</view></view>
+      </button>
+      <view class="avatar-edit">更换</view>
+      <view class="avatar-caption">点击使用微信头像，也可以随时更换</view>
+    </view>
+
+    <view class="form-section-title"><text>01</text> 怎么称呼你</view>
+    <input class="nickname-input" type="nickname" value="{{nickname}}" bindinput="onNicknameInput" placeholder="使用微信昵称或自行填写" placeholder-class="input-placeholder" maxlength="40" />
+    <view class="nickname-hint">昵称将展示在首页和采集管理后台</view>
+
+    <view class="form-section-title consent-title"><text>02</text> 确认采集授权</view>
+    <checkbox-group class="consent-group" bindchange="onConsent">
+      <label class="consent-label">
+        <checkbox value="agree" checked="{{consentGiven}}" color="#185742" />
+        <text>我同意采集、存储和质检本人录音及发音人资料，并确认参与信息真实。</text>
+      </label>
+    </checkbox-group>
+
+    <button class="primary-button complete-button" loading="{{saving}}" disabled="{{saving}}" bindtap="completeSetup">完成设置，开始采集 <text class="complete-arrow">→</text></button>
+    <view class="required-note">完成头像、昵称和授权后即可进入</view>
+  </view>
+  <view class="onboarding-footer">真实的声音，值得被认真对待</view>
+</view>

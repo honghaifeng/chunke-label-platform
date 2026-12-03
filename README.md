@@ -3,12 +3,15 @@
 面向国家人工智能应用中试基地（消费领域·家居家电方向）的数据标注平台，覆盖 **数据导入 → 数据集版本 → 任务分派/领取 → 多模态标注 → 智能质检 → 验收交付 → 结算与集成** 全链路。
 
 - 后端：**FastAPI + SQLite（WAL）**，版本 `1.0.0`
-- 前端：**原生 HTML/CSS/JS**（无 Node 构建步骤，hash 路由 SPA）
+- 管理前端：**原生 HTML/CSS/JS**（无 Node 构建步骤，hash 路由 SPA）
+- 采集端：**XR方言留声机原生微信小程序**（PCM/WAV 录音、任务、机检与返修）
 - 部署：本地 venv / Docker / Docker Compose + Nginx TLS 反向代理
 
 | 入口 | 地址 |
 |---|---|
 | 平台首页 | `http://127.0.0.1:8100` |
+| 方言采集管理台 | `http://127.0.0.1:8100/collection-admin` |
+| 方言采集小程序 | 微信开发者工具导入 `miniprogram/` |
 | 健康检查 | `GET /health` |
 | Prometheus 指标 | `GET /metrics` |
 | Swagger 文档 | `GET /docs` |
@@ -42,6 +45,102 @@ npm run dev          # http://127.0.0.1:5173
 - 覆盖长音频拉框标注、质检、返修、交付验收、数据统计、错题与组织管理。
 - 47 个路由页面已无 mock 残留；验收命令 `npm run audit:routes`、`npm run typecheck`、`npm run build`。
 - 进度、差距与遗留项见 [docs/vendor-workspace-roadmap.md](docs/vendor-workspace-roadmap.md)。
+
+### XR方言留声机：方言采集小程序与生产闭环（`miniprogram/`）
+
+原生微信小程序，AppID 为 `wxd4086674e6caa037`，后端复用本仓库账号、会话与 SQLite 数据层，接口统一位于 `/api/collection/*`。覆盖 **语料导入 → 批次发布 → 发音人领取 → 本地录音 → 断点重传 → 机检/人工质检 → 返修 → 合格交付 → 供应商标注** 的完整流程。
+
+#### 采集端能力
+
+- **账号与授权**：平台账号登录、微信 `jscode2session` 一键登录、首次头像/昵称引导、发音人资料、采集授权、当前位置记录。
+- **单句与整套任务**：我的任务、公开采集、状态筛选、返修优先、批次名额领取；每位领取人拥有独立的整套录制明细。
+- **合格份数控制**：同一文本按不同发音人的合格录音计数，全部文本达到目标份数后批次自动完成，避免重复领取导致超采。
+- **原始音频**：`RecorderManager` 录制 16kHz / 16bit / 单声道 PCM，本地封装 WAV，支持回听、60 秒自动停止和实时音量波形。
+- **弱网可靠性**：录音先写本机待上传队列；上传失败保留原文件，支持单条续传和批量重传；服务端按 `local_id` 幂等处理并校验任务归属、文件哈希和音频参数。
+- **质量闭环**：时长、静音边界、空音频、重复内容等自动检查；管理台人工试听、通过、返修和批量审核，返修意见回传小程序。
+- **钱包**：方言币余额、任务冻结、累计结算和最近流水；1 元 = 100 方言币，支持微信小程序虚拟支付充值、提现申请、后台审核和微信零钱转账。
+
+#### 小程序页面与交互
+
+| 页面 | 路径 | 主要体验 |
+|---|---|---|
+| 品牌登录 | `pages/login/login` | 微信快捷登录、平台账号折叠表单、品牌声音波形 |
+| 首次引导 | `pages/onboarding/onboarding` | 头像、昵称、授权单步完成 |
+| 乡音首页 | `pages/home/home` | 个人进度、下一句推荐、待上传/返修提醒、录制规范 |
+| 任务中心 | `pages/tasks/tasks` | 我的/公开任务、状态筛选、单句和整套任务卡片 |
+| 整套采集 | `pages/batch/batch` | 批次进度、语料筛选、返修优先和连续录制 |
+| 录音工作台 | `pages/record/record` | 大字语料、语义参考、沉浸录音台、回听、上传和质检状态 |
+| 待上传中心 | `pages/uploads/uploads` | 本机 WAV 列表、失败状态、单条续传和批量重传 |
+| 我的钱包 | `pages/wallet/wallet` | 余额指标、档位充值、流水、提现记录和实时金额换算 |
+| 个人中心 | `pages/profile/profile` | 发音人档案、地区/方言、定位、授权和采集保障 |
+
+UI 使用暖白背景、墨绿主色与陶橙强调色，统一卡片、按钮、标签、表单、空状态和触摸反馈；录音页突出大字语料和实时波形，钱包提现弹层提供明确的“全部提现”按钮、方言币单位及人民币实时换算。基础库版本见 `miniprogram/project.config.json`，私有开发者设置 `project.private.config.json` 不入库。
+
+#### 采集管理台
+
+浏览器访问 `http://127.0.0.1:8100/collection-admin`，使用有采集管理权限的平台账号登录：
+
+1. **生产总览**：发音人、任务、合格时长、质检中和返修数据。
+2. **语料包导入**：上传 `.7z` / `.zip`，按目录配对解析 XLSX 与 JSONL，保留方言原文、转写、标准义、参考时长、实体和地区；相同文件哈希幂等导入。
+3. **发布管理**：按地区定向或公开发布，配置每条文本目标份数、可领取人数与准入方式；发布记录支持再次发布。
+4. **录制与质检**：查看批次、个人任务和逐条文本进度，试听原始 WAV，填写返修意见或批量审核。
+5. **交付**：按原目录和模板导出合格 ZIP；已完成批次可幂等发布到供应商标注平台，并同步发音人、地区、设备和场景元数据。
+6. **资金与人员**：发音人认证、提现审核、微信转账和状态追踪。
+
+#### 本地运行小程序
+
+```bash
+# 1. 启动完整后端（包含采集、管理台和钱包接口）
+.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8100 --workers 1
+
+# 2. 如需独立部署不含钱包的采集服务，可运行
+.venv/bin/uvicorn app.collection_server:app --host 0.0.0.0 --port 8101 --workers 1
+```
+
+用微信开发者工具导入 `miniprogram/`，修改 `miniprogram/config.js`：
+
+```js
+module.exports = {
+  apiBaseUrl: 'http://127.0.0.1:8100', // 真机改为电脑局域网地址或 HTTPS 域名
+  showDemoAccount: true,               // 生产必须改为 false
+  sampleRate: 16000,
+  maxDurationSeconds: 60
+}
+```
+
+- 本地演示账号：`wangmin` / `chunke123`；开发者工具可关闭域名校验，真机必须配置 `request` 与 `uploadFile` HTTPS 合法域名。
+- 微信一键登录已在 `POST /api/collection/auth/wechat` 实现。服务端需配置 `WX_MINIPROGRAM_APPID` 和 `WX_MINIPROGRAM_SECRET`，未配置时明确返回 503，不伪造微信身份。
+- 录音和定位分别需要麦克风与位置权限；基础库或微信版本不支持对应支付能力时，应先在真机验证再发布。
+- `app/collection_server.py` 是精简采集服务入口；钱包接口由完整入口 `app.main:app` 提供。
+
+#### 虚拟支付与提现架构
+
+```text
+小程序 requestVirtualPayment / requestMerchantTransfer
+                  │
+                  ▼
+FastAPI 主服务（订单、钱包、冻结、幂等流水、提现审核）
+                  │ X-Payment-Gateway-Token
+                  ▼
+独立支付网关 app.payment_gateway:app
+                  │ 微信支付 APIv3 / 虚拟支付签名 / 商家转账
+                  ▼
+微信支付与虚拟支付回调 → 验签/解密 → 主服务幂等入账或结算
+```
+
+支付网关可用独立镜像启动：
+
+```bash
+docker build -f deploy/xr-payment-gateway.Dockerfile -t xr-payment-gateway .
+docker run -d --name xr-payment-gateway -p 8000:8000 \
+  --env-file /secure/path/xr-payment.env \
+  -v /secure/path/wechat-certs:/certificates:ro \
+  xr-payment-gateway
+```
+
+主服务和网关的必填环境变量见 [10. 配置项](#10-配置项)。生产环境必须启用回调验签、使用独立强随机网关 Token，并确保证书目录只读挂载；密钥、AppSecret、APIv3 Key、AppKey 和商户私钥均不得写入仓库。
+
+采集接口回归：`.venv/bin/python scripts/test_collection.py`。试录版本沿用本地媒体与 SQLite；规模量产按生产部署规划迁移 PostgreSQL 与 S3/MinIO。
 
 ---
 
@@ -158,28 +257,47 @@ chunke-label-platform/
 │   ├── ai_local.py        # 本地 LLM/OCR/分割服务层
 │   ├── overlap.py         # 重叠发言检测（ONNX）
 │   ├── editing.py         # 图像编辑指令标注、规范校验、体检与 JSONL 导出
-│   ├── serviceops.py       # 运营月报、工单 SLA、保密协议、培训考核
+│   ├── serviceops.py      # 运营月报、工单 SLA、保密协议、培训考核
+│   ├── collection.py      # 方言采集登录、任务、录音、机检与管理接口
+│   ├── collection_imports.py # 语料包解析、发布、交付导出与供应商同步
+│   ├── collection_server.py # 不含钱包的独立采集服务入口
+│   ├── payments.py        # 方言币钱包、充值、提现与幂等流水
+│   ├── payment_gateway.py # 微信支付签名、回调验签解密与商家转账网关
 │   └── static/
 │       ├── index.html
 │       ├── styles.css
 │       ├── app.js         # SPA 框架、任务、图片工作台（图形工具链/规范面板）
 │       ├── pages_v3.js    # 作业中心/任务大厅/three.js 点云工作台/质检/运维
 │       ├── pages_v4.js    # 控制台/模板编排/高级标注/质检算子
+│       ├── collection-admin.html # 方言采集管理台
+│       ├── collection-admin.css
+│       ├── collection-admin.js
 │       └── vendor/
 │           └── three.module.js  # three.js r160（本地 vendor，点云渲染）
+├── miniprogram/
+│   ├── pages/             # 登录、首页、任务、批次、录音、上传、钱包、我的等 9 页
+│   ├── utils/             # 请求、WAV 封装、格式化、头像与方言选项
+│   ├── tests/run-tests.js # 无微信真机依赖的小程序交互回归
+│   ├── app.json / app.wxss# 页面注册、导航与全局设计系统
+│   └── config.js          # API 地址、演示入口和录音参数
+├── prototype/vendor-workspace/ # Vue 3 供应商标注工作台
 ├── scripts/
 │   ├── run.sh             # 本地启动
 │   ├── asr_worker.py      # FunASR 离线转写 worker
 │   ├── detect_worker.py   # 图片检测 worker
 │   ├── loadtest.py        # 只读并发压测
+│   ├── test_collection.py # 方言采集端到端回归（临时数据库/媒体）
+│   ├── test_payments.py   # 钱包、充值、提现与回调幂等回归
+│   ├── test_payment_gateway.py # 支付签名、验签与回调解密回归
 │   └── import_datasets.py # KITTI/nuScenes/DAIR 外部数据集一键导入
 ├── deploy/
-│   └── nginx.conf         # TLS 终止与反向代理
+│   ├── nginx.conf         # TLS 终止与反向代理
+│   └── xr-payment-gateway.Dockerfile # 独立支付网关镜像
 ├── docs/
 │   ├── bid-gap-analysis/  # 招标需求差距分析与演示清单
 │   └── 数据标注平台系统研发汇报-差距分析.md
 ├── data/
-│   ├── media/             # 媒体文件（演示素材入库）
+│   ├── media/             # 媒体文件（采集运行媒体不入库）
 │   ├── backups/           # 运行期备份（gitignore）
 │   └── chunke.db          # SQLite（gitignore，首次启动生成）
 ├── Dockerfile
@@ -752,6 +870,10 @@ npm run dev          # http://127.0.0.1:5173
 | 运维 | `/metrics`、`/api/monitoring/summary`、`/api/ops/*` |
 | 结算 | `GET /api/settlements/preview`、`GET/POST /api/settlements`、`GET /api/settlements/{sid}`、`POST /api/settlements/{sid}/confirm`、`/pay`、`DELETE /api/settlements/{sid}` |
 | 邀请与审批 | `POST /api/invitations`、`GET /api/invitations`、`POST /api/invitations/{id}/cancel`、`POST /api/invitations/{id}/decide` |
+| 方言采集端 | `POST /api/collection/auth/login`、`/auth/wechat`、`GET /overview`、`GET /tasks`、`POST /tasks/{id}/claim`、`GET /batches`、`POST /batches/{id}/claim`、`GET /assignments/{id}`、`POST /recordings`、`PUT /profile`、`POST /profile/location` |
+| 方言采集管理 | `GET/POST /api/collection/admin/imports`、`POST /imports/{id}/publish`、`GET /admin/batches`、`POST /admin/batches/{id}/publish-vendor`、`GET /admin/recordings`、`POST /admin/recordings/{id}/review`、`POST /admin/recordings/bulk-review` |
+| 方言币钱包 | `GET /api/collection/payments/wallet`、`POST /payments/virtual/recharge`、`GET /payments/orders/{id}`、`POST /payments/withdraw`、`GET /payments/withdrawals`、`POST /payments/admin/withdrawals/{id}/review`、`/transfer` |
+| 支付回调 | `POST /api/collection/payments/virtual/notify`、`POST /api/collection/payments/wechat/notify`；仅接受共享 Token 鉴权的网关回调，订单金额与状态在服务端校验并幂等入账 |
 | 开放 API | `/api/v1/*`（API Key）、`/scim/v2/*`（SCIM Token） |
 
 分页与错误约定：列表接口使用 `page`/`limit`，错误统一返回 `{"detail": "..."}` 并带对应 HTTP 状态码。
@@ -786,8 +908,35 @@ npm run dev          # http://127.0.0.1:5173
 | `CK_LLM_URL` / `CK_OPENAI_BASE_URL` | OpenAI 兼容大模型服务地址（优先于本机 Ollama 发现） |
 | `CK_LLM_MODEL` | 大模型名称 |
 | `CK_LLM_KEY` | 大模型服务密钥（Ollama 默认为 `ollama`） |
+| `VENDOR_PUBLIC_URL` | 采集管理台“进入标注平台”链接使用的供应商工作台公开地址 |
+| `WX_MINIPROGRAM_APPID` | 微信小程序 AppID；默认使用项目配置中的 AppID |
+| `WX_MINIPROGRAM_SECRET` | 微信小程序 AppSecret；一键登录、身份绑定和虚拟支付下单必需，严禁提交仓库 |
+| `XR_PAY_GATEWAY_URL` | 独立支付网关内部地址，例如 `http://127.0.0.1:8000`，末尾不带 `/` |
+| `XR_PAY_GATEWAY_TOKEN` | 主服务与支付网关之间的共享 Token；生产环境使用高强度随机值并定期轮换 |
+
+支付网关独立环境变量：
+
+| 变量 | 说明 |
+|---|---|
+| `XR_PAY_APPID` | 微信支付使用的小程序 AppID |
+| `WECHAT_PAY_V3_MCH_ID` | 微信支付商户号 |
+| `WECHAT_PAY_V3_API_KEY` | 32 字节商户 APIv3 密钥，用于回调资源 AES-256-GCM 解密 |
+| `WECHAT_PAY_V3_CERT_DIR` | 商户证书目录，需包含 `apiclient_key.pem` 与 `apiclient_cert.pem` |
+| `XR_WECHAT_PUBLIC_KEY_PATH` | 微信支付公钥路径，用于通知 RSA 验签 |
+| `XR_WECHAT_VERIFY_SIGNATURE` | 是否强制校验微信支付通知签名；生产必须设为 `true` |
+| `XR_PAY_NOTIFY_URL` | 微信支付 APIv3 回调到网关的公网 HTTPS 地址 |
+| `XR_COLLECTION_NOTIFY_URL` | 网关转发支付结果到主服务的地址，通常为 `https://<DOMAIN>/api/collection/payments/wechat/notify` |
+| `XR_VIRTUAL_OFFER_ID` | 微信虚拟支付 `offerId` |
+| `XR_VIRTUAL_APP_KEY` | 正式环境虚拟支付 AppKey |
+| `XR_VIRTUAL_SANDBOX_APP_KEY` | 沙箱 AppKey，仅在显式允许沙箱且小程序为开发版/体验版时使用 |
+| `XR_VIRTUAL_NOTIFY_TOKEN` | 虚拟支付消息通知 Token |
+| `XR_VIRTUAL_ENCODING_AES_KEY` | 虚拟支付加密通知的 43 位 EncodingAESKey；明文通知可不配置 |
+| `XR_VIRTUAL_NOTIFY_URL` | 虚拟支付结果转发到主服务的地址，通常为 `https://<DOMAIN>/api/collection/payments/virtual/notify` |
+| `XR_VIRTUAL_FORCE_PRODUCTION` | 默认 `true`，强制使用正式虚拟支付；仅开发测试可显式设为 `false` |
 
 > `docker-compose.yml` 中的 `CK_PUBLIC_URL` 目前仅作为部署标注保留；应用本身通过请求头 `X-Forwarded-Proto` / `Host` 推导对外地址。如需固定 OIDC 回调，请在设置中填写 `sso_redirect_uri`。
+>
+> 支付网关不能仅配置上述变量就直接上线：还需在微信商户平台/小程序虚拟支付后台配置商品、回调地址与证书，并用真实小额订单验证签名、入账、重复通知、提现和失败解冻。
 
 ---
 
@@ -798,6 +947,8 @@ npm run dev          # http://127.0.0.1:5173
 - 备份目录：`data/backups/`（已被 `.gitignore` 忽略）。
 - 凭据加密密钥：`data/secret.key` 或 `CK_SECRET_KEY`（不入库）。**丢失密钥将无法解密已保存的第三方凭据。**
 - 主要数据表：`tenants`、`tenant_members`、`users`、`orgs`、`teams`、`projects`、`project_members`、`task_roles`、`tasks`、`annotations`、`annotation_versions`、`acceptance_records`、`appeal_records`、`exam_papers`、`exam_records`、`templates`、`template_layouts`、`template_versions`、`spec_templates`、`datasets`、`dataset_versions`、`dataset_items`、`workflows`、`task_packages`、`rework_events`、`qc_records`、`quality_rules`、`settlements`、`settlement_items`、`invitations`、`sessions`、`operators`、`operator_runs`、`integration_endpoints`、`sync_logs`、`secret_vault`、`api_keys`、`security_events`、`capacity_snapshots`。
+- 方言采集数据表：`collection_profiles`、`collection_batches`、`collection_batch_items`、`collection_assignments`、`collection_tasks`、`collection_recordings`、`collection_imports`、`collection_import_groups`、`collection_import_items`、`collection_releases`、`collection_vendor_batches`、`collection_wallet_accounts`、`collection_wallet_ledger`、`collection_payment_orders`、`collection_withdrawals`。
+- 采集音频、头像、导入包和导出文件位于 `data/media/collection/`，已加入 `.gitignore`。备份业务数据时必须同时备份数据库与该目录；仅复制数据库会丢失原始 WAV 和交付文件。
 
 **手动备份示例**
 
@@ -817,19 +968,41 @@ cp data/secret.key data/backups/secret.key.bak
 ## 12. 测试与压测
 
 ```bash
-# 语法检查
+# 后端与静态管理台语法检查
 python3 -m py_compile app/*.py
 node --check app/static/app.js
 node --check app/static/pages_v3.js
 node --check app/static/pages_v4.js
+node --check app/static/collection-admin.js
+
+# 小程序：登录、任务领取、真实 PCM/WAV 封装、失败重传、钱包提现与定位
+node miniprogram/tests/run-tests.js
+
+# 采集端到端：导入、发布、领取、录音、机检、返修、导出与供应商交付
+.venv/bin/python scripts/test_collection.py
+
+# 钱包与支付：金额校验、回调鉴权、幂等入账、冻结、提现、取消与结算
+.venv/bin/python scripts/test_payments.py
+
+# 支付网关：RSA 签名/验签、AES-GCM 解密、虚拟币参数和通知
+.venv/bin/python scripts/test_payment_gateway.py
+
+# 供应商工作台：路由审计、类型检查与生产构建
+cd prototype/vendor-workspace
+npm run audit:routes
+npm run typecheck
+npm run build
+cd ../..
 
 # 健康检查
 curl -s http://127.0.0.1:8100/health
 
 # 只读并发压测
-python3 scripts/loadtest.py --base http://127.0.0.1:8100 \
+.venv/bin/python scripts/loadtest.py --base http://127.0.0.1:8100 \
   --user admin --password chunke123 --concurrency 20 --rounds 10
 ```
+
+采集与钱包回归脚本使用 `data/tmp/` 下的临时数据库和临时媒体目录，结束后自动清理；首次克隆后需先启动一次后端生成本地种子数据库。支付测试使用伪造的测试密钥和临时证书，不会向微信发起真实扣款。小程序测试不依赖微信开发者工具，但发布前仍应使用开发者工具和真机检查 WXML/WXSS 渲染、麦克风、定位、虚拟支付及商家转账能力。
 
 接口冒烟示例：
 
@@ -894,6 +1067,8 @@ curl -s -b /tmp/ck.jar -H 'Content-Type: application/json' \
 - 多语言已覆盖主流程（导航/登录/工作台/任务中心/状态/常用按钮），深层管理页词条与越南语细粒度校对可在 `I18N` 词典中继续扩充。
 - 页面水印已实现；导出 CSV/JSON 文件内嵌水印未实现，避免破坏训练数据格式。
 - 批量导入支持 CSV 上传与 JSON 批量；百万级性能、平板适配与私有化安装包需在交付环境专项验证。
+- 小程序自动化测试覆盖业务逻辑，不替代微信开发者工具编译和真机渲染；不同机型的安全区、键盘、录音中断恢复、虚拟支付与零钱到账必须专项验收。
+- 支付回归不连接真实微信商户环境；上线前仍需完成商户资质、虚拟支付商品、商家转账额度、回调公网可达性和真实小额资金对账。
 
 ---
 
@@ -902,10 +1077,11 @@ curl -s -b /tmp/ck.jar -H 'Content-Type: application/json' \
 - **默认口令必须修改**：所有演示账号初始密码均为 `chunke123`，上线前请重置或停用。建议开启 `mfa_required`。
 - **Cookie 会话**：HttpOnly + SameSite=Lax，12 小时过期；请始终通过 HTTPS 访问。反向代理需正确传递 `X-Forwarded-Proto`，否则浏览器可能拒绝写入 Cookie。
 - **密钥管理**：`CK_SECRET_KEY` / `data/secret.key` 用于加密第三方凭据，务必纳入密钥管理并单独备份，不要提交到仓库。
+- **支付密钥**：`WX_MINIPROGRAM_SECRET`、APIv3 Key、虚拟支付 AppKey、商户私钥和网关 Token 只能通过安全的密钥管理或环境变量注入；支付回调生产环境必须验签，内部接口不得暴露公网。
 - **网络暴露面**：应用只需对网关开放 `8100`；数据库、模型服务（Ollama 11434）、MinIO、Prometheus、NPM 管理台（81）均不应直接暴露公网。
 - **上传与下载**：默认限制 2 GB 请求体；媒体访问支持短时 Token 与下载策略；如需更强隔离，可将 `data/media` 挂载到独立磁盘并限制系统用户权限。
 - **审计**：登录、质检、验收、结算、集成同步等关键动作写入审计日志，可通过审计导出与 TC609 证据包留存。
-- **公开仓库注意事项**：本 README 与代码不包含生产口令、私钥或真实公网地址；部署时请使用占位符替换，不要把服务器凭据写入文档或提交历史。
+- **公开仓库注意事项**：不得提交生产口令、AppSecret、APIv3 Key、商户私钥、微信支付证书或恢复码。仓库中的演示账号和部署域名仅用于项目配置参考，上线前必须核对并替换；本地数据库、采集媒体、嵌套商务 PDF 和小程序私有配置均已忽略。
 
 ---
 

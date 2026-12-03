@@ -135,6 +135,11 @@ const router = createRouter({
 })
 
 router.beforeEach((to) => {
+  if (to.query.v) {
+    const query = { ...to.query }
+    delete query.v
+    return { path: to.path, query, hash: to.hash, replace: true }
+  }
   const session = useSession()
   if (to.meta.requiresAuth && !session.loggedIn) return '/login'
   if (to.path === '/login' && session.loggedIn) return '/orgs'

@@ -1,0 +1,66 @@
+.home-header { display: flex; align-items: center; justify-content: space-between; padding: 12rpx 4rpx 28rpx; }
+.home-header-copy { min-width: 0; }
+.greeting { margin-top: 6rpx; overflow: hidden; font-size: 39rpx; font-weight: 700; letter-spacing: -1rpx; text-overflow: ellipsis; white-space: nowrap; }
+.header-note { margin-top: 6rpx; color: #7b8a81; font-size: 22rpx; }
+.avatar { display: flex; align-items: center; justify-content: center; flex: 0 0 82rpx; width: 82rpx; min-width: 82rpx; max-width: 82rpx; height: 82rpx; min-height: 82rpx; margin-left: 20rpx; overflow: hidden; border: 5rpx solid #ffffff; border-radius: 50%; background: #dfece3; color: #315d4a; font-family: "Songti SC", serif; font-size: 31rpx; box-shadow: 0 4rpx 16rpx rgba(27,66,49,.1); }
+.home-header .avatar-image { display: block; width: 82rpx; height: 82rpx; }
+
+.hero { position: relative; min-height: 474rpx; overflow: hidden; border-radius: 34rpx; background: linear-gradient(140deg, #1b5744 0%, #123f33 58%, #0d342b 100%); box-shadow: 0 20rpx 42rpx rgba(20,65,49,.18); color: #ffffff; }
+.hero-orbit { position: absolute; border: 1rpx solid rgba(236,190,129,.16); border-radius: 50%; }
+.orbit-one { top: 36rpx; right: -158rpx; width: 410rpx; height: 410rpx; }
+.orbit-two { top: 108rpx; right: -86rpx; width: 266rpx; height: 266rpx; border-color: rgba(255,255,255,.08); }
+.hero-content { position: relative; z-index: 2; padding: 32rpx 32rpx 30rpx; }
+.hero-topline { display: flex; align-items: center; justify-content: space-between; }
+.hero-kicker { display: flex; align-items: center; color: #e5c18e; font-size: 20rpx; letter-spacing: 2rpx; }
+.hero-kicker text { width: 9rpx; height: 9rpx; margin-right: 12rpx; border-radius: 50%; background: #e8b979; box-shadow: 0 0 0 6rpx rgba(232,185,121,.1); }
+.hero-region { max-width: 220rpx; overflow: hidden; padding: 5rpx 14rpx; border: 1rpx solid rgba(255,255,255,.14); border-radius: 999rpx; color: #d5e4db; font-size: 19rpx; text-overflow: ellipsis; white-space: nowrap; }
+.hero-title { margin-top: 25rpx; white-space: pre-line; font-family: "Songti SC", serif; font-size: 46rpx; font-weight: 600; line-height: 1.45; letter-spacing: 3rpx; }
+.hero-location { margin-top: 9rpx; color: #adc8ba; font-size: 21rpx; }
+.hero-progress-head { display: flex; align-items: flex-end; justify-content: space-between; margin-top: 28rpx; }
+.duration-label { color: #b2cabe; font-size: 20rpx; }
+.duration-value { margin-top: 1rpx; font-size: 37rpx; font-weight: 650; font-variant-numeric: tabular-nums; }
+.progress-percent { color: #edc590; font-size: 35rpx; font-weight: 650; }
+.progress-percent text { margin-left: 2rpx; font-size: 20rpx; font-weight: 400; }
+.progress-track { height: 9rpx; margin-top: 14rpx; overflow: hidden; border-radius: 99rpx; background: rgba(255,255,255,.13); }
+.progress-value { height: 100%; border-radius: inherit; background: linear-gradient(90deg, #dca867, #f0ca96); }
+.progress-note { display: flex; justify-content: space-between; margin-top: 10rpx; color: #b2c9bd; font-size: 18rpx; }
+.progress-note text { color: #8fb1a0; }
+
+.notice { display: flex; align-items: center; margin-top: 18rpx; padding: 22rpx 24rpx; border: 1rpx solid #e2eae2; border-radius: 22rpx; background: #edf4ee; }
+.rework-notice { border-color: #f1dfd5; background: #fff0e8; }
+.notice-symbol { display: flex; align-items: center; justify-content: center; flex: none; width: 52rpx; height: 52rpx; margin-right: 18rpx; border-radius: 17rpx; background: #d9e9dd; color: #3c745a; font-size: 27rpx; font-weight: 600; }
+.rework-symbol { background: #f5d9ca; color: #a7543b; }
+.notice-copy { flex: 1; min-width: 0; }
+.notice-title { color: #345c49; font-size: 24rpx; font-weight: 650; }
+.rework-notice .notice-title { color: #8e4b37; }
+.notice-description { margin-top: 2rpx; color: #7b9082; font-size: 20rpx; }
+.rework-notice .notice-description { color: #a87865; }
+.notice .chevron { margin-left: 14rpx; }
+
+.stat-strip { display: flex; align-items: center; margin-top: 20rpx; padding: 25rpx 0; }
+.stat-item { flex: 1; text-align: center; }
+.stat-number { font-size: 37rpx; font-weight: 700; font-variant-numeric: tabular-nums; }
+.stat-label { margin-top: 1rpx; color: #7e8d84; font-size: 21rpx; }
+.stat-divider { width: 1rpx; height: 44rpx; background: #e8ede7; }
+
+.next-task { padding: 28rpx; }
+.task-topline { display: flex; align-items: center; justify-content: space-between; }
+.task-label { color: #7f8e85; font-size: 21rpx; }
+.task-label text { margin-right: 10rpx; color: #ae804b; font-size: 17rpx; font-weight: 700; letter-spacing: 2rpx; }
+.task-tags { display: flex; gap: 10rpx; margin-top: 20rpx; }
+.task-prompt { margin: 20rpx 0 12rpx; color: #203e33; font-family: "Songti SC", serif; font-size: 35rpx; font-weight: 600; line-height: 1.7; }
+.task-meta { color: #849189; font-size: 21rpx; }
+.record-button { margin-top: 26rpx; padding: 0 24rpx; }
+.record-button-dot { width: 17rpx; height: 17rpx; margin-right: 13rpx; border: 3rpx solid rgba(255,255,255,.7); border-radius: 50%; background: #ef9b73; }
+.record-button > text { position: absolute; right: 26rpx; font-size: 32rpx; font-weight: 300; }
+.record-button { position: relative; }
+
+.guide-heading { display: flex; align-items: center; justify-content: space-between; margin-top: 30rpx; padding: 24rpx 26rpx; border: 1rpx solid #e4eae3; border-radius: 24rpx; background: #eef3ed; }
+.guide-heading-title { color: #385749; font-size: 25rpx; font-weight: 650; }
+.guide-heading-note { margin-top: 3rpx; color: #849188; font-size: 20rpx; }
+.guide-toggle { display: flex; align-items: center; justify-content: center; width: 52rpx; height: 52rpx; margin-left: 16rpx; border-radius: 50%; background: #ffffff; color: #48705b; font-size: 29rpx; }
+.guide { margin-top: 12rpx; padding: 3rpx 26rpx; }
+.guide-row { display: flex; align-items: center; padding: 23rpx 0; }
+.guide-index { width: 62rpx; color: #b28753; font-family: "Songti SC", serif; font-size: 24rpx; }
+.guide-title { font-size: 25rpx; font-weight: 650; }
+.guide-note { color: #7f8e85; font-size: 21rpx; }

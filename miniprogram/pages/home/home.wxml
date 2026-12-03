@@ -1,0 +1,111 @@
+<view class="page home-page">
+  <view class="home-header">
+    <view class="home-header-copy">
+      <view class="eyebrow">VOICES OF CHINA</view>
+      <view class="greeting">{{greeting}}，{{userName}}</view>
+      <view class="header-note">今天，也为家乡留一句声音</view>
+    </view>
+    <image wx:if="{{avatarUrl}}" class="avatar avatar-image" src="{{avatarUrl}}" mode="aspectFill" />
+    <view wx:else class="avatar">{{userInitial}}</view>
+  </view>
+
+  <view wx:if="{{loading}}" class="loading-state">正在唤醒山河乡音…</view>
+  <block wx:else>
+    <view class="hero">
+      <view class="hero-orbit orbit-one"></view>
+      <view class="hero-orbit orbit-two"></view>
+      <view class="hero-content">
+        <view class="hero-topline">
+          <view class="hero-kicker"><text></text> 全民方言采录计划</view>
+          <view class="hero-region">{{profile.dialect || '家乡方言'}}</view>
+        </view>
+        <view class="hero-title">让每一种乡音\n都被听见</view>
+        <view class="hero-location">{{profile.district || profile.city || '完善地区资料，匹配家乡任务'}}</view>
+
+        <view class="hero-progress-head">
+          <view>
+            <view class="duration-label">已积累有效乡音</view>
+            <view class="duration-value">{{approvedDuration}}</view>
+          </view>
+          <view class="progress-percent">{{stats.progress}}<text>%</text></view>
+        </view>
+        <view class="progress-track"><view class="progress-value" style="width: {{stats.progress}}%"></view></view>
+        <view class="progress-note">个人目标 {{targetDuration}}<text>每一次通过，都离目标更近一点</text></view>
+      </view>
+    </view>
+
+    <view wx:if="{{pendingUploads.length}}" class="upload-notice notice pressable" hover-class="pressable-hover" bindtap="goUploads">
+      <view class="notice-symbol upload-symbol">↑</view>
+      <view class="notice-copy">
+        <view class="notice-title">{{pendingUploads.length}} 条录音等待上传</view>
+        <view class="notice-description">已妥善保存在本机，网络恢复后继续</view>
+      </view>
+      <view class="chevron">›</view>
+    </view>
+
+    <view wx:if="{{stats.taskCounts.rejected}}" class="rework-notice notice pressable" hover-class="pressable-hover" bindtap="goRework">
+      <view class="notice-symbol rework-symbol">!</view>
+      <view class="notice-copy">
+        <view class="notice-title">{{stats.taskCounts.rejected}} 条乡音需要返修</view>
+        <view class="notice-description">查看质检意见，调整后再录一次</view>
+      </view>
+      <view class="chevron">›</view>
+    </view>
+
+    <view class="stat-strip card">
+      <view class="stat-item">
+        <view class="stat-number">{{stats.taskCounts.pending}}</view>
+        <view class="stat-label">待录制</view>
+      </view>
+      <view class="stat-divider"></view>
+      <view class="stat-item">
+        <view class="stat-number">{{stats.taskCounts.submitted}}</view>
+        <view class="stat-label">质检中</view>
+      </view>
+      <view class="stat-divider"></view>
+      <view class="stat-item">
+        <view class="stat-number">{{stats.taskCounts.approved}}</view>
+        <view class="stat-label">已通过</view>
+      </view>
+    </view>
+
+    <view class="section-title">下一句乡音 <text class="section-link" bindtap="goTasks">全部任务 ›</text></view>
+    <view wx:if="{{nextTask}}" class="next-task card pressable" hover-class="pressable-hover" bindtap="startTask">
+      <view class="task-topline">
+        <view class="task-label"><text>NEXT</text> 今日推荐</view>
+        <view class="task-status status-{{nextTask.status}}">{{nextTask.statusLabel}}</view>
+      </view>
+      <view class="task-tags">
+        <view class="tag warm">{{nextTask.scenario}}</view>
+        <view class="tag">{{nextTask.recommendedSeconds}} 秒左右</view>
+      </view>
+      <view class="task-prompt">{{nextTask.promptText}}</view>
+      <view class="task-meta">{{nextTask.taskNo}} · 自然表达，不必逐字模仿</view>
+      <button class="primary-button record-button" catchtap="startTask">
+        <view class="record-button-dot"></view>
+        {{nextTask.status === 'rejected' ? '按意见重新录制' : '开始录制'}}
+        <text>→</text>
+      </button>
+    </view>
+    <view wx:else class="empty-state card">
+      <view class="empty-symbol">音</view>
+      <view class="empty-title">这一阶段的乡音已录完</view>
+      <view class="empty-note">新的语料正在路上，感谢你的认真表达</view>
+    </view>
+
+    <view class="guide-heading" bindtap="toggleGuide">
+      <view>
+        <view class="guide-heading-title">录得自然的三个小约定</view>
+        <view class="guide-heading-note">花 30 秒了解，让录音一次通过</view>
+      </view>
+      <view class="guide-toggle">{{showGuide ? '−' : '＋'}}</view>
+    </view>
+    <view wx:if="{{showGuide}}" class="guide card">
+      <view class="guide-row"><view class="guide-index">01</view><view><view class="guide-title">留一点呼吸</view><view class="guide-note">开始和结束各留 0.1～0.5 秒静音</view></view></view>
+      <view class="divider"></view>
+      <view class="guide-row"><view class="guide-index">02</view><view><view class="guide-title">只说家乡话</view><view class="guide-note">用自然语速表达，避免普通话和其他方言</view></view></view>
+      <view class="divider"></view>
+      <view class="guide-row"><view class="guide-index">03</view><view><view class="guide-title">一个人的声音</view><view class="guide-note">保持环境安静，不要录入插话和应答声</view></view></view>
+    </view>
+  </block>
+</view>

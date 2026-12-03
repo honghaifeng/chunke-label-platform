@@ -56,6 +56,12 @@ export interface Task {
   progress?: number
   name?: string
   mediaUrl?: string
+  recordingDevice?: string
+  speakerGender?: string
+  speakerAge?: string
+  speakerCity?: string
+  topic?: string
+  scene?: string
 }
 
 export interface ReworkItem {

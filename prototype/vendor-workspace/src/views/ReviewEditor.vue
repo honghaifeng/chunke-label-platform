@@ -15,6 +15,7 @@ const router = useRouter()
 const pid = Number(route.params.pid)
 const tid = Number(route.params.tid)
 const task = ref<Task | null>(null)
+const audio = ref<HTMLAudioElement | null>(null)
 
 const selectedId = ref<number | null>(null)
 const filter = ref<'all' | 'pending' | 'rejected'>('all')
@@ -31,8 +32,6 @@ const rejectNote = ref('')
 const showAllReject = ref(false)
 const allRejectReason = ref('整体质量不达标')
 const submitting = ref(false)
-
-let timer: number | null = null
 
 onMounted(async () => {
   try {
@@ -73,7 +72,7 @@ const list = computed(() => {
 function select(id: number) {
   selectedId.value = id
   const s = task.value?.segments.find((x) => x.id === id)
-  if (s) playhead.value = s.start
+  if (s) seek(s.start)
 }
 
 async function pass(seg: Segment) {
@@ -177,29 +176,39 @@ async function submitAllReject() {
   setTimeout(() => router.push(`/vendor/project/${pid}/long-audio-review`), 400)
 }
 
-function togglePlay() {
+function seek(time: number) {
   if (!task.value) return
+  const value = Math.max(0, Math.min(task.value.duration, Number(time) || 0))
+  playhead.value = value
+  if (audio.value) audio.value.currentTime = value
+}
+
+async function togglePlay() {
+  const player = audio.value
+  if (!player || !task.value) {
+    toast('音频尚未加载完成，请稍后重试', 'err')
+    return
+  }
   if (playing.value) return stop()
-  playing.value = true
-  timer = window.setInterval(() => {
-    if (!task.value) return
-    playhead.value = Math.min(task.value.duration, playhead.value + 0.1 * speed.value)
-    if (playhead.value >= task.value.duration) stop()
-  }, 100)
+  if (player.ended || playhead.value >= task.value.duration) seek(0)
+  player.playbackRate = speed.value
+  try {
+    await player.play()
+  } catch {
+    toast('浏览器未能播放音频，请再次点击播放', 'err')
+  }
 }
 
 function stop() {
+  audio.value?.pause()
   playing.value = false
-  if (timer) {
-    clearInterval(timer)
-    timer = null
-  }
 }
 
 function audioLeft() {
   const s = selected.value
   if (!s) return
-  playhead.value = s.start
+  seek(s.start)
+  if (!playing.value) void togglePlay()
   toast(`试听区间 ${fmtTime(s.start)} - ${fmtTime(s.end)}`, 'info')
 }
 
@@ -208,6 +217,18 @@ onBeforeUnmount(stop)
 
 <template>
   <div v-if="task" class="editor">
+    <audio
+      v-if="task.mediaUrl"
+      ref="audio"
+      :src="task.mediaUrl"
+      preload="auto"
+      style="display: none"
+      @timeupdate="playhead = audio?.currentTime || 0"
+      @play="playing = true"
+      @pause="playing = false"
+      @ended="playing = false"
+      @error="playing = false; toast('音频加载失败，请刷新页面后重试', 'err')"
+    ></audio>
     <div class="ed-head">
       <button class="btn ghost sm" @click="router.push(`/vendor/project/${pid}/long-audio-review`)">← 返回</button>
       <span class="task-no">#{{ task.id }}</span>
@@ -228,14 +249,14 @@ onBeforeUnmount(stop)
         <div class="transport">
           <button class="play" @click="togglePlay">{{ playing ? '❙❙' : '▶' }}</button>
           <span class="mono time">{{ fmtTime(playhead) }} / {{ fmtTime(task.duration) }}</span>
-          <input v-model.number="playhead" type="range" min="0" :max="task.duration" step="0.1" class="range grow" />
-          <select v-model.number="speed" class="select sm">
+          <input v-model.number="playhead" type="range" min="0" :max="task.duration" step="0.1" class="range grow" @input="seek(playhead)" />
+          <select v-model.number="speed" class="select sm" @change="audio && (audio.playbackRate = speed)">
             <option :value="0.5">0.5x</option><option :value="1">1.0x</option>
             <option :value="1.5">1.5x</option><option :value="2">2.0x</option>
           </select>
           <span class="muted" style="font-size: 12px">缩放</span>
           <input v-model.number="zoom" type="range" min="1" max="6" step="0.5" class="range" style="width: 80px" />
-          <button class="btn sm ghost" @click="zoom = 1; playhead = 0">全长</button>
+          <button class="btn sm ghost" @click="zoom = 1; seek(0)">全长</button>
           <button class="btn sm" @click="audioLeft">试听左侧区间</button>
         </div>
 
@@ -243,13 +264,14 @@ onBeforeUnmount(stop)
           :duration="task.duration"
           :segments="task.segments"
           :speakers="speakers"
+          :audio-url="task.mediaUrl"
           :selected-id="selectedId"
           :zoom="zoom"
           :playhead="playhead"
           mode="qc"
           :editable="false"
           @select="select"
-          @seek="(t) => (playhead = t)"
+          @seek="seek"
         />
 
         <div class="qc-bar">

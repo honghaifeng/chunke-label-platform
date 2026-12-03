@@ -97,9 +97,38 @@ def _user_ref(uid) -> dict | None:
     return {"id": u["id"], "name": u["name"]} if u else None
 
 
+def _collection_metadata(task: dict) -> dict:
+    external_id = task.get("external_id") or ""
+    if not external_id:
+        return {}
+    row = db.row(
+        "SELECT r.device_info,p.gender,p.age_group,p.province,p.city,p.district,p.dialect,ct.scenario"
+        " FROM collection_tasks ct JOIN collection_recordings r ON r.task_id=ct.id"
+        " LEFT JOIN collection_profiles p ON p.user_id=r.user_id WHERE ct.task_no=? ORDER BY r.id DESC LIMIT 1",
+        (external_id,),
+    )
+    if not row:
+        return {}
+    try:
+        device = json.loads(row["device_info"] or "{}")
+    except ValueError:
+        device = {}
+    model = str(device.get("model") or "").strip()
+    system = str(device.get("system") or "").strip()
+    gender = {"male": "男", "female": "女"}.get(row["gender"] or "", "")
+    age = {"young": "青年", "middle": "中年", "senior": "老年"}.get(row["age_group"] or "", "")
+    return {
+        "recordingDevice": " · ".join(value for value in (model, system) if value),
+        "speakerGender": gender, "speakerAge": age,
+        "speakerCity": " · ".join(value for value in (row["province"], row["city"], row["district"]) if value),
+        "topic": row["scenario"] or row["dialect"] or "",
+        "scene": row["scenario"] or "",
+    }
+
+
 def _task_out(task: dict) -> dict:
     media = task.get("media_path") or ""
-    return {
+    result = {
         "id": task["id"],
         "externalId": task.get("external_id") or "",
         "projectId": task["project_id"],
@@ -122,6 +151,8 @@ def _task_out(task: dict) -> dict:
         "updatedAt": task.get("updated_at"),
         "createdAt": task.get("created_at"),
     }
+    result.update(_collection_metadata(task))
+    return result
 
 
 def _segment_out(seg: dict) -> dict:
@@ -803,13 +834,18 @@ def vendor_orgs(user: dict = Depends(me)):
 
 
 @router.get("/api/vendor/org/members")
-def vendor_org_members(status: str = "", keyword: str = "", user: dict = Depends(me)):
-    """组织成员列表（成员管理页 / 项目成员候选）。"""
-    conds = ["1=1"]
-    vals: list = []
+def vendor_org_members(status: str = "", keyword: str = "", scope: str = "internal", user: dict = Depends(me)):
+    """内部成员与外部发音人分目录管理。"""
+    if scope not in ("internal", "external"):
+        raise HTTPException(400, "成员范围不正确")
+    conds = ["user_source=?"]
+    vals: list = [scope]
     if user.get("org_id") and not auth.is_admin(user):
-        conds.append("org_id=?")
-        vals.append(user["org_id"])
+        if scope == "external":
+            conds.append("org_id=(SELECT id FROM orgs WHERE code='external-speakers')")
+        else:
+            conds.append("org_id=?")
+            vals.append(user["org_id"])
     if status in ("active", "disabled"):
         conds.append("status=?")
         vals.append(status)
@@ -832,7 +868,8 @@ def vendor_org_members(status: str = "", keyword: str = "", user: dict = Depends
             "phone": u.get("phone") or "",
             "role": u["platform_role"],
             "roleLabel": auth.PLATFORM_ROLES.get(u["platform_role"], u["platform_role"]),
-            "orgRole": "普通成员",
+            "orgRole": "外部发音人" if scope == "external" else "普通成员",
+            "source": scope,
             "dept": dept["name"] if dept else "",
             "subOrg": org["name"] if org else "",
             "status": "活跃" if u["status"] == "active" else "停用",

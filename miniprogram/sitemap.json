@@ -1,0 +1,4 @@
+{
+  "desc": "XR方言留声机页面索引配置",
+  "rules": [{"action": "allow", "page": "*"}]
+}

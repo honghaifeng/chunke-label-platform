@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Cache-Control" content="no-store">
+  <meta http-equiv="Pragma" content="no-cache">
+  <meta http-equiv="Expires" content="0">
+  <title>XR方言留声机 · 采集管理</title>
+  <link rel="stylesheet" href="/static/collection-admin.css?v=20261202-4">
+</head>
+<body>
+  <section id="loginView" class="login-page" hidden>
+    <div class="login-landscape"><span></span><span></span><span></span></div>
+    <form id="loginForm" class="login-card">
+      <div class="brand-seal">语</div>
+      <p class="eyebrow">XR DIALECT CONSOLE</p>
+      <h1>XR方言留声机</h1>
+      <p class="login-note">采集生产与质量管理后台</p>
+      <label>平台账号<input id="loginUsername" autocomplete="username" required placeholder="请输入管理员账号"></label>
+      <label>登录密码<input id="loginPassword" type="password" autocomplete="current-password" required placeholder="请输入密码"></label>
+      <button class="primary" type="submit">进入采集管理</button>
+      <button id="fillAdmin" class="link-button" type="button">填入体验管理员</button>
+      <p id="loginError" class="form-error"></p>
+    </form>
+  </section>
+
+  <div id="adminView" class="admin-shell" hidden>
+    <aside class="sidebar">
+      <div class="sidebar-brand"><div class="brand-seal small">语</div><div><strong>XR方言留声机</strong><span>采集管理后台</span></div></div>
+      <nav>
+        <button class="nav-item active" data-view="overview"><span>总</span>生产总览</button>
+        <button class="nav-item manager-only" data-view="publish"><span>发</span>发布采集任务</button>
+        <button class="nav-item" data-view="batches"><span>批</span>采集批次</button>
+        <button class="nav-item" data-view="releases"><span>录</span>发布记录</button>
+        <button class="nav-item" data-view="tasks"><span>任</span>录制明细</button>
+        <button class="nav-item" data-view="review"><span>审</span>录音审核<b id="reviewBadge">0</b></button>
+        <button class="nav-item manager-only" data-view="withdrawals"><span>提</span>提现审核</button>
+        <button class="nav-item" data-view="speakers"><span>人</span>发音人管理</button>
+      </nav>
+      <div class="sidebar-foot">一言一语，皆有来处</div>
+    </aside>
+
+    <div class="workspace">
+      <header class="topbar">
+        <div><p class="eyebrow">COLLECTION WORKSPACE</p><h2 id="pageTitle">生产总览</h2></div>
+        <div class="topbar-user"><a href="/" target="_blank">标注平台</a><span id="currentUser">—</span><button id="logoutBtn" class="text-button">退出</button></div>
+      </header>
+
+      <main>
+        <section id="page-overview" class="page-section">
+          <div class="welcome-panel">
+            <div><p class="eyebrow">让每一种乡音，都被听见</p><h3>采集生产工作台</h3><p>从语料发布到有效小时交付，保持每一步清晰可追溯。</p></div>
+            <button class="primary manager-only" data-go="publish">发布新任务</button>
+          </div>
+          <div class="metric-grid">
+            <article class="metric-card"><span>全部采集任务</span><strong id="metricTotal">—</strong><small>语料任务总量</small></article>
+            <article class="metric-card"><span>待录制</span><strong id="metricPending">—</strong><small>尚未提交录音</small></article>
+            <article class="metric-card accent"><span>待人工审核</span><strong id="metricReviewing">—</strong><small>已通过机器检查</small></article>
+            <article class="metric-card"><span>已通过任务</span><strong id="metricApproved">—</strong><small>计入有效乡音</small></article>
+          </div>
+          <div class="overview-grid">
+            <article class="panel duration-panel"><div class="panel-heading"><h3>有效生产时长</h3><span>按已审核片段累计</span></div><strong id="metricDuration">—</strong><div class="duration-track"><i id="durationProgress"></i></div><p id="reviewingDuration">质检中时长 —</p></article>
+            <article class="panel"><div class="panel-heading"><h3>认证发音人</h3><span>可参与正式采集</span></div><strong id="metricSpeakers" class="speaker-number">—</strong><p>发音人资料、授权与地域属性统一管理</p><button class="secondary" data-go="speakers">查看发音人</button></article>
+          </div>
+          <div class="panel flow-panel"><div class="panel-heading"><h3>生产闭环</h3><span>当前版本</span></div><div class="flow-steps"><div><b>01</b><strong>发布语料</strong><span>按发音人和方言分配</span></div><div><b>02</b><strong>小程序录制</strong><span>原始 PCM / WAV</span></div><div><b>03</b><strong>机器检查</strong><span>格式、时长与重复</span></div><div><b>04</b><strong>人工质检</strong><span>通过或返修留痕</span></div></div></div>
+        </section>
+
+        <section id="page-publish" class="page-section" hidden>
+          <form id="importUploadForm" class="panel import-upload-panel">
+            <div class="panel-heading"><div><h3>甲方语料包一键导入</h3><span>自动识别地区、原文、标准义、参考时长和交付模板</span></div><span class="soft-tag">.7z / .zip</span></div>
+            <div class="import-upload-row"><input id="importFile" type="file" accept=".7z,.zip,application/x-7z-compressed,application/zip" required><button id="importUploadButton" type="submit" class="primary">上传并识别</button></div>
+            <p>每个目录应包含一份 XLSX 和一份 JSONL。上传后先核对，再发布，不会直接开放任务。</p>
+          </form>
+          <section id="importPreview" class="panel import-preview" hidden>
+            <div class="panel-heading"><div><h3 id="importSummary">识别结果</h3><span id="importFileName"></span></div><span id="importStatusTag" class="soft-tag">待发布</span></div>
+            <div class="import-config"><label>发布方式<select id="importMode"><option value="targeted">按地区定向发布</option><option value="public">公开领取</option></select></label><label id="importEligibilityField">公开范围<select id="importEligibility"><option value="open">全民开放 · 授权即可领取</option><option value="matched">方言地区匹配 · 需已认证</option></select></label><p>定向发布时每条为 1 份；公开领取可为每个地区单独设置份数，每位领取人完成整个语料包。</p></div>
+            <div class="table-panel"><table><thead><tr><th>地区批次</th><th>语料</th><th>参考时长</th><th>每条份数</th><th class="import-speaker-heading">发音人</th></tr></thead><tbody id="importGroupRows"></tbody></table></div>
+            <p id="importPublishedNote" class="import-published-note" hidden>该语料包已发布过。再次发布会生成全新批次和个人任务，历史批次不会覆盖；交付导出汇总各轮合格录音。</p>
+            <div class="form-actions"><button id="importPublishButton" type="button" class="primary">发布全部地区批次</button></div>
+          </section>
+          <div class="import-manual-divider"><span>或手动创建批次</span></div>
+          <form id="publishForm" class="publish-layout">
+            <div class="panel form-panel">
+              <div class="panel-heading"><div><h3>发布采集批次</h3><span>每行一条文本，领取人需完成整套语料</span></div><span class="soft-tag">批量发布</span></div>
+              <div class="form-grid">
+                <label>采集方式<select id="publishMode" onchange="togglePublishMode()"><option value="targeted">定向采集 · 指定发音人</option><option value="public">公开采集 · 微信用户领取</option></select></label>
+                <label id="speakerField">发音人<select id="publishSpeaker" required></select></label>
+                <label>每条采集份数<input id="publishCopies" type="number" min="1" max="100" value="10" required><small>公开任务同时开放相同数量的领取名额</small></label>
+                <label>批次名称<input id="publishTitle" maxlength="100" placeholder="如：上海吴语日常用语第一期"></label>
+                <label>主要方言<input id="publishDialect" required placeholder="如：吴语"></label>
+                <label>省份<input id="publishProvince" placeholder="如：上海市"></label>
+                <label>城市<input id="publishCity" placeholder="如：上海市"></label>
+                <label>区县<input id="publishDistrict" placeholder="如：青浦区"></label>
+                <label>语料场景<input id="publishScenario" value="日常生活"></label>
+                <label>建议时长（秒）<input id="publishSeconds" type="number" min="2" max="60" value="15" required></label>
+              </div>
+              <label class="full-field">语料文本<textarea id="publishPrompts" rows="9" required placeholder="每行输入一条不同语料，例如：&#10;今朝天气蛮好，阿拉一道去公园里向走走。&#10;请问到最近的地铁站，从这里怎么走？"></textarea><small id="promptCount">0 条语料</small></label>
+              <label class="full-field">普通话参考文本（单条发布时可填写）<textarea id="publishStandard" rows="3" placeholder="不填写时与语料文本一致"></textarea></label>
+              <div class="form-actions"><button type="reset" class="secondary">清空</button><button type="submit" class="primary">确认发布批次</button></div>
+            </div>
+            <aside class="panel publish-guide"><h3>发布前检查</h3><ol><li><b>语料来源明确</b><span>仅发布已获授权的文本，避免无关敏感信息。</span></li><li><b>份数与人数</b><span>每条采集 10 份，即开放 10 个名额，每位领取人需完成全部文本。</span></li><li><b>合格才算完成</b><span>只有人工质检通过的录音计入进度，返修和质检中不计入。</span></li><li><b>控制句长</b><span>单段建议约 15 秒，最终有效片段为 2～60 秒。</span></li></ol></aside>
+          </form>
+        </section>
+
+        <section id="page-batches" class="page-section" hidden>
+          <div class="toolbar"><div class="filters" id="batchFilters"><button class="active" data-status="all">全部</button><button data-status="open">采集中</button><button data-status="completed">已完成</button></div><input id="batchKeyword" class="search" placeholder="搜索批次号、名称或方言"><button id="batchSearch" class="secondary">查询</button></div>
+          <div class="panel table-panel"><table><thead><tr><th>采集批次</th><th>方言 / 地区</th><th>文本与份数</th><th>领取名额</th><th>合格进度</th><th>状态</th><th>操作</th></tr></thead><tbody id="batchRows"></tbody></table><div id="batchEmpty" class="empty" hidden>暂无符合条件的采集批次</div></div>
+        </section>
+
+        <section id="page-releases" class="page-section" hidden>
+          <div class="toolbar"><div class="filters" id="releaseFilters"><button class="active" data-status="all">全部</button><button data-status="open">采集中</button><button data-status="completed">已完成</button></div><input id="releaseKeyword" class="search" placeholder="搜索发布编号、语料包或批次"><button id="releaseSearch" class="secondary">查询</button></div>
+          <div class="panel table-panel records-panel"><div class="panel-heading table-title"><div><h3>每一次发布</h3><span>手工与语料包发布均留痕，重复发布不会覆盖历史</span></div></div><table><thead><tr><th>发布编号 / 来源</th><th>方式</th><th>地区批次</th><th>合格进度</th><th>发布人</th><th>发布时间</th><th>操作</th></tr></thead><tbody id="releaseRows"></tbody></table><div id="releaseEmpty" class="empty" hidden>暂无发布记录</div></div>
+          <div class="panel table-panel records-panel"><div class="panel-heading table-title"><div><h3>语料包档案</h3><span>原始文件只存一份，可反复生成独立任务</span></div></div><table><thead><tr><th>导入编号 / 文件</th><th>地区与语料</th><th>发布轮次</th><th>累计合格</th><th>导入人</th><th>导入时间</th><th>操作</th></tr></thead><tbody id="importRows"></tbody></table><div id="importEmpty" class="empty" hidden>暂无语料包档案</div></div>
+        </section>
+
+        <section id="page-tasks" class="page-section" hidden>
+          <div class="toolbar"><div class="filters" id="taskFilters"><button class="active" data-status="all">全部</button><button data-status="pending">待录制</button><button data-status="submitted">质检中</button><button data-status="rejected">待返修</button><button data-status="approved">已通过</button></div><input id="taskKeyword" class="search" placeholder="搜索任务号、语料或发音人"><button id="taskSearch" class="secondary">查询</button></div>
+          <div class="panel table-panel"><table><thead><tr><th>任务</th><th>语料</th><th>发音人</th><th>方言 / 地区</th><th>状态</th><th>录音</th><th>操作</th></tr></thead><tbody id="taskRows"></tbody></table><div id="taskEmpty" class="empty" hidden>暂无符合条件的采集任务</div></div>
+        </section>
+
+        <section id="page-review" class="page-section" hidden>
+          <div class="toolbar"><div class="filters" id="reviewFilters"><button class="active" data-status="reviewing">待审核</button><button data-status="rejected">已返修</button><button data-status="approved">已通过</button><button data-status="all">全部记录</button></div><button id="reviewRefresh" class="secondary">刷新队列</button></div>
+          <div id="reviewBulkBar" class="review-bulk-bar"><button id="reviewSelectAll" class="secondary" type="button">全选待审核</button><button id="bulkApprove" class="primary" type="button">一键通过</button><button id="bulkReject" class="danger" type="button">一键返修</button><span id="reviewSelection">已选 0 条</span></div>
+          <details class="qc-rules"><summary>机检规则说明</summary><ul><li>PCM WAV、单声道、采样率不低于 16kHz、位深不低于 16bit，单段 2～60 秒。</li><li>空音频、句首句尾静音异常、同一发音人重复音频；警告不拦截，错误会退回返修。</li><li>30 字以上文本朗读速度超过 8 字/秒，判为疑似漏读或录音不完整。</li><li>参考时长 ≥8 秒且实际不足 25% 判为错误；参考时长 ≥5 秒且实际不足 50% 或超过 200% 提醒重点复核。</li></ul></details>
+          <div id="reviewList" class="review-list"></div><div id="reviewEmpty" class="panel empty" hidden>当前队列没有录音</div>
+        </section>
+
+        <section id="page-withdrawals" class="page-section" hidden>
+          <div class="toolbar"><div class="filters" id="withdrawalFilters"><button class="active" data-status="pending_review">待审核</button><button data-status="approved">待付款</button><button data-status="transferring">付款中</button><button data-status="paid">已到账</button><button data-status="all">全部</button></div><button id="withdrawalRefresh" class="secondary">刷新</button></div>
+          <div class="panel table-panel"><table><thead><tr><th>发音人</th><th>提现方言币</th><th>折合人民币</th><th>状态</th><th>申请时间</th><th>操作</th></tr></thead><tbody id="withdrawalRows"></tbody></table><div id="withdrawalEmpty" class="empty" hidden>当前没有提现申请</div></div>
+        </section>
+
+        <section id="page-speakers" class="page-section" hidden>
+          <div class="panel table-panel"><div class="panel-heading table-title"><div><h3>发音人名录</h3><span>资料、授权、方言和资格状态</span></div><button id="speakerRefresh" class="secondary">刷新</button></div><table><thead><tr><th>发音人</th><th>方言 / 籍贯</th><th>属性</th><th>授权</th><th>任务数</th><th>资格状态</th><th>操作</th></tr></thead><tbody id="speakerRows"></tbody></table></div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <div id="rejectModal" class="modal" hidden><form id="rejectForm" class="modal-card"><h3>填写返修意见</h3><p>请说明具体问题，发音人将在小程序中看到。</p><textarea id="rejectComment" rows="5" required placeholder="如：背景中存在清晰插话，请在安静环境重新录制"></textarea><div class="form-actions"><button id="rejectCancel" type="button" class="secondary">取消</button><button type="submit" class="danger">确认返修</button></div></form></div>
+  <div id="batchModal" class="modal" hidden><div class="modal-card batch-modal-card"><div class="panel-heading"><div><h3 id="batchDetailTitle">批次详情</h3><span id="batchDetailSummary"></span></div><button id="batchClose" type="button" class="secondary">关闭</button></div><div id="batchDetailContent" class="batch-detail-content"></div></div></div>
+  <div id="toast" class="toast" hidden></div>
+  <script src="/static/collection-admin.js?v=20261202-4"></script>
+</body>
+</html>

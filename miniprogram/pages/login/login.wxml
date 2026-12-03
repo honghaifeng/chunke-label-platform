@@ -1,0 +1,55 @@
+<view class="login-page">
+  <view class="login-visual">
+    <view class="visual-orb orb-one"></view>
+    <view class="visual-orb orb-two"></view>
+    <view class="brand-row">
+      <view class="brand-seal">语</view>
+      <view>
+        <view class="brand-name">XR方言留声机</view>
+        <view class="brand-caption">XR DIALECT ARCHIVE</view>
+      </view>
+    </view>
+    <view class="visual-copy">
+      <view class="visual-kicker">一城一味 · 一言一声</view>
+      <view class="visual-title">把家乡的声音，\n留给更远的地方。</view>
+      <view class="visual-note">每一次自然表达，都是一份珍贵的语言档案</view>
+    </view>
+    <view class="visual-wave" aria-hidden="true">
+      <view wx:for="{{[12, 28, 48, 70, 42, 82, 54, 32, 62, 38, 20]}}" wx:key="index" style="height: {{item}}rpx"></view>
+    </view>
+  </view>
+
+  <view class="login-panel">
+    <view class="panel-kicker">WELCOME BACK</view>
+    <view class="welcome">很高兴，再次听见你</view>
+    <view class="welcome-note">登录后继续你的乡音采集旅程</view>
+
+    <button class="wechat-button" loading="{{loading}}" disabled="{{loading}}" bindtap="wechatLogin">
+      <view class="wechat-symbol">微</view>
+      <text>微信快捷登录</text>
+      <text class="button-arrow">→</text>
+    </button>
+    <button class="account-toggle" bindtap="toggleAccountLogin">
+      {{showAccountLogin ? '收起平台账号登录' : '使用平台账号登录'}}
+      <text>{{showAccountLogin ? ' −' : ' ＋'}}</text>
+    </button>
+
+    <block wx:if="{{showAccountLogin}}">
+      <view class="account-form">
+        <view class="field-label">平台账号</view>
+        <input class="login-input" value="{{username}}" data-field="username" bindinput="onInput" placeholder="请输入项目负责人分配的账号" placeholder-class="placeholder" />
+        <view class="field-label">登录密码</view>
+        <input class="login-input" value="{{password}}" data-field="password" bindinput="onInput" password="{{true}}" placeholder="请输入登录密码" placeholder-class="placeholder" confirm-type="done" bindconfirm="login" />
+        <button class="primary-button login-button" loading="{{loading}}" disabled="{{loading}}" bindtap="login">进入乡音采集</button>
+        <button wx:if="{{showDemoAccount}}" class="demo-button" bindtap="fillDemo">填入体验账号</button>
+        <view class="login-help">平台账号仅用于项目成员登录</view>
+      </view>
+    </block>
+
+    <view class="login-privacy">
+      <view class="privacy-dot"></view>
+      <view>登录即表示你了解并同意本次方言采集所需的服务约定与隐私说明</view>
+    </view>
+  </view>
+  <view class="login-footer">一言一语，皆有来处</view>
+</view>

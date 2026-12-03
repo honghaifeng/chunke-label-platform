@@ -18,6 +18,7 @@ const projectId = computed(() => Number(route.params.pid || 0))
 const project = computed(() => (projectId.value ? projectById(projectId.value) : undefined))
 const inProject = computed(() => Boolean(project.value))
 const onMistakes = computed(() => route.path === '/vendor/my-mistakes' || route.path === '/vendor/mistake-square')
+const fullScreenEditor = computed(() => Boolean(route.meta.flush) && route.path.includes('/long-audio'))
 
 const C = {
   rose: '#fb7185', blue: '#60a5fa', amber: '#f59e0b', amber4: '#fbbf24',
@@ -93,6 +94,11 @@ function goProjects() {
   router.push('/vendor/projects')
 }
 
+function logout() {
+  session.logout()
+  router.push('/login')
+}
+
 function onResize() {
   collapsed.value = window.innerWidth < 1024
 }
@@ -105,7 +111,8 @@ onBeforeUnmount(() => window.removeEventListener('resize', onResize))
 </script>
 
 <template>
-  <div class="app-shell">
+  <router-view v-if="fullScreenEditor" />
+  <div v-else class="app-shell">
     <aside class="app-side" :class="{ collapsed }">
       <div class="side-head" @click="goProjects">
         <span class="side-logo">
@@ -231,6 +238,8 @@ onBeforeUnmount(() => window.removeEventListener('resize', onResize))
       <header v-if="!route.meta.flush" class="app-top">
         <span class="top-icon" title="帮助中心" @click="router.push('/help-center')"><Icon name="help" :size="17" /></span>
         <span class="top-icon bell" title="通知"><Icon name="bell" :size="17" /><i class="badge">5</i></span>
+        <span class="top-username">{{ session.user.name }}</span>
+        <button class="top-logout" type="button" title="退出登录" @click="logout">退出</button>
       </header>
       <div class="app-body" :class="{ flush: route.meta.flush }">
         <router-view />
@@ -259,6 +268,9 @@ onBeforeUnmount(() => window.removeEventListener('resize', onResize))
 
 <style scoped>
 .top-icon.bell { position: relative; }
+.top-username { color: var(--ink-2); font-size: 13px; white-space: nowrap; }
+.top-logout { height: 30px; padding: 0 10px; border: 1px solid var(--line); border-radius: 6px; background: #fff; color: var(--ink-2); font: inherit; cursor: pointer; }
+.top-logout:hover { color: #ef4444; border-color: #fecaca; background: #fef2f2; }
 .top-icon .badge {
   position: absolute; top: -4px; right: -5px; min-width: 15px; height: 15px; padding: 0 4px;
   border-radius: 8px; background: #ef4444; color: #fff; font-size: 10px; font-style: normal;

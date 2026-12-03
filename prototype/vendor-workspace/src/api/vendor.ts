@@ -77,8 +77,8 @@ export const vendorApi = {
   removeProjectMember: (pid: number, uid: number) =>
     http.del<{ ok: boolean }>(`/api/vendor/projects/${pid}/members/${uid}`),
 
-  orgMembers: (keyword = '') =>
-    http.get<{ members: any[] }>(`/api/vendor/org/members${keyword ? `?keyword=${encodeURIComponent(keyword)}` : ''}`),
+  orgMembers: (keyword = '', scope = '') =>
+    http.get<{ members: any[] }>(`/api/vendor/org/members?${new URLSearchParams({ keyword, scope }).toString()}`),
   createOrgMember: (body: any) => http.post<{ ok: boolean; id: number; defaultPassword: string | null }>('/api/vendor/org/members', body),
   updateOrgMember: (uid: number, body: any) => http.patch<{ ok: boolean }>(`/api/vendor/org/members/${uid}`, body),
   deleteOrgMember: (uid: number) => http.del<{ ok: boolean }>(`/api/vendor/org/members/${uid}`),

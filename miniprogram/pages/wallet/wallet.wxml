@@ -1,0 +1,116 @@
+<view class="page wallet-page">
+  <view class="wallet-hero">
+    <view class="wallet-orbit orbit-one"></view>
+    <view class="wallet-orbit orbit-two"></view>
+    <view class="wallet-hero-content">
+      <view class="wallet-topline">
+        <view>
+          <view class="wallet-kicker">MY WALLET</view>
+          <view class="wallet-name">我的方言币</view>
+        </view>
+        <button class="hero-withdraw" bindtap="openWithdraw">提现 <text>→</text></button>
+      </view>
+      <view class="balance-label">账户余额 <text>1 元 = 100 方言币</text></view>
+      <view class="balance-value">{{balanceText}}<text>币</text></view>
+      <view class="wallet-breakdown">
+        <view><text>可用方言币</text><view>{{availableText}}</view></view>
+        <view><text>任务冻结</text><view>{{frozenText}}</view></view>
+        <view><text>累计结算</text><view>{{settledText}}</view></view>
+      </view>
+    </view>
+  </view>
+
+  <view class="section-title">购买方言币 <text class="minor">用于在线任务预算</text></view>
+  <view class="recharge-card card">
+    <view class="amount-grid">
+      <view wx:for="{{presets}}" wx:key="value" class="amount-option {{selectedAmount === item.value ? 'active' : ''}}" data-value="{{item.value}}" bindtap="selectAmount">
+        <view wx:if="{{selectedAmount === item.value}}" class="amount-check">✓</view>
+        <view class="amount-yuan">{{item.value / 100}}<text>元</text></view>
+        <view class="amount-tokens">{{item.value}} 方言币</view>
+      </view>
+    </view>
+    <view class="custom-amount {{customAmount ? 'active' : ''}}">
+      <view class="custom-amount-label">其他金额</view>
+      <input type="digit" value="{{customAmount}}" bindinput="onAmountInput" placeholder="1～10000" placeholder-class="muted" />
+      <text>元</text>
+    </view>
+    <button class="primary-button recharge-button" loading="{{paying}}" disabled="{{paying}}" bindtap="recharge">{{paying ? '正在创建虚拟支付订单' : '确认购买'}}<text wx:if="{{!paying}}">→</text></button>
+    <view class="payment-note"><text>✓</text> 微信小程序虚拟支付 · 发货结果以微信通知入账为准</view>
+  </view>
+
+  <view class="record-tabs">
+    <view class="record-tab {{ledgerTab === 'recharge' ? 'active' : ''}}" data-tab="recharge" bindtap="switchLedgerTab">充值与结算</view>
+    <view class="record-tab {{ledgerTab === 'withdrawals' ? 'active' : ''}}" data-tab="withdrawals" bindtap="switchLedgerTab">提现记录</view>
+  </view>
+
+  <view wx:if="{{ledgerTab === 'withdrawals' && withdrawals.length}}" class="withdraw-list">
+    <view wx:for="{{withdrawals}}" wx:key="id" class="withdrawal-card card">
+      <view class="withdrawal-top">
+        <view>
+          <view class="withdrawal-amount">{{item.tokenAmount}} <text>方言币</text></view>
+          <view class="withdrawal-yuan">折合 ¥{{item.tokenAmount / 100}}</view>
+        </view>
+        <view class="withdrawal-status {{item.status}}">{{statusLabels[item.status]}}</view>
+      </view>
+      <view class="withdrawal-bottom">
+        <view class="withdrawal-meta">{{item.createdAt}}</view>
+        <view class="withdrawal-actions">
+          <button wx:if="{{item.status === 'pending_review'}}" class="cancel-button" data-id="{{item.id}}" bindtap="cancelWithdrawal">取消申请</button>
+          <button wx:if="{{item.status === 'transferring'}}" class="receive-button" data-item="{{item}}" bindtap="confirmReceive">{{item.packageInfo ? '确认收款' : '查询收款'}} <text>→</text></button>
+        </view>
+      </view>
+    </view>
+  </view>
+  <view wx:if="{{ledgerTab === 'withdrawals' && !withdrawals.length}}" class="empty-state card">
+    <view class="empty-symbol">提</view>
+    <view class="empty-title">还没有提现记录</view>
+    <view class="empty-note">可提现余额达到 100 方言币后即可申请</view>
+  </view>
+
+  <view wx:if="{{ledgerTab === 'recharge'}}" class="ledger-list card">
+    <view class="ledger-caption">最近 20 条账户流水</view>
+    <view wx:for="{{ledger}}" wx:key="id" class="ledger-row">
+      <view class="ledger-symbol {{item.amountFen >= 0 ? 'income' : ''}}">{{item.amountFen >= 0 ? '+' : '−'}}</view>
+      <view class="ledger-copy">
+        <view class="ledger-title">{{item.description}}</view>
+        <view class="ledger-meta">{{item.createdAt}} · {{item.entryType}}</view>
+      </view>
+      <view class="ledger-amount {{item.amountFen >= 0 ? 'income' : ''}}">{{item.amountFen >= 0 ? '+' : '−'}}{{item.amountText}}<text>币</text></view>
+    </view>
+    <view wx:if="{{!ledger.length}}" class="empty-state">
+      <view class="empty-symbol">账</view>
+      <view class="empty-title">还没有账户流水</view>
+      <view class="empty-note">充值与任务结算记录会显示在这里</view>
+    </view>
+  </view>
+
+  <view wx:if="{{showWithdraw}}" class="sheet-mask" catchtouchmove="stopTap" bindtap="closeWithdraw">
+    <view class="withdraw-sheet" catchtap="stopTap" role="dialog" aria-label="方言币提现">
+      <view class="sheet-handle"></view>
+      <view class="sheet-header">
+        <view>
+          <view class="sheet-eyebrow">WITHDRAW</view>
+          <view class="sheet-title">提现到微信零钱</view>
+        </view>
+        <button class="sheet-close" aria-label="关闭提现弹层" bindtap="closeWithdraw">×</button>
+      </view>
+
+      <view class="sheet-balance-card">
+        <view><text>本次可提</text><view>{{availableText}} <text>方言币</text></view></view>
+        <view class="sheet-balance-yuan">约合 <text>¥{{availableYuan}}</text></view>
+      </view>
+
+      <view class="sheet-field-head">
+        <view class="sheet-field-label">提现数量</view>
+        <button class="all-withdraw" bindtap="withdrawAll">全部提现</button>
+      </view>
+      <view class="sheet-input-wrap">
+        <input type="number" value="{{withdrawAmount}}" bindinput="onWithdrawInput" placeholder="请输入数量" placeholder-class="muted" focus="{{showWithdraw}}" />
+        <text>方言币</text>
+      </view>
+      <view class="withdraw-preview"><text>预计到账</text><view>¥{{withdrawYuan}}</view></view>
+      <view class="sheet-note"><text>i</text><view>至少提现 100 方言币。审核通过后由微信付款到零钱，失败或取消会解冻方言币。</view></view>
+      <button class="primary-button sheet-confirm" loading="{{withdrawing}}" disabled="{{withdrawing}}" bindtap="requestWithdrawal">{{withdrawing ? '正在提交申请' : '确认提现 ¥' + withdrawYuan}}</button>
+    </view>
+  </view>
+</view>

@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { Segment } from '@/api/types'
-import { mulberry32 } from '@/utils/format'
 import { fmtTime } from '@/api/state'
 
 const props = withDefaults(
@@ -9,13 +8,15 @@ const props = withDefaults(
     duration: number
     segments: Segment[]
     speakers: string[]
+    audioUrl?: string
+    variant?: 'overview' | 'detail'
     mode?: 'annotate' | 'qc'
     selectedId?: number | null
     zoom?: number
     playhead?: number
     editable?: boolean
   }>(),
-  { mode: 'annotate', selectedId: null, zoom: 1, playhead: 0, editable: true }
+  { audioUrl: '', variant: 'detail', mode: 'annotate', selectedId: null, zoom: 1, playhead: 0, editable: true }
 )
 
 const emit = defineEmits<{
@@ -24,21 +25,64 @@ const emit = defineEmits<{
   (e: 'create', payload: { start: number; end: number; speaker: string }): void
 }>()
 
-const ROW_H = 58
 const rulerH = 22
 const wrap = ref<HTMLDivElement | null>(null)
 const canvas = ref<HTMLCanvasElement | null>(null)
 const wrapWidth = ref(1000)
 const drag = ref<{ speaker: string; startTime: number; endTime: number } | null>(null)
-
+const rowH = computed(() => (props.variant === 'overview' ? 30 : 132))
 const canvasWidth = computed(() => Math.max(700, Math.round(wrapWidth.value * props.zoom)))
-const canvasHeight = computed(() => rulerH + props.speakers.length * ROW_H)
+const canvasHeight = computed(() => rulerH + props.speakers.length * rowH.value)
 const secondsPerPx = computed(() => props.duration / canvasWidth.value)
 
 let ro: ResizeObserver | null = null
+let samples: Float32Array | null = null
+let loadSequence = 0
 
 function timeToX(t: number) {
   return (t / props.duration) * canvasWidth.value
+}
+
+async function loadSamples(url: string) {
+  const sequence = ++loadSequence
+  samples = null
+  if (!url) {
+    draw()
+    return
+  }
+  try {
+    const response = await fetch(url, { credentials: 'same-origin' })
+    if (!response.ok) throw new Error(`audio ${response.status}`)
+    const bytes = await response.arrayBuffer()
+    const context = new AudioContext()
+    const decoded = await context.decodeAudioData(bytes)
+    await context.close()
+    if (sequence !== loadSequence) return
+    samples = decoded.getChannelData(0)
+    draw()
+  } catch {
+    if (sequence === loadSequence) draw()
+  }
+}
+
+function drawWaveform(mid: number, height: number) {
+  const el = canvas.value
+  const ctx = el?.getContext('2d')
+  if (!el || !ctx) return
+  const barW = 2
+  ctx.fillStyle = '#8d9bad'
+  for (let x = 0; x < canvasWidth.value; x += barW + 1) {
+    let amp = 1
+    if (samples?.length) {
+      const from = Math.floor((x / canvasWidth.value) * samples.length)
+      const to = Math.min(samples.length, Math.max(from + 1, Math.floor(((x + barW + 1) / canvasWidth.value) * samples.length)))
+      const stride = Math.max(1, Math.floor((to - from) / 80))
+      let peak = 0
+      for (let i = from; i < to; i += stride) peak = Math.max(peak, Math.abs(samples[i]))
+      amp = Math.max(0.7, peak * (height / 2 - 5))
+    }
+    ctx.fillRect(x, mid - amp, barW, amp * 2)
+  }
 }
 
 function draw() {
@@ -54,7 +98,6 @@ function draw() {
   ctx.scale(dpr, dpr)
   ctx.clearRect(0, 0, canvasWidth.value, canvasHeight.value)
 
-  // 时间刻度
   ctx.fillStyle = '#fafbfc'
   ctx.fillRect(0, 0, canvasWidth.value, rulerH)
   ctx.strokeStyle = '#e5e6eb'
@@ -63,65 +106,52 @@ function draw() {
   ctx.lineTo(canvasWidth.value, rulerH + 0.5)
   ctx.stroke()
 
-  const step = props.duration > 180 ? 30 : props.duration > 90 ? 15 : 10
+  const step = props.duration <= 10 ? 1 : props.duration <= 60 ? 5 : props.duration <= 180 ? 15 : 30
   ctx.fillStyle = '#86909c'
   ctx.font = '10px -apple-system, sans-serif'
   ctx.textBaseline = 'middle'
   for (let t = 0; t <= props.duration; t += step) {
     const x = timeToX(t)
-    ctx.strokeStyle = '#e5e6eb'
+    ctx.strokeStyle = '#d7dce3'
     ctx.beginPath()
     ctx.moveTo(x + 0.5, rulerH - 5)
     ctx.lineTo(x + 0.5, rulerH)
     ctx.stroke()
-    ctx.fillText(fmtTime(t).slice(0, 5), x + 3, 10)
+    if (props.variant === 'detail') ctx.fillText(fmtTime(t).slice(0, 5), x + 3, 10)
   }
 
   props.speakers.forEach((sp, row) => {
-    const top = rulerH + row * ROW_H
-    const mid = top + ROW_H / 2
+    const top = rulerH + row * rowH.value
+    const mid = top + rowH.value / 2
     ctx.fillStyle = row % 2 === 0 ? '#ffffff' : '#fcfcfd'
-    ctx.fillRect(0, top, canvasWidth.value, ROW_H)
+    ctx.fillRect(0, top, canvasWidth.value, rowH.value)
     ctx.strokeStyle = '#f0f1f3'
     ctx.beginPath()
-    ctx.moveTo(0, top + ROW_H - 0.5)
-    ctx.lineTo(canvasWidth.value, top + ROW_H - 0.5)
+    ctx.moveTo(0, top + rowH.value - 0.5)
+    ctx.lineTo(canvasWidth.value, top + rowH.value - 0.5)
     ctx.stroke()
-
-    // 说话人标签
-    ctx.fillStyle = '#4e5969'
-    ctx.font = '600 11px -apple-system, sans-serif'
-    ctx.fillText(sp, 8, top + 12)
-
-    const rand = mulberry32(Number(sp.replace(/\D/g, '')) * 97 + 13)
-    ctx.fillStyle = '#c9cdd4'
-    const barW = 2
-    for (let x = 0; x < canvasWidth.value; x += barW + 1) {
-      const amp = Math.pow(rand(), 1.7) * (ROW_H / 2 - 8)
-      if (amp < 0.6) continue
-      ctx.fillRect(x, mid - amp, barW, amp * 2)
-    }
+    drawWaveform(mid, rowH.value)
   })
 
-  // 拉框
   props.segments.forEach((seg) => {
     const row = props.speakers.indexOf(seg.speaker)
     if (row < 0) return
-    const top = rulerH + row * ROW_H + 4
-    const h = ROW_H - 8
+    const top = rulerH + row * rowH.value + 3
+    const h = rowH.value - 6
     const x = timeToX(seg.start)
     const w = Math.max(2, timeToX(seg.end) - x)
     const selected = props.selectedId === seg.id
-
-    let fill = 'rgba(59,110,245,.14)'
-    let stroke = '#3b6ef5'
+    const fills = ['rgba(59,130,246,.18)', 'rgba(168,85,247,.18)', 'rgba(34,197,94,.18)', 'rgba(249,115,22,.18)']
+    const strokes = ['#3b82f6', '#a855f7', '#22c55e', '#f97316']
+    let fill = fills[row % fills.length]
+    let stroke = strokes[row % strokes.length]
     if (props.mode === 'qc') {
-      if (seg.status === 'passed') { fill = 'rgba(0,168,112,.16)'; stroke = '#00a870' }
+      if (seg.status === 'passed') { fill = 'rgba(0,168,112,.18)'; stroke = '#00a870' }
       if (seg.status === 'rejected') { fill = 'rgba(225,37,27,.16)'; stroke = '#e1251b' }
-      if (seg.status === 'pending') { fill = 'rgba(255,143,31,.14)'; stroke = '#ff8f1f' }
+      if (seg.status === 'pending') { fill = 'rgba(255,143,31,.16)'; stroke = '#ff8f1f' }
     } else {
-      if (seg.status === 'draft') { fill = 'rgba(255,143,31,.16)'; stroke = '#ff8f1f' }
-      if (seg.status === 'done') { fill = 'rgba(0,168,112,.14)'; stroke = '#00a870' }
+      if (seg.status === 'draft') { fill = 'rgba(255,143,31,.18)'; stroke = '#ff8f1f' }
+      if (seg.status === 'done') { fill = 'rgba(0,168,112,.16)'; stroke = '#00a870' }
     }
     ctx.fillStyle = fill
     ctx.fillRect(x, top, w, h)
@@ -130,37 +160,35 @@ function draw() {
     ctx.strokeRect(x + 0.5, top + 0.5, w - 1, h - 1)
     ctx.lineWidth = 1
 
-    if (w > 26) {
-      ctx.fillStyle = selected ? '#e1251b' : '#4e5969'
-      ctx.font = '10px -apple-system, sans-serif'
+    if (w > 45 && props.variant === 'detail') {
+      ctx.fillStyle = selected ? '#e1251b' : '#1d2939'
+      ctx.font = '600 12px -apple-system, sans-serif'
       ctx.save()
       ctx.beginPath()
       ctx.rect(x + 2, top, w - 4, h)
       ctx.clip()
-      ctx.fillText(`#${seg.idx}`, x + 5, top + 11)
+      ctx.fillText(`#${seg.idx} ${seg.speaker}`, x + 7, top + 17)
       ctx.restore()
     }
   })
 
-  // 拖拽中的新建框
   if (drag.value) {
     const row = props.speakers.indexOf(drag.value.speaker)
     const x = timeToX(Math.min(drag.value.startTime, drag.value.endTime))
     const w = Math.abs(timeToX(drag.value.endTime) - timeToX(drag.value.startTime))
     ctx.fillStyle = 'rgba(225,37,27,.12)'
-    ctx.fillRect(x, rulerH + row * ROW_H + 4, w, ROW_H - 8)
+    ctx.fillRect(x, rulerH + row * rowH.value + 3, w, rowH.value - 6)
     ctx.strokeStyle = '#e1251b'
-    ctx.strokeRect(x + 0.5, rulerH + row * ROW_H + 4.5, w, ROW_H - 9)
+    ctx.strokeRect(x + 0.5, rulerH + row * rowH.value + 3.5, w, rowH.value - 7)
   }
 
-  // 播放头
   const px = timeToX(props.playhead)
-  ctx.strokeStyle = '#e1251b'
+  ctx.strokeStyle = '#1677ff'
   ctx.beginPath()
   ctx.moveTo(px + 0.5, 0)
   ctx.lineTo(px + 0.5, canvasHeight.value)
   ctx.stroke()
-  ctx.fillStyle = '#e1251b'
+  ctx.fillStyle = '#1677ff'
   ctx.beginPath()
   ctx.arc(px + 0.5, 4, 3.5, 0, Math.PI * 2)
   ctx.fill()
@@ -175,7 +203,7 @@ function toTime(e: PointerEvent | MouseEvent) {
 function rowOf(e: PointerEvent | MouseEvent) {
   const rect = wrap.value!.getBoundingClientRect()
   const y = e.clientY - rect.top + wrap.value!.scrollTop - rulerH
-  const idx = Math.floor(y / ROW_H)
+  const idx = Math.floor(y / rowH.value)
   return props.speakers[Math.max(0, Math.min(props.speakers.length - 1, idx))]
 }
 
@@ -200,7 +228,7 @@ function onDown(e: PointerEvent) {
     emit('seek', hit.start)
     return
   }
-  if (!props.editable) {
+  if (!props.editable || props.variant === 'overview') {
     emit('seek', toTime(e))
     return
   }
@@ -230,10 +258,11 @@ function onUp() {
 }
 
 watch(
-  () => [props.segments, props.selectedId, props.zoom, props.playhead, props.duration, props.speakers.length],
+  () => [props.segments, props.selectedId, props.zoom, props.playhead, props.duration, props.speakers],
   () => draw(),
   { deep: true }
 )
+watch(() => props.audioUrl, loadSamples)
 
 onMounted(() => {
   if (wrap.value) {
@@ -244,10 +273,12 @@ onMounted(() => {
     })
     ro.observe(wrap.value)
   }
+  loadSamples(props.audioUrl)
   draw()
 })
 
 onBeforeUnmount(() => {
+  loadSequence += 1
   ro?.disconnect()
   window.removeEventListener('pointermove', onMove)
   window.removeEventListener('pointerup', onUp)
@@ -257,7 +288,7 @@ defineExpose({ draw })
 </script>
 
 <template>
-  <div ref="wrap" class="wave-wrap" @pointerdown="onDown">
+  <div ref="wrap" class="wave-wrap" :class="variant" @pointerdown="onDown">
     <canvas ref="canvas" style="display: block"></canvas>
   </div>
 </template>
@@ -272,4 +303,5 @@ defineExpose({ draw })
   border-bottom: 1px solid var(--line);
   user-select: none;
 }
+.wave-wrap.overview { cursor: pointer; border-bottom: 0; }
 </style>

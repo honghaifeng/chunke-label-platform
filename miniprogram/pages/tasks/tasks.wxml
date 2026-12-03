@@ -1,0 +1,57 @@
+<view class="page tasks-page">
+  <view class="page-heading tasks-heading">
+    <view class="page-heading-copy">
+      <view class="eyebrow">VOICE TASKS</view>
+      <view class="page-title">任务中心</view>
+      <view class="page-subtitle">选择一句，让乡音继续发生</view>
+    </view>
+    <view class="total-badge"><text>{{allTasks.length}}</text> 项任务</view>
+  </view>
+
+  <view class="scope-tabs">
+    <view class="scope-tab {{scope === 'mine' ? 'active' : ''}}" data-scope="mine" bindtap="switchScope">我的任务</view>
+    <view class="scope-tab {{scope === 'hall' ? 'active' : ''}}" data-scope="hall" bindtap="switchScope">公开采集</view>
+  </view>
+
+  <scroll-view wx:if="{{scope === 'mine'}}" class="filter-scroll task-filters" scroll-x enhanced show-scrollbar="{{false}}">
+    <view class="filters">
+      <view wx:for="{{filters}}" wx:key="key" class="filter {{activeFilter === item.key ? 'active' : ''}}" data-key="{{item.key}}" bindtap="changeFilter">
+        {{item.label}}<text wx:if="{{item.count !== null}}" class="filter-count">{{item.count}}</text>
+      </view>
+    </view>
+  </scroll-view>
+
+  <view wx:if="{{loading}}" class="loading-state">正在整理语料任务…</view>
+  <block wx:else>
+    <view wx:if="{{visibleTasks.length}}" class="task-list">
+      <view wx:for="{{visibleTasks}}" wx:key="uid" class="task-card card pressable" hover-class="pressable-hover" data-id="{{item.uid}}" bindtap="openTask">
+        <view class="card-top">
+          <view class="task-kind">{{item.kind === 'batch' ? '整套采集' : '单句采集'}}<text>{{item.kind === 'batch' ? item.batchNo : item.taskNo}}</text></view>
+          <view class="task-status status-{{item.status}}">{{item.statusLabel}}</view>
+        </view>
+        <view class="task-tags">
+          <view class="tag">{{item.dialect}}</view>
+          <view class="tag warm">{{item.kind === 'batch' ? '连续录制' : item.scenario}}</view>
+        </view>
+        <view class="task-text {{item.kind === 'batch' ? 'batch-task-title' : ''}}">{{item.kind === 'batch' ? item.title : item.promptText}}</view>
+        <view wx:if="{{item.kind === 'batch'}}" class="batch-progress-block">
+          <view class="batch-progress-copy"><text>已通过 {{item.progress.approved}} / {{item.progress.total}}</text><text>{{item.textCount}} 条文本</text></view>
+          <view class="batch-progress-track"><view style="width: {{item.progress.total ? item.progress.approved * 100 / item.progress.total : 0}}%"></view></view>
+        </view>
+        <view wx:if="{{item.kind === 'task' && item.status === 'rejected' && item.recording}}" class="issue-box">
+          <view class="issue-title">质检返修意见</view>
+          <view class="issue-text">{{item.issueText}}</view>
+        </view>
+        <view class="card-bottom">
+          <view class="task-region">{{item.metaText}}</view>
+          <view class="task-action">{{item.actionText}} <text>→</text></view>
+        </view>
+      </view>
+    </view>
+    <view wx:else class="empty-state card">
+      <view class="empty-symbol">音</view>
+      <view class="empty-title">{{scope === 'hall' ? '暂无可领取任务' : '这里暂时没有任务'}}</view>
+      <view class="empty-note">{{scope === 'hall' ? '公开语料包发布后会显示在这里' : '完成录制后，可以在这里查看质检进度'}}</view>
+    </view>
+  </block>
+</view>

@@ -34,7 +34,13 @@ export function toTask(t: any): Task {
     reworkCount: t.reworkCount || 0,
     progress: t.progress || 0,
     name: t.name || '',
-    mediaUrl: t.mediaUrl || ''
+    mediaUrl: t.mediaUrl || '',
+    recordingDevice: t.recordingDevice || '',
+    speakerGender: t.speakerGender || '',
+    speakerAge: t.speakerAge || '',
+    speakerCity: t.speakerCity || '',
+    topic: t.topic || '',
+    scene: t.scene || ''
   }
 }
 
@@ -171,8 +177,8 @@ export async function loadProjectMembers(pid: number) {
   return db.members
 }
 
-export async function loadOrgMembers(keyword = '') {
-  const { members } = await vendorApi.orgMembers(keyword)
+export async function loadOrgMembers(keyword = '', scope = '') {
+  const { members } = await vendorApi.orgMembers(keyword, scope)
   db.members.splice(0, db.members.length, ...members.map((m) => ({
     id: m.id,
     name: m.name,

@@ -19,6 +19,7 @@ data/tmp/
 data/backups/
 data/secret.key
 data/media/upload-*
+data/media/collection/
 
 # 招标原始文件与临时上传（不入库）
 /479-*.docx
@@ -35,6 +36,7 @@ data/media/qa-*
 
 # 招标/商务文档与敏感凭据（不入库）
 docs/*.pdf
+docs/**/*.pdf
 docs/*.pptx
 docs/github-recovery-codes.txt
 
@@ -49,11 +51,12 @@ docs/github-recovery-codes.txt
 *.log
 /tmp/
 
-# Node / 前端原型（prototype/vendor-workspace）
+# Node / 前端原型与微信小程序本地配置
 node_modules/
 .vite/
 *.local
 prototype/**/dist/
+miniprogram/project.private.config.json
 
 # 环境变量 & 密钥
 .env

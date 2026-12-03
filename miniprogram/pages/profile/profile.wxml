@@ -1,0 +1,129 @@
+<view class="page profile-page">
+  <view class="page-heading profile-heading">
+    <view class="page-heading-copy">
+      <view class="eyebrow">PERSONAL ARCHIVE</view>
+      <view class="page-title">我的乡音档案</view>
+      <view class="page-subtitle">每一份真实资料，都让采集更准确</view>
+    </view>
+  </view>
+
+  <view class="profile-hero">
+    <view class="profile-orb one"></view>
+    <view class="profile-orb two"></view>
+    <view class="profile-main">
+      <button class="profile-avatar avatar-picker" open-type="chooseAvatar" bind:chooseavatar="onChooseAvatar">
+        <image wx:if="{{avatarUrl}}" class="avatar-image" src="{{avatarUrl}}" mode="aspectFill" />
+        <text wx:else>{{userInitial}}</text>
+      </button>
+      <view class="profile-identity">
+        <view class="profile-name">{{userName}}</view>
+        <view class="speaker-code">{{profile.speakerCode || 'SPK------'}}</view>
+        <view class="avatar-hint">轻触头像更换</view>
+      </view>
+      <view class="qualification qualification-{{profile.qualificationStatus}}">{{profile.qualificationLabel || '待审核'}}</view>
+    </view>
+    <view class="profile-stats">
+      <view class="profile-stat"><view class="profile-stat-value">{{approvedDuration}}</view><view class="profile-stat-label">有效乡音</view></view>
+      <view class="stat-separator"></view>
+      <view class="profile-stat"><view class="profile-stat-value">{{reviewingDuration}}</view><view class="profile-stat-label">质检中</view></view>
+      <view class="stat-separator"></view>
+      <view class="profile-stat"><view class="profile-stat-value">{{completedCount}}</view><view class="profile-stat-label">已通过句子</view></view>
+    </view>
+  </view>
+
+  <view wx:if="{{profile.qualificationStatus !== 'approved'}}" class="qualification-notice">
+    <view class="notice-mark">i</view>
+    <view>资料保存后由项目负责人审核，认证通过即可上传正式录音。</view>
+  </view>
+
+  <view class="section-title">当前定位 <text class="minor">仅用于匹配地区任务</text></view>
+  <view class="location-card card">
+    <view class="location-main">
+      <view class="location-symbol">⌖</view>
+      <view class="location-copy">
+        <view class="location-title">{{locationText || '尚未记录当前位置'}}</view>
+        <view class="location-meta">{{locationUpdatedAt || '不会改变籍贯与长期居住地'}}</view>
+      </view>
+      <button class="location-button" loading="{{locationLoading}}" disabled="{{locationLoading}}" bindtap="getLocation">{{profile.location ? '更新' : '定位'}}</button>
+    </view>
+    <view class="location-note">仅保存本次定位的经纬度、精度和时间，不进行后台持续定位。</view>
+  </view>
+
+  <view class="section-title">发音人资料 <text class="minor">标 * 为公开任务必填</text></view>
+  <view wx:if="{{missingRequired.length}}" class="qualification-notice missing-notice">
+    <view class="notice-mark">!</view>
+    <view>待补全：{{missingText}}。设备信息会在录音时自动采集。</view>
+  </view>
+  <view class="profile-form card">
+    <view class="form-caption">基本信息 <text>BASIC INFORMATION</text></view>
+    <view class="field-label">微信昵称</view>
+    <input class="field-input" type="nickname" value="{{userName}}" data-field="nickname" bindinput="onInput" placeholder="点击使用微信昵称或自行填写" placeholder-class="muted" />
+    <view class="form-row">
+      <view class="form-half">
+        <view class="field-label">性别 <text class="required">*</text></view>
+        <picker range="{{genderLabels}}" value="{{genderIndex}}" data-field="gender" bindchange="onPicker">
+          <view class="field-picker">{{genderText}}<text class="picker-arrow">⌄</text></view>
+        </picker>
+      </view>
+      <view class="form-half">
+        <view class="field-label">年龄段 <text class="required">*</text></view>
+        <picker range="{{ageLabels}}" value="{{ageIndex}}" data-field="ageGroup" bindchange="onPicker">
+          <view class="field-picker">{{ageText}}<text class="picker-arrow">⌄</text></view>
+        </picker>
+      </view>
+    </view>
+    <view class="field-label">职业 / 生活背景</view>
+    <input class="field-input" value="{{profile.occupation}}" data-field="occupation" bindinput="onInput" placeholder="如：退休教师、个体商户、司机" placeholder-class="muted" />
+    <view class="form-caption region-caption">方言与地区 <text>DIALECT · REGION</text></view>
+    <view class="field-label">省市区 <text class="required">*</text></view>
+    <picker mode="region" value="{{regionValues}}" data-field="region" bindchange="onRegionChange">
+      <view class="field-picker">{{regionText}}<text class="picker-arrow">⌄</text></view>
+    </picker>
+    <view class="field-label">主要方言 <text class="required">*</text></view>
+    <picker range="{{dialectLabels}}" value="{{dialectIndex}}" bindchange="onDialectChange">
+      <view class="field-picker">{{dialectText}}<text class="picker-arrow">⌄</text></view>
+    </picker>
+  </view>
+
+  <view class="section-title">采集授权 <text class="minor">请仔细阅读</text></view>
+  <view class="consent-card card">
+    <checkbox-group bindchange="onConsent">
+      <label class="consent-label">
+        <checkbox value="agree" checked="{{profile.consentGiven}}" color="#185742" />
+        <text>我同意按项目约定采集、存储和质检本人录音及发音人资料，并确认所填信息真实。</text>
+      </label>
+    </checkbox-group>
+    <view class="consent-link" bindtap="showConsent">查看授权与隐私说明 <text>›</text></view>
+  </view>
+  <button class="primary-button save-button" loading="{{saving}}" disabled="{{saving}}" bindtap="saveProfile">{{saving ? '正在保存' : '保存资料与授权'}}</button>
+
+  <view class="section-title">账户与采集保障</view>
+  <view class="service-card card">
+    <view class="service-row pressable" hover-class="pressable-hover" bindtap="goWallet">
+      <view class="service-icon wallet-icon">币</view>
+      <view class="service-copy"><view class="service-title">我的钱包</view><view class="service-note">余额、充值、任务冻结与结算流水</view></view>
+      <view class="chevron">›</view>
+    </view>
+    <view class="divider"></view>
+    <view class="service-row pressable" hover-class="pressable-hover" bindtap="goUploads">
+      <view class="service-icon upload-icon">↑</view>
+      <view class="service-copy"><view class="service-title">本机待上传录音</view><view class="service-note">断网不丢录音，可恢复重传</view></view>
+      <view class="chevron">›</view>
+    </view>
+    <view class="divider"></view>
+    <view class="service-row">
+      <view class="service-icon wav-icon">W</view>
+      <view class="service-copy"><view class="service-title">原始音频留存</view><view class="service-note">16kHz / 16bit / 单声道 PCM WAV</view></view>
+      <view class="service-mark">WAV</view>
+    </view>
+    <view class="divider"></view>
+    <view class="service-row">
+      <view class="service-icon safe-icon">✓</view>
+      <view class="service-copy"><view class="service-title">任务级数据隔离</view><view class="service-note">仅能查看和提交分配给自己的语料</view></view>
+      <view class="service-mark">安全</view>
+    </view>
+  </view>
+
+  <button class="logout-button" bindtap="logout">退出当前账号</button>
+  <view class="version">XR方言留声机 · 让乡音有迹可循</view>
+</view>

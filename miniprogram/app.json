@@ -1,0 +1,40 @@
+{
+  "pages": [
+    "pages/login/login",
+    "pages/onboarding/onboarding",
+    "pages/home/home",
+    "pages/tasks/tasks",
+    "pages/batch/batch",
+    "pages/record/record",
+    "pages/uploads/uploads",
+    "pages/wallet/wallet",
+    "pages/profile/profile"
+  ],
+  "window": {
+    "navigationBarBackgroundColor": "#f5f7f3",
+    "navigationBarTextStyle": "black",
+    "navigationBarTitleText": "XR方言留声机",
+    "backgroundColor": "#f5f7f3",
+    "backgroundTextStyle": "dark"
+  },
+  "tabBar": {
+    "color": "#89958e",
+    "selectedColor": "#185742",
+    "backgroundColor": "#ffffff",
+    "borderStyle": "white",
+    "list": [
+      {"pagePath": "pages/home/home", "text": "乡音"},
+      {"pagePath": "pages/tasks/tasks", "text": "任务"},
+      {"pagePath": "pages/profile/profile", "text": "我的"}
+    ]
+  },
+  "style": "v2",
+  "permission": {
+    "scope.userLocation": {
+      "desc": "用于匹配所在地区的方言采集任务"
+    }
+  },
+  "requiredPrivateInfos": ["getLocation"],
+  "lazyCodeLoading": "requiredComponents",
+  "sitemapLocation": "sitemap.json"
+}

@@ -1,0 +1,110 @@
+<view class="page record-page" wx:if="{{task}}">
+  <view class="record-heading">
+    <view class="record-heading-copy">
+      <view class="eyebrow">RECORDING STUDIO</view>
+      <view class="task-number">{{assignment ? assignment.batchNo : task.taskNo}}</view>
+      <view class="record-region">{{assignment ? '第 ' + task.itemPosition + ' / ' + assignment.progress.total + ' 条 · ' : ''}}{{task.region}}</view>
+    </view>
+    <view class="task-status status-{{task.status}}">{{task.statusLabel}}</view>
+  </view>
+
+  <view class="script-card card">
+    <view class="script-topline">
+      <view class="tag">{{task.dialect}}</view>
+      <view class="tag warm">{{task.scenario}}</view>
+      <view class="suggested">建议 {{task.recommendedSeconds}} 秒</view>
+    </view>
+    <view class="script-label"><text>“</text> 请用家乡方言自然表达</view>
+    <view class="script-text">{{task.promptText}}</view>
+    <view wx:if="{{task.standardizedText}}" class="standard-block" bindtap="toggleStandard">
+      <view class="standard-heading">普通话语义参考 <text>{{showStandard ? '收起 −' : '展开 ＋'}}</text></view>
+      <view wx:if="{{showStandard}}" class="standard-text">{{task.standardizedText}}</view>
+    </view>
+  </view>
+
+  <view wx:if="{{task.status === 'rejected' && uploadResult}}" class="qc-panel rejected-panel">
+    <view class="qc-panel-label">需要调整</view>
+    <view class="qc-title">这句乡音还可以更好</view>
+    <view wx:if="{{uploadResult.reviewComment}}" class="qc-comment">{{uploadResult.reviewComment}}</view>
+    <view wx:for="{{uploadResult.issues}}" wx:key="code" class="qc-issue {{item.level}}">
+      <text class="qc-dot"></text>{{item.message}}
+    </view>
+  </view>
+
+  <view wx:if="{{task.status === 'approved'}}" class="qc-panel approved-panel">
+    <view class="approved-seal">✓</view>
+    <view class="qc-copy"><view class="qc-title">这句乡音已通过质检</view><view class="qc-note">感谢你为家乡留下一份真实的声音</view></view>
+  </view>
+
+  <view wx:elif="{{task.status === 'submitted' && phase !== 'recorded'}}" class="qc-panel reviewing-panel">
+    <view class="reviewing-mark"></view>
+    <view class="qc-copy"><view class="qc-title">录音已送达，正在质检</view><view class="qc-note">通过后会自动计入有效乡音时长</view></view>
+  </view>
+
+  <view class="studio {{phase === 'recording' ? 'is-recording' : ''}}">
+    <view class="studio-status"><text></text>{{phase === 'recording' ? '正在聆听你的乡音' : phase === 'recorded' ? '录音已保存在本机' : phase === 'processing' ? '正在保存原始音频' : phase === 'uploading' ? '正在安全上传' : '录音准备就绪'}}</view>
+    <view class="timer">{{timeText}}<text class="timer-limit"> / 01:00</text></view>
+
+    <view class="waveform {{phase === 'recording' ? 'active' : ''}}">
+      <view wx:for="{{bars}}" wx:key="index" class="wave-bar" style="height: {{item}}rpx; animation-delay: -{{index * 70}}ms"></view>
+    </view>
+
+    <view wx:if="{{phase === 'idle' && (task.status === 'pending' || task.status === 'rejected')}}" class="record-control">
+      <view class="record-ring" bindtap="startRecording">
+        <view class="record-dot"></view>
+      </view>
+      <view class="control-caption">轻触圆形按钮开始录音</view>
+    </view>
+
+    <view wx:if="{{phase === 'recording'}}" class="record-control">
+      <view class="record-ring recording-ring" bindtap="stopRecording">
+        <view class="record-ring-animation"></view>
+        <view class="stop-icon"></view>
+      </view>
+      <view class="control-caption recording-caption">正在录音 · 说完后轻触结束</view>
+    </view>
+
+    <view wx:if="{{phase === 'starting'}}" class="processing-state">正在请求麦克风权限并启动录音，请稍候</view>
+    <view wx:if="{{phase === 'processing'}}" class="processing-state">正在封装 PCM / WAV，请稍候</view>
+
+    <view wx:if="{{localRecording && (phase === 'recorded' || phase === 'uploading')}}" class="local-recording">
+      <view class="audio-file">
+        <view class="audio-file-icon">WAV</view>
+        <view class="audio-file-copy">
+          <view class="audio-file-name">原始录音已保存</view>
+          <view class="audio-file-meta">{{localRecording.duration}} 秒 · {{localRecording.sizeText}} · 16kHz 单声道</view>
+        </view>
+        <view class="play-button" bindtap="togglePlay">{{playing ? '暂停' : '回听'}}</view>
+      </view>
+      <button class="studio-primary upload-button" loading="{{phase === 'uploading'}}" disabled="{{phase === 'uploading'}}" bindtap="uploadRecording">
+        {{phase === 'uploading' ? '正在上传并机检' : hasUploadedBefore ? '重新上传' : '上传这句乡音'}}
+        <text wx:if="{{phase !== 'uploading'}}">→</text>
+      </button>
+      <button class="studio-ghost rerecord-button" disabled="{{phase === 'uploading'}}" bindtap="confirmRerecord">重新录制</button>
+      <view class="local-note">上传失败也不会丢失，重新进入本任务可继续上传</view>
+    </view>
+
+    <view wx:if="{{!localRecording && phase === 'idle' && (task.status === 'submitted' || task.status === 'approved')}}" class="readonly-audio">
+      <view wx:if="{{task.recording}}" class="audio-file">
+        <view class="audio-file-icon">WAV</view>
+        <view class="audio-file-copy">
+          <view class="audio-file-name">原始音频已安全送达</view>
+          <view class="audio-file-meta">{{task.recording.sampleRate / 1000}}kHz · {{task.recording.bitDepth}}bit · {{task.recording.duration}} 秒</view>
+        </view>
+        <view class="delivered-mark">✓</view>
+      </view>
+      <button wx:if="{{assignment && nextTaskId}}" class="studio-primary next-button" bindtap="goNext">录制下一条 <text>→</text></button>
+      <button class="studio-ghost back-button" bindtap="goBack">{{assignment ? '返回语料清单' : '返回任务列表'}}</button>
+    </view>
+  </view>
+
+  <button wx:if="{{assignment && nextTaskId && phase === 'idle' && !localRecording && task.status === 'rejected'}}" class="secondary-button next-task-button" bindtap="goNext">先录制下一条，稍后返修</button>
+
+  <view class="recording-tips">
+    <view class="tips-title">录制前看一眼 <text>3 个细节，让声音更清晰</text></view>
+    <view class="tip-row"><text>01</text><view>手机距离嘴部约一拳，避免遮挡麦克风</view></view>
+    <view class="tip-row"><text>02</text><view>句首句尾留一点静音，中间不要长时间停顿</view></view>
+    <view class="tip-row"><text>03</text><view>不要使用耳机音效、变声器或其他美声功能</view></view>
+  </view>
+</view>
+<view wx:else class="loading-state">正在取出这句乡音…</view>
