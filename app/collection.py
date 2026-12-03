@@ -461,6 +461,15 @@ def tasks(status: str = "all", scope: str = "mine", user: dict = Depends(current
     return {"items": [_task_out(task) for task in rows], "total": len(rows)}
 
 
+@router.get("/public/tasks")
+def public_guest_tasks():
+    rows = db.rows(
+        "SELECT * FROM collection_tasks WHERE user_id=0 AND assignment_mode='public' AND status='pending'"
+        " ORDER BY id DESC LIMIT 100"
+    )
+    return {"items": [_task_out(task) for task in rows], "total": len(rows)}
+
+
 @router.post("/tasks/{task_id}/claim")
 def claim_task(task_id: int, user: dict = Depends(current_collector)):
     profile = _profile(user["id"])
@@ -659,6 +668,14 @@ def _batch_eligible(batch: dict, profile: dict) -> bool:
         return False
     return all(not batch[field] or profile[field] == batch[field]
                for field in ("dialect", "province", "city", "district"))
+
+
+@router.get("/public/batches")
+def public_guest_batches():
+    rows = db.rows(
+        "SELECT * FROM collection_batches WHERE assignment_mode='public' AND status='open' ORDER BY id DESC LIMIT 100"
+    )
+    return {"items": [_batch_out(batch) for batch in rows], "total": len(rows)}
 
 
 @router.get("/batches")

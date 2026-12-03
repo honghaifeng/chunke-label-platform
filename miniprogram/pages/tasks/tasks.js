@@ -21,7 +21,8 @@ Page({
 
   onShow() {
     if (!wx.getStorageSync('accessToken')) {
-      this.setData({ guestMode: true, loading: false, allTasks: [], visibleTasks: [] })
+      this.setData({ guestMode: true, loading: true, allTasks: [], visibleTasks: [] })
+      this.loadGuestTasks()
       return
     }
     const requested = getApp().globalData.taskFilter
@@ -42,6 +43,39 @@ Page({
     if (scope === this.data.scope) return
     this.setData({ scope, loading: true })
     this.loadTasks()
+  },
+
+  async loadGuestTasks() {
+    try {
+      const [taskResult, batchResult] = await Promise.all([
+        request('/api/collection/public/tasks'),
+        request('/api/collection/public/batches')
+      ])
+      const tasks = taskResult.items.map(task => ({
+        ...task,
+        kind: 'task',
+        uid: `task-${task.id}`,
+        claimable: true,
+        actionText: '登录领取',
+        metaText: `${task.district || task.region} · 建议 ${task.recommendedSeconds} 秒`
+      }))
+      const batches = batchResult.items.map(batch => ({
+        ...batch,
+        kind: 'batch',
+        uid: `batch-${batch.id}`,
+        status: 'pending',
+        statusLabel: '公开可领取',
+        claimable: false,
+        actionText: `登录领取 ${batch.textCount} 条`,
+        progress: { approved: batch.approvedRecordings, total: batch.targetRecordings },
+        metaText: `每包 ${batch.textCount} 条 · 每条 ${batch.copiesRequired} 份 · 剩余 ${batch.remainingSeats} 个名额`
+      }))
+      const allTasks = [...batches, ...tasks]
+      this.setData({ allTasks, visibleTasks: allTasks, loading: false })
+    } catch (error) {
+      this.setData({ loading: false })
+      wx.showToast({ title: error.message, icon: 'none' })
+    }
   },
 
   async loadTasks() {
@@ -175,10 +209,10 @@ Page({
     const uid = event.currentTarget.dataset.id
     const task = this.data.visibleTasks.find(item => item.uid === uid)
     if (!task) return
-    const claiming = Boolean(task.claimable)
+    const claiming = Boolean(task.claimable || this.data.guestMode)
     try {
       if (task.kind === 'batch') {
-        if (task.claimable && !(await this.ensureConsent())) return
+        if ((task.claimable || this.data.guestMode) && !(await this.ensureConsent())) return
         let assignmentId = task.assignmentId
         if (!assignmentId && task.claimable) {
           const result = await request(`/api/collection/batches/${task.batchId}/claim`, { method: 'POST' })

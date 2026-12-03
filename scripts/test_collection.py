@@ -110,6 +110,10 @@ def upload(client, token, task_id, local_id, content):
 try:
     with TestClient(app) as client:
         check("unauthorized overview rejected", client.get("/api/collection/overview").status_code == 401)
+        guest_tasks = client.get("/api/collection/public/tasks")
+        check("guest public tasks readable", guest_tasks.status_code == 200 and isinstance(guest_tasks.json()["items"], list), guest_tasks.text[:300])
+        guest_batches = client.get("/api/collection/public/batches")
+        check("guest public batches readable", guest_batches.status_code == 200 and isinstance(guest_batches.json()["items"], list), guest_batches.text[:300])
         bad_login = client.post("/api/collection/auth/login", json={"username": "wangmin", "password": "wrong"})
         check("bad login rejected", bad_login.status_code == 401)
         token = login(client, "wangmin")

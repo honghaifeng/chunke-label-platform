@@ -136,14 +136,23 @@ async function testTaskClaims() {
 async function testGuestBrowsing() {
   const appConfig = JSON.parse(require('fs').readFileSync(path.join(root, 'app.json'), 'utf8'))
   assert.strictEqual(appConfig.pages[0], 'pages/home/home')
-  requestHandler = () => { throw new Error('guest browsing must not request protected APIs') }
+  requestHandler = url => {
+    if (url.endsWith('/public/tasks')) return jsonResponse({ items: [{ id: 7, taskNo: 'PUB-7', promptText: '我先回家。', dialect: '西南官话', region: '湖北省 · 宜昌市', district: '兴山县', scenario: '语料包采集', recommendedSeconds: 5, status: 'pending', statusLabel: '待录制' }] })
+    if (url.endsWith('/public/batches')) return jsonResponse({ items: [{ id: 3, batchNo: 'BATCH-3', title: '公开批次', dialect: '西南官话', scenario: '语料包采集', textCount: 2, copiesRequired: 3, remainingSeats: 2, approvedRecordings: 1, targetRecordings: 6 }] })
+    throw new Error(`guest browsing must not request protected APIs: ${url}`)
+  }
   const home = createPage('pages/home/home.js')
   home.onShow()
   assert.strictEqual(home.data.guestMode, true)
   assert.strictEqual(home.data.loading, false)
   const tasks = createPage('pages/tasks/tasks.js')
   tasks.onShow()
+  await new Promise(resolve => setImmediate(resolve))
   assert.strictEqual(tasks.data.guestMode, true)
+  assert.strictEqual(tasks.data.allTasks.length, 2)
+  assert(tasks.data.visibleTasks.some(item => item.promptText === '我先回家。'))
+  assert(tasks.data.visibleTasks.some(item => item.title === '公开批次'))
+  await tasks.openTask({ currentTarget: { dataset: { id: 'batch-3' } } })
   assert.strictEqual(await tasks.ensureConsent(), false)
   const profile = createPage('pages/profile/profile.js')
   profile.onShow()
@@ -167,7 +176,7 @@ async function testGuestBrowsing() {
     throw new Error(url)
   }
   assert.strictEqual(await tasks.ensureConsent(), true)
-  log('游客可浏览首页任务我的，接单时才检查登录和头像昵称')
+  log('游客可浏览首页我的和真实公开任务，领取时才检查登录和头像昵称')
 }
 
 function createRecorder() {
