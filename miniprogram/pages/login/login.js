@@ -41,9 +41,8 @@ Page({
     this.routeAfterLogin(result.user, result.profile)
   },
 
-  routeAfterLogin(user, profile) {
-    const needsSetup = !profile.avatarUrl || !user.name || user.name === '方言发音人'
-    wx.reLaunch({ url: needsSetup ? '/pages/onboarding/onboarding' : '/pages/home/home' })
+  routeAfterLogin() {
+    wx.reLaunch({ url: '/pages/home/home' })
   },
 
   async wechatLogin() {

@@ -7,6 +7,15 @@
     </view>
   </view>
 
+  <view wx:if="{{guestMode}}" class="guest-profile card">
+    <view class="guest-profile-icon">语</view>
+    <view class="guest-profile-title">登录后管理乡音档案</view>
+    <view class="guest-profile-note">你可以先浏览首页和任务说明。准备领取任务时，再登录并设置头像、昵称、地区、方言和采集授权。</view>
+    <view class="guest-profile-rule">资料不会作为浏览前置条件，只会在接单时检查</view>
+    <button class="primary-button guest-profile-button" bindtap="goLogin">登录后设置资料 <text>→</text></button>
+  </view>
+
+  <block wx:else>
   <view class="profile-hero">
     <view class="profile-orb one"></view>
     <view class="profile-orb two"></view>
@@ -136,4 +145,5 @@
 
   <button class="logout-button" bindtap="logout">退出当前账号</button>
   <view class="version">XR方言留声机 · 让乡音有迹可循</view>
+  </block>
 </view>

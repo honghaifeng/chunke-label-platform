@@ -23,6 +23,7 @@ function missingFields(profile) {
 Page({
   data: {
     enablePaymentFeatures: config.enablePaymentFeatures === true,
+    guestMode: false,
     userName: '发音人',
     userInitial: '语',
     profile: { consentGiven: false },
@@ -47,6 +48,11 @@ Page({
   },
 
   onShow() {
+    if (!wx.getStorageSync('accessToken')) {
+      this.setData({ guestMode: true })
+      return
+    }
+    this.setData({ guestMode: false })
     this.loadProfile()
   },
 
@@ -230,6 +236,10 @@ Page({
     } finally {
       this.setData({ locationLoading: false })
     }
+  },
+
+  goLogin() {
+    wx.navigateTo({ url: '/pages/login/login' })
   },
 
   goUploads() {

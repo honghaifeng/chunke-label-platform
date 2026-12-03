@@ -26,3 +26,20 @@
 .batch-progress-copy { display: flex; justify-content: space-between; margin-bottom: 10rpx; color: #71847a; font-size: 20rpx; }
 .batch-progress-track { height: 9rpx; overflow: hidden; border-radius: 999rpx; background: #e7ede6; }
 .batch-progress-track view { height: 100%; border-radius: inherit; background: linear-gradient(90deg, #d6a35f, #edc58f); }
+
+.guest-badge-small { padding: 8rpx 18rpx; border-radius: 999rpx; background: #e8f1eb; color: #2d674d; font-size: 20rpx; }
+.guest-task-card { padding: 30rpx 28rpx; background: linear-gradient(140deg, #1b5744, #10372d); color: #ffffff; }
+.guest-task-kicker { color: #d8b37f; font-size: 17rpx; font-weight: 700; letter-spacing: 3rpx; }
+.guest-task-title { margin-top: 13rpx; font-family: "Songti SC", serif; font-size: 36rpx; font-weight: 600; line-height: 1.5; }
+.guest-task-text { margin-top: 12rpx; color: #b8cfc2; font-size: 21rpx; line-height: 1.75; }
+.guest-task-tags { display: flex; flex-wrap: wrap; gap: 10rpx; margin-top: 20rpx; }
+.guest-task-tags .tag { background: rgba(255,255,255,.1); color: #d7e5dc; }
+.guest-task-tags .tag.warm { background: rgba(229,184,126,.14); color: #e9c496; }
+.guest-rule-list { margin-top: 20rpx; padding: 4rpx 26rpx; }
+.guest-rule { display: flex; align-items: center; padding: 22rpx 0; }
+.guest-rule > text { flex: none; width: 58rpx; color: #b28753; font-family: "Songti SC", serif; font-size: 23rpx; }
+.rule-title { color: #345447; font-size: 25rpx; font-weight: 650; }
+.rule-note { margin-top: 3rpx; color: #829087; font-size: 20rpx; }
+.guest-login-button { position: relative; margin-top: 24rpx; }
+.guest-login-button > text { position: absolute; right: 26rpx; font-size: 32rpx; font-weight: 300; }
+.guest-login-note { margin-top: 15rpx; color: #8b9890; font-size: 19rpx; text-align: center; }

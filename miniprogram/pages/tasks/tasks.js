@@ -15,15 +15,21 @@ Page({
     allTasks: [],
     visibleTasks: [],
     activeFilter: 'all',
-    filters: FILTERS.map(item => ({ ...item, count: null }))
+    filters: FILTERS.map(item => ({ ...item, count: null })),
+    guestMode: false
   },
 
   onShow() {
+    if (!wx.getStorageSync('accessToken')) {
+      this.setData({ guestMode: true, loading: false, allTasks: [], visibleTasks: [] })
+      return
+    }
     const requested = getApp().globalData.taskFilter
     if (requested) {
       this.setData({ activeFilter: requested, scope: 'mine' })
       getApp().globalData.taskFilter = null
     }
+    this.setData({ guestMode: false })
     this.loadTasks()
   },
 
@@ -112,7 +118,29 @@ Page({
   },
 
   async ensureConsent() {
+    if (!wx.getStorageSync('accessToken')) {
+      wx.showModal({
+        title: '登录后领取任务',
+        content: '你可以先浏览任务说明；准备领取时再登录，登录后如资料不完整会引导到个人资料页补齐。',
+        confirmText: '去登录',
+        success: result => { if (result.confirm) wx.navigateTo({ url: '/pages/login/login' }) }
+      })
+      return false
+    }
     const overview = await request('/api/collection/overview')
+    const identityMissing = [
+      ...(overview.user.avatarUrl ? [] : ['头像']),
+      ...(!overview.user.name || overview.user.name === '方言发音人' ? ['昵称'] : [])
+    ]
+    if (identityMissing.length) {
+      wx.showModal({
+        title: '请先完善个人信息',
+        content: `接单前需要在个人资料页设置：${identityMissing.join('、')}。补齐后再返回领取任务。`,
+        confirmText: '去设置',
+        success: result => { if (result.confirm) wx.switchTab({ url: '/pages/profile/profile' }) }
+      })
+      return false
+    }
     if (!overview.profile.consentGiven) {
       wx.showModal({
         title: '先完成采集授权',
@@ -137,6 +165,10 @@ Page({
       return false
     }
     return true
+  },
+
+  goLogin() {
+    wx.navigateTo({ url: '/pages/login/login' })
   },
 
   async openTask(event) {

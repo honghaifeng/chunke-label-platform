@@ -100,8 +100,8 @@ async function testLoginAndOnboarding() {
   }
   const login = createPage('pages/login/login.js')
   await login.wechatLogin()
-  assert(navigation.some(item => item[1] === '/pages/onboarding/onboarding'))
-  log('微信登录后缺少头像昵称进入首次引导')
+  assert(navigation.some(item => item[1] === '/pages/home/home'))
+  log('微信登录后不强制资料引导，直接进入首页')
 
   requestHandler = (url, method, data) => {
     if (url.endsWith('/profile') && method === 'PUT') return jsonResponse({ profile: { avatarUrl: '/avatar', consentGiven: true } })
@@ -131,6 +131,43 @@ async function testTaskClaims() {
   await tasks.openTask({ currentTarget: { dataset: { id: 'batch-7' } } })
   assert(navigation.some(item => item[1] === '/pages/batch/batch?id=66'))
   log('公开单条任务与整套任务领取及跳转')
+}
+
+async function testGuestBrowsing() {
+  const appConfig = JSON.parse(require('fs').readFileSync(path.join(root, 'app.json'), 'utf8'))
+  assert.strictEqual(appConfig.pages[0], 'pages/home/home')
+  requestHandler = () => { throw new Error('guest browsing must not request protected APIs') }
+  const home = createPage('pages/home/home.js')
+  home.onShow()
+  assert.strictEqual(home.data.guestMode, true)
+  assert.strictEqual(home.data.loading, false)
+  const tasks = createPage('pages/tasks/tasks.js')
+  tasks.onShow()
+  assert.strictEqual(tasks.data.guestMode, true)
+  assert.strictEqual(await tasks.ensureConsent(), false)
+  const profile = createPage('pages/profile/profile.js')
+  profile.onShow()
+  assert.strictEqual(profile.data.guestMode, true)
+
+  global.wx.setStorageSync('accessToken', 'token-guest')
+  requestHandler = url => {
+    if (url.endsWith('/overview')) return jsonResponse({
+      user: { name: '方言发音人', avatarUrl: '' },
+      profile: { consentGiven: true, gender: 'female', ageGroup: 'young', province: '湖北省', city: '宜昌市', district: '兴山县', dialect: '西南官话' }
+    })
+    throw new Error(url)
+  }
+  assert.strictEqual(await tasks.ensureConsent(), false)
+  assert(notices.some(item => item[0] === 'modal' && item[2].includes('头像') && item[2].includes('昵称')))
+  requestHandler = url => {
+    if (url.endsWith('/overview')) return jsonResponse({
+      user: { name: '乡音用户', avatarUrl: '/avatar' },
+      profile: { consentGiven: true, gender: 'female', ageGroup: 'young', province: '湖北省', city: '宜昌市', district: '兴山县', dialect: '西南官话' }
+    })
+    throw new Error(url)
+  }
+  assert.strictEqual(await tasks.ensureConsent(), true)
+  log('游客可浏览首页任务我的，接单时才检查登录和头像昵称')
 }
 
 function createRecorder() {
@@ -361,6 +398,7 @@ async function main() {
   global.getApp = () => ({ globalData: {} })
   await testLoginAndOnboarding()
   await testTaskClaims()
+  await testGuestBrowsing()
   await testRecording()
   await testUploadCenter()
   await testWalletPayment()
