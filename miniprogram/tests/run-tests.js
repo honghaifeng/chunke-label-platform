@@ -337,6 +337,26 @@ function testAvatarAndUpdates() {
   log('新版本就绪后提示并应用更新')
 }
 
+function testPaymentEntryVisibility() {
+  const config = require('../config')
+  assert.strictEqual(config.enablePaymentFeatures, false)
+  const template = require('fs').readFileSync(path.join(root, 'pages/profile/profile.wxml'), 'utf8')
+  assert.strictEqual(template.split('wx:if="{{enablePaymentFeatures}}"').length - 1, 2)
+  const page = createPage('pages/profile/profile.js')
+  assert.strictEqual(page.data.enablePaymentFeatures, false)
+  assert(require('fs').existsSync(path.join(root, 'pages/wallet/wallet.js')))
+  assert(require('fs').existsSync(path.join(root, 'pages/withdraw/withdraw.js')))
+  const login = createPage('pages/login/login.js')
+  assert.strictEqual(login.data.waveBars.length, 11)
+  for (const directory of require('fs').readdirSync(path.join(root, 'pages'))) {
+    const wxmlPath = path.join(root, 'pages', directory, `${directory}.wxml`)
+    if (require('fs').existsSync(wxmlPath)) {
+      assert(!require('fs').readFileSync(wxmlPath, 'utf8').includes('wx:for="{{['), `${wxmlPath} 不应直接使用数组字面量`)
+    }
+  }
+  log('支付入口默认隐藏且钱包提现代码完整保留，WXML 无数组字面量渲染')
+}
+
 async function main() {
   global.getApp = () => ({ globalData: {} })
   await testLoginAndOnboarding()
@@ -344,6 +364,7 @@ async function main() {
   await testRecording()
   await testUploadCenter()
   await testWalletPayment()
+  testPaymentEntryVisibility()
   await testLocation()
   testAvatarAndUpdates()
   console.log(`\n${results.length} 项小程序交互测试全部通过`)

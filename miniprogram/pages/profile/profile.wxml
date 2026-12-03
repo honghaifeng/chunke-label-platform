@@ -99,24 +99,28 @@
 
   <view class="section-title">账户与采集保障</view>
   <view class="service-card card">
-    <view class="service-row pressable" hover-class="pressable-hover" bindtap="goWallet">
-      <view class="service-icon wallet-icon">币</view>
-      <view class="service-copy"><view class="service-title">我的钱包</view><view class="service-note">余额、充值、任务冻结与结算流水</view></view>
-      <view class="chevron">›</view>
-    </view>
-    <view class="divider"></view>
+    <block wx:if="{{enablePaymentFeatures}}">
+      <view class="service-row pressable" hover-class="pressable-hover" bindtap="goWallet">
+        <view class="service-icon wallet-icon">币</view>
+        <view class="service-copy"><view class="service-title">我的钱包</view><view class="service-note">余额、充值、任务冻结与结算流水</view></view>
+        <view class="chevron">›</view>
+      </view>
+      <view class="divider"></view>
+    </block>
     <view class="service-row pressable" hover-class="pressable-hover" bindtap="goUploads">
       <view class="service-icon upload-icon">↑</view>
       <view class="service-copy"><view class="service-title">本机待上传录音</view><view class="service-note">断网不丢录音，可恢复重传</view></view>
       <view class="chevron">›</view>
     </view>
     <view class="divider"></view>
-    <button class="service-row contact-row pressable" hover-class="pressable-hover" open-type="contact">
-      <view class="service-icon contact-icon">?</view>
-      <view class="service-copy"><view class="service-title">客服与提现咨询</view><view class="service-note">咨询提现进度、失败原因与到账问题</view></view>
-      <view class="chevron">›</view>
-    </button>
-    <view class="divider"></view>
+    <block wx:if="{{enablePaymentFeatures}}">
+      <button class="service-row contact-row pressable" hover-class="pressable-hover" open-type="contact">
+        <view class="service-icon contact-icon">?</view>
+        <view class="service-copy"><view class="service-title">客服与提现咨询</view><view class="service-note">咨询提现进度、失败原因与到账问题</view></view>
+        <view class="chevron">›</view>
+      </button>
+      <view class="divider"></view>
+    </block>
     <view class="service-row">
       <view class="service-icon wav-icon">W</view>
       <view class="service-copy"><view class="service-title">原始音频留存</view><view class="service-note">16kHz / 16bit / 单声道 PCM WAV</view></view>

@@ -7,7 +7,8 @@ Page({
     password: '',
     loading: false,
     showDemoAccount: config.showDemoAccount,
-    showAccountLogin: false
+    showAccountLogin: false,
+    waveBars: [12, 28, 48, 70, 42, 82, 54, 32, 62, 38, 20]
   },
 
   async onLoad() {

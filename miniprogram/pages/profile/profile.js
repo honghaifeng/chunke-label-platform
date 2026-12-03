@@ -2,6 +2,7 @@ const { request, upload } = require('../../utils/request')
 const { duration } = require('../../utils/format')
 const { withToken } = require('../../utils/avatar')
 const { MAJOR_DIALECTS, optionsForRegion } = require('../../utils/dialects')
+const config = require('../../config')
 
 const GENDERS = [{ value: '', label: '请选择' }, { value: 'female', label: '女' }, { value: 'male', label: '男' }]
 const AGES = [
@@ -21,6 +22,7 @@ function missingFields(profile) {
 
 Page({
   data: {
+    enablePaymentFeatures: config.enablePaymentFeatures === true,
     userName: '发音人',
     userInitial: '语',
     profile: { consentGiven: false },
