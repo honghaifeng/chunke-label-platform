@@ -97,3 +97,22 @@
 .sheet-note > text { display: flex; align-items: center; justify-content: center; flex: none; width: 28rpx; height: 28rpx; margin: 3rpx 12rpx 0 0; border: 1rpx solid #98a79d; border-radius: 50%; font-family: serif; font-size: 18rpx; }
 .sheet-note > view { flex: 1; }
 .sheet-confirm { margin-top: 23rpx; }
+
+.withdraw-rules-heading { margin-bottom: 18rpx; }
+.withdraw-timing-badge { padding: 6rpx 13rpx; border-radius: 999rpx; background: #fff0e7; color: #a35d40; font-size: 18rpx; font-weight: 500; }
+.withdraw-rules-card { padding: 24rpx; }
+.withdraw-threshold { padding: 18rpx 20rpx; border: 1rpx solid #f0dfd1; border-radius: 18rpx; background: #fff5ec; }
+.withdraw-threshold-label { color: #a26445; font-size: 19rpx; font-weight: 650; }
+.withdraw-threshold-value { margin-top: 4rpx; color: #805a47; font-size: 22rpx; line-height: 1.6; }
+.withdraw-rule-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12rpx; margin-top: 18rpx; }
+.withdraw-rule-item { min-width: 0; padding: 19rpx 18rpx; border-radius: 18rpx; background: #f3f6f1; }
+.withdraw-rule-label { color: #7b8b80; font-size: 19rpx; }
+.withdraw-rule-value { margin-top: 6rpx; color: #28513f; font-size: 24rpx; font-weight: 700; line-height: 1.45; }
+.withdraw-rule-note { margin-top: 4rpx; color: #89968d; font-size: 18rpx; line-height: 1.5; }
+.withdraw-rule-footnote { margin-top: 18rpx; padding-top: 17rpx; border-top: 1rpx solid #e8ede6; color: #77877c; font-size: 20rpx; line-height: 1.75; }
+
+.sheet-rule-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10rpx; margin-top: 18rpx; }
+.sheet-rule-grid > view { min-width: 0; padding: 13rpx 15rpx; border-radius: 15rpx; background: #eef3ed; }
+.sheet-rule-grid > view > text { display: block; color: #7d8c82; font-size: 17rpx; }
+.sheet-rule-grid > view > view { margin-top: 2rpx; color: #345747; font-size: 20rpx; font-weight: 650; line-height: 1.45; }
+.sheet-arrival-notice { margin-top: 12rpx; padding: 12rpx 15rpx; border-radius: 14rpx; background: #fff1e7; color: #9a6045; font-size: 19rpx; line-height: 1.6; }
