@@ -1,0 +1,70 @@
+<view class="withdraw-page">
+  <view wx:if="{{submitted}}" class="success-page">
+    <view class="success-icon">✓</view>
+    <view class="success-eyebrow">APPLICATION SUBMITTED</view>
+    <view class="success-title">提现申请已提交</view>
+    <view class="success-amount">¥{{submittedYuan}}</view>
+    <view class="success-note">申请编号 {{withdrawalId || '已生成'}}</view>
+
+    <view class="success-steps card">
+      <view class="success-step active"><view class="step-dot">1</view><view><view class="step-title">申请已提交</view><view class="step-note">方言币已冻结，等待平台审核</view></view></view>
+      <view class="step-line"></view>
+      <view class="success-step"><view class="step-dot">2</view><view><view class="step-title">平台审核</view><view class="step-note">预计 1～3 个工作日完成</view></view></view>
+      <view class="step-line"></view>
+      <view class="success-step"><view class="step-dot">3</view><view><view class="step-title">确认收款</view><view class="step-note">审核通过后 24 小时内确认，微信随即执行转账</view></view></view>
+    </view>
+    <button class="primary-button success-button" bindtap="goRecords">查看提现记录</button>
+    <view class="success-footnote">可在提现记录中查看审核进度或取消待审核申请</view>
+  </view>
+
+  <block wx:else>
+    <view class="withdraw-hero">
+      <view class="hero-orbit"></view>
+      <view class="hero-label">当前可提现</view>
+      <view class="hero-balance">{{availableText}}<text>方言币</text></view>
+      <view class="hero-yuan">折合 ¥{{availableYuan}} · 1 元 = 100 方言币</view>
+    </view>
+
+    <view wx:if="{{loading}}" class="loading-state">正在读取可提现余额…</view>
+    <block wx:else>
+      <view class="amount-card card">
+        <view class="amount-card-head">
+          <view class="card-title">提现金额</view>
+          <button class="all-button" bindtap="withdrawAll">全部提现</button>
+        </view>
+        <view class="amount-input-wrap {{amountHint ? 'has-error' : ''}}">
+          <input type="number" value="{{withdrawAmount}}" bindinput="onWithdrawInput" placeholder="请输入提现数量" placeholder-class="input-placeholder" />
+          <text>方言币</text>
+        </view>
+        <view class="amount-conversion"><text>预计到账金额</text><view>¥{{withdrawYuan}}</view></view>
+        <view wx:if="{{amountHint}}" class="amount-hint">{{amountHint}}</view>
+        <view wx:else class="amount-rule-hint">单笔 10 方言币起，且不超过当前可提现余额</view>
+      </view>
+
+      <view class="account-row card">
+        <view class="account-icon">微</view>
+        <view class="account-copy"><view class="account-title">提现到当前微信零钱</view><view class="account-note">收款微信须完成本人实名认证，不可代提</view></view>
+        <view class="account-tag">0 手续费</view>
+      </view>
+
+      <view class="rules-card card">
+        <view class="rules-head"><view class="card-title">提现规则</view><view class="rules-badge">非即时到账</view></view>
+        <view class="rule-row"><text>可提现额度</text><view>{{availableText}} 方言币，单笔不超过可用余额</view></view>
+        <view class="rule-row"><text>最低金额</text><view>10 方言币（¥0.10），平台不另设门槛</view></view>
+        <view class="rule-row"><text>每日提现次数</text><view>不限次数，每笔独立审核</view></view>
+        <view class="rule-row"><text>提现时间</text><view>全天可申请，每日 00:00～23:59</view></view>
+        <view class="rule-row"><text>到账时间</text><view>审核预计 1～3 个工作日，确认后微信立即执行转账</view></view>
+        <view class="rule-row"><text>提现手续费</text><view>0 元，平台不收取提现手续费</view></view>
+        <view class="rule-row"><text>收款确认</text><view>审核后 24 小时内确认，超时自动关单</view></view>
+      </view>
+
+      <view class="policy-note"><text>i</text><view>审核拒绝、转账关闭、付款失败或主动取消后，冻结方言币自动退回可用余额。实际结果以微信支付处理状态为准。</view></view>
+      <view class="submit-spacer"></view>
+    </block>
+  </block>
+
+  <view wx:if="{{!submitted && !loading}}" class="submit-dock">
+    <button class="primary-button submit-button" loading="{{withdrawing}}" disabled="{{!canSubmit || withdrawing}}" bindtap="requestWithdrawal">{{withdrawing ? '正在提交申请' : '提交提现申请 ¥' + withdrawYuan}}</button>
+    <view class="submit-note">提交即进入平台审核，不会立即扣款到账</view>
+  </view>
+</view>

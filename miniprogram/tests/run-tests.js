@@ -222,13 +222,14 @@ async function testUploadCenter() {
 
 async function testWalletPayment() {
   const walletTemplate = require('fs').readFileSync(path.join(root, 'pages/wallet/wallet.wxml'), 'utf8')
+  const withdrawTemplate = require('fs').readFileSync(path.join(root, 'pages/withdraw/withdraw.wxml'), 'utf8')
   const requiredRules = [
-    '微信支付单笔最低限额', '可提现额度', '每日提现次数', '提现时间', '到账时间',
-    '10 方言币', '¥0.10', '平台不另设提现门槛', '不限次数', '全天可申请',
+    '可提现额度', '最低金额', '每日提现次数', '提现时间', '到账时间',
+    '10 方言币', '¥0.10', '平台不另设门槛', '不限次数', '全天可申请',
     '审核预计 1～3 个工作日', '非即时到账', '提现手续费', '本人实名', '24 小时', '微信立即执行转账'
   ]
-  requiredRules.forEach(rule => assert(walletTemplate.includes(rule), `提现页缺少规则：${rule}`))
-  assert(walletTemplate.split('每日提现次数').length >= 3, '钱包主页和提现弹层必须同时展示每日次数')
+  requiredRules.forEach(rule => assert(withdrawTemplate.includes(rule), `独立提现页缺少规则：${rule}`))
+  assert(walletTemplate.includes('0.10 元起提') && walletTemplate.includes('/pages/withdraw/withdraw') === false)
   const page = createPage('pages/wallet/wallet.js')
   requestHandler = (url, method) => {
     if (url.endsWith('/payments/wallet')) return jsonResponse({ tokenBalance: 100, tokenAvailable: 100, tokenFrozen: 0, tokenSettled: 0, ledger: [] })
@@ -259,27 +260,36 @@ async function testWalletPayment() {
     assert.strictEqual(options.package, 'transfer-package')
     options.success()
   }
-  page.setData({ availableText: '9', showWithdraw: false })
   page.openWithdraw()
-  assert.strictEqual(page.data.showWithdraw, false)
-  page.setData({ withdrawAmount: '100', availableText: '100' })
-  page.openWithdraw()
-  assert.strictEqual(page.data.showWithdraw, true)
-  assert.strictEqual(page.data.withdrawAmount, '100')
-  assert.strictEqual(page.data.withdrawYuan, '1.00')
-  page.onWithdrawInput({ detail: { value: '50' } })
-  assert.strictEqual(page.data.withdrawYuan, '0.50')
-  page.withdrawAll()
-  assert.strictEqual(page.data.withdrawAmount, '100')
-  assert.strictEqual(page.data.withdrawYuan, '1.00')
-  await page.requestWithdrawal()
-  assert.strictEqual(page.data.showWithdraw, false)
-  assert.strictEqual(page.data.ledgerTab, 'withdrawals')
+  assert(navigation.some(item => item[0] === 'navigateTo' && item[1] === '/pages/withdraw/withdraw'))
+  const withdrawal = createPage('pages/withdraw/withdraw.js')
+  withdrawal.setData({ availableText: '9', availableYuan: '0.09' })
+  withdrawal.syncAmount('9')
+  assert.strictEqual(withdrawal.data.canSubmit, false)
+  assert(withdrawal.data.amountHint.includes('不足'))
+  withdrawal.setData({ availableText: '100', availableYuan: '1.00' })
+  withdrawal.syncAmount('100')
+  assert.strictEqual(withdrawal.data.canSubmit, true)
+  assert.strictEqual(withdrawal.data.withdrawYuan, '1.00')
+  withdrawal.onWithdrawInput({ detail: { value: '50' } })
+  assert.strictEqual(withdrawal.data.withdrawYuan, '0.50')
+  withdrawal.withdrawAll()
+  assert.strictEqual(withdrawal.data.withdrawAmount, '100')
+  await withdrawal.requestWithdrawal()
+  assert.strictEqual(withdrawal.data.submitted, true)
+  assert.strictEqual(withdrawal.data.withdrawalId, 'W1')
+  withdrawal.goRecords()
+  assert(navigation.some(item => item[0] === 'navigateBack'))
+  global.wx.requestMerchantTransfer = options => {
+    merchantCalls += 1
+    assert.strictEqual(options.package, 'transfer-package')
+    options.success()
+  }
   await page.confirmReceive({ currentTarget: { dataset: { item: { id: 'W1', packageInfo: 'transfer-package', openId: 'openid-test' } } } })
   assert.strictEqual(merchantCalls, 1)
   await page.confirmReceive({ currentTarget: { dataset: { item: { id: 'W1', openId: 'openid-test' } } } })
   assert.strictEqual(merchantCalls, 1, '查询收款不应重复调起微信确认页')
-  log('方言币提现申请与微信确认收款')
+  log('独立提现页申请、状态反馈与微信确认收款')
 }
 
 async function testLocation() {

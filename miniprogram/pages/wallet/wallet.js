@@ -15,20 +15,23 @@ Page({
     customAmount: '',
     ledger: [],
     paying: false,
-    withdrawAmount: '',
-    withdrawing: false,
     withdrawals: [],
     ledgerTab: 'recharge',
-    showWithdraw: false,
     availableYuan: '0.00',
-    withdrawYuan: '0.00',
     statusLabels: {
       pending_review: '待审核', approved: '待付款', transferring: '待收款',
       paid: '已到账', failed: '付款失败', rejected: '已拒绝', cancelled: '已取消'
     }
   },
 
-  onShow() { this.loadWallet() },
+  onShow() {
+    const walletTab = getApp().globalData.walletTab
+    if (walletTab) {
+      this.setData({ ledgerTab: walletTab })
+      getApp().globalData.walletTab = null
+    }
+    this.loadWallet()
+  },
   onPullDownRefresh() { this.loadWallet().finally(() => wx.stopPullDownRefresh()) },
 
   async loadWallet() {
@@ -102,63 +105,11 @@ Page({
   },
 
   openWithdraw() {
-    if (Number(this.data.availableText) < 10) {
-      wx.showToast({ title: '微信支付单笔最低0.10元，即10方言币', icon: 'none' })
-      return
-    }
-    this.setData({
-      showWithdraw: true,
-      withdrawAmount: this.data.availableText,
-      withdrawYuan: this.data.availableYuan
-    })
-  },
-
-  closeWithdraw() {
-    if (this.data.withdrawing) return
-    this.setData({ showWithdraw: false })
-  },
-
-  stopTap() {},
-
-  withdrawAll() {
-    this.setData({ withdrawAmount: this.data.availableText, withdrawYuan: this.data.availableYuan })
+    wx.navigateTo({ url: '/pages/withdraw/withdraw' })
   },
 
   switchLedgerTab(event) {
     this.setData({ ledgerTab: event.currentTarget.dataset.tab })
-  },
-
-  onWithdrawInput(event) {
-    const withdrawAmount = event.detail.value
-    this.setData({
-      withdrawAmount,
-      withdrawYuan: (Number(withdrawAmount || 0) / 100).toFixed(2)
-    })
-  },
-
-  async requestWithdrawal() {
-    const amount = Number(this.data.withdrawAmount)
-    if (!Number.isInteger(amount) || amount < 10) {
-      wx.showToast({ title: '微信支付单笔最低0.10元，即10方言币', icon: 'none' })
-      return
-    }
-    if (amount > Number(this.data.availableText)) {
-      wx.showToast({ title: '可提现方言币不足', icon: 'none' })
-      return
-    }
-    this.setData({ withdrawing: true })
-    try {
-      await request('/api/collection/payments/withdraw', {
-        method: 'POST', data: { tokenAmount: amount }
-      })
-      wx.showToast({ title: '提现申请已提交', icon: 'success' })
-      this.setData({ withdrawAmount: '', showWithdraw: false, ledgerTab: 'withdrawals' })
-      await this.loadWallet()
-    } catch (error) {
-      wx.showModal({ title: '提现申请未完成', content: error.message, showCancel: false })
-    } finally {
-      this.setData({ withdrawing: false })
-    }
   },
 
   async confirmReceive(event) {

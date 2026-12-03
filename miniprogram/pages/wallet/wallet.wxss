@@ -118,3 +118,12 @@
 .sheet-arrival-notice { margin-top: 12rpx; padding: 12rpx 15rpx; border-radius: 14rpx; background: #fff1e7; color: #9a6045; font-size: 19rpx; line-height: 1.6; }
 .withdrawal-receive-note { margin: 0 -26rpx; padding: 13rpx 26rpx; border-top: 1rpx solid #edf0eb; background: #fff7ed; color: #95654b; font-size: 18rpx; line-height: 1.65; }
 .withdraw-sheet { max-height: 94vh; overflow-y: auto; }
+
+.withdraw-policy { margin-top: 22rpx; padding: 25rpx 26rpx; }
+.policy-head { display: flex; align-items: center; }
+.policy-title { color: #29483b; font-size: 28rpx; font-weight: 700; }
+.policy-badge { flex: 1; margin-left: 15rpx; color: #a35d40; font-size: 18rpx; }
+.policy-head .chevron { margin-left: 12rpx; }
+.policy-summary { margin-top: 17rpx; color: #185742; font-size: 29rpx; font-weight: 700; }
+.policy-meta { margin-top: 7rpx; color: #75877b; font-size: 20rpx; line-height: 1.65; }
+.policy-note { margin-top: 16rpx; padding-top: 14rpx; border-top: 1rpx solid #e9eee7; color: #89968d; font-size: 18rpx; line-height: 1.6; }
