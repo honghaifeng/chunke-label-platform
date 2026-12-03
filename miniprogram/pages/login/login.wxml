@@ -6,7 +6,6 @@
       <view class="brand-seal">语</view>
       <view>
         <view class="brand-name">XR方言留声机</view>
-        <view class="brand-caption">XR DIALECT ARCHIVE</view>
       </view>
     </view>
     <view class="visual-copy">
@@ -20,8 +19,7 @@
   </view>
 
   <view class="login-panel">
-    <view class="panel-kicker">WELCOME BACK</view>
-    <view class="welcome">很高兴，再次听见你</view>
+    <view class="welcome">欢迎回来</view>
     <view class="welcome-note">登录后继续你的乡音采集旅程</view>
 
     <button class="wechat-button" loading="{{loading}}" disabled="{{loading}}" bindtap="wechatLogin">

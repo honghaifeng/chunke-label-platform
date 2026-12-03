@@ -1,7 +1,6 @@
 <view class="withdraw-page">
   <view wx:if="{{submitted}}" class="success-page">
     <view class="success-icon">✓</view>
-    <view class="success-eyebrow">APPLICATION SUBMITTED</view>
     <view class="success-title">提现申请已提交</view>
     <view class="success-amount">¥{{submittedYuan}}</view>
     <view class="success-note">申请编号 {{withdrawalId || '已生成'}}</view>
@@ -25,7 +24,7 @@
       <view class="hero-yuan">折合 ¥{{availableYuan}} · 1 元 = 100 方言币</view>
     </view>
 
-    <view wx:if="{{loading}}" class="loading-state">正在读取可提现余额…</view>
+    <view wx:if="{{loading}}" class="loading-state">正在加载可提现余额…</view>
     <block wx:else>
       <view class="amount-card card">
         <view class="amount-card-head">

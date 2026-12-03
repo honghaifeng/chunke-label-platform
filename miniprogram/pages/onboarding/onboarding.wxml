@@ -5,7 +5,7 @@
       <view class="brand-mark">语</view>
       <view class="brand-name">XR方言留声机</view>
     </view>
-    <view class="setup-step">首次使用 <text>01 / 01</text></view>
+    <view class="setup-step">首次使用</view>
     <view class="setup-heading">先认识一下你</view>
     <view class="setup-subtitle">你的身份，会与每一份乡音一起被妥善记录</view>
   </view>

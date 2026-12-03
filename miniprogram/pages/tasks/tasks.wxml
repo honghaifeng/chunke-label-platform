@@ -1,7 +1,6 @@
 <view class="page tasks-page">
   <view class="page-heading tasks-heading">
     <view class="page-heading-copy">
-      <view class="eyebrow">VOICE TASKS</view>
       <view class="page-title">任务中心</view>
       <view class="page-subtitle">选择一句，让乡音继续发生</view>
     </view>
@@ -10,13 +9,12 @@
 
   <block wx:if="{{guestMode}}">
     <view class="guest-task-card card">
-      <view class="guest-task-kicker">PUBLIC TASKS</view>
-      <view class="guest-task-title">先浏览真实公开任务</view>
-      <view class="guest-task-text">以下任务无需登录即可查看。点击“登录领取”后，才会要求登录并检查头像、昵称、地区、方言和采集授权。</view>
+      <view class="guest-task-title">公开任务预览</view>
+      <view class="guest-task-text">以下任务无需登录即可浏览。领取任务前需登录，并完善头像、昵称、地区、方言及采集授权信息。</view>
     </view>
 
     <view class="section-title">公开任务 <text class="minor">登录后可领取</text></view>
-    <view wx:if="{{loading}}" class="loading-state">正在读取公开任务…</view>
+    <view wx:if="{{loading}}" class="loading-state">正在加载公开任务…</view>
     <view wx:if="{{visibleTasks.length}}" class="task-list">
       <view wx:for="{{visibleTasks}}" wx:key="uid" class="task-card card pressable" hover-class="pressable-hover" data-id="{{item.uid}}" bindtap="openTask">
         <view class="card-top">
@@ -62,7 +60,7 @@
       </view>
     </scroll-view>
 
-    <view wx:if="{{loading}}" class="loading-state">正在整理语料任务…</view>
+    <view wx:if="{{loading}}" class="loading-state">正在加载任务数据…</view>
     <block wx:else>
       <view wx:if="{{visibleTasks.length}}" class="task-list">
         <view wx:for="{{visibleTasks}}" wx:key="uid" class="task-card card pressable" hover-class="pressable-hover" data-id="{{item.uid}}" bindtap="openTask">

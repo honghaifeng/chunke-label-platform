@@ -299,7 +299,7 @@ Page({
       const failed = { ...recording, uploadFailed: true }
       this.savePending(failed)
       this.setData({ phase: 'recorded', localRecording: failed })
-      wx.showModal({ title: '暂未上传', content: error.message, showCancel: false })
+      wx.showModal({ title: '上传未成功', content: error.message, showCancel: false })
     }
   },
 

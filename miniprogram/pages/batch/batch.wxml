@@ -2,7 +2,7 @@
   <view class="batch-hero">
     <view class="batch-orbit"></view>
     <view class="batch-hero-content">
-      <view class="batch-kicker">COLLECTION BATCH <text>连续采集</text></view>
+      <view class="batch-kicker">连续采集</view>
       <view class="batch-title">{{assignment.title}}</view>
       <view class="batch-number">{{assignment.batchNo}} · {{assignment.region}}</view>
       <view class="task-tags"><view class="tag">{{assignment.dialect}}</view><view class="tag warm">{{assignment.scenario}}</view></view>
@@ -49,4 +49,4 @@
     <view class="empty-note">切换到其他状态继续查看</view>
   </view>
 </view>
-<view wx:else class="loading-state">正在整理整套语料…</view>
+<view wx:else class="loading-state">正在加载语料数据…</view>

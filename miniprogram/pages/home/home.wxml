@@ -4,8 +4,7 @@
       <view class="hero-orbit orbit-one"></view>
       <view class="hero-orbit orbit-two"></view>
       <view class="guest-content">
-        <view class="guest-badge">无需登录 · 可先浏览</view>
-        <view class="eyebrow">VOICES OF CHINA</view>
+        <view class="guest-badge">无需登录，可先浏览</view>
         <view class="guest-title">让每一种乡音\n都被听见</view>
         <view class="guest-subtitle">了解方言采集流程、录音规范和交付方式。只有当你准备领取任务时，才需要登录和完善资料。</view>
       </view>
@@ -33,7 +32,6 @@
   <block wx:else>
     <view class="home-header">
       <view class="home-header-copy">
-        <view class="eyebrow">VOICES OF CHINA</view>
         <view class="greeting">{{greeting}}，{{userName}}</view>
         <view class="header-note">今天，也为家乡留一句声音</view>
       </view>
@@ -41,7 +39,7 @@
       <view wx:else class="avatar">{{userInitial}}</view>
     </view>
 
-    <view wx:if="{{loading}}" class="loading-state">正在唤醒山河乡音…</view>
+    <view wx:if="{{loading}}" class="loading-state">正在加载乡音数据…</view>
     <block wx:else>
       <view class="hero">
         <view class="hero-orbit orbit-one"></view>
@@ -104,7 +102,7 @@
       <view class="section-title">下一句乡音 <text class="section-link" bindtap="goTasks">全部任务 ›</text></view>
       <view wx:if="{{nextTask}}" class="next-task card pressable" hover-class="pressable-hover" bindtap="startTask">
         <view class="task-topline">
-          <view class="task-label"><text>NEXT</text> 今日推荐</view>
+          <view class="task-label">今日推荐</view>
           <view class="task-status status-{{nextTask.status}}">{{nextTask.statusLabel}}</view>
         </view>
         <view class="task-tags">

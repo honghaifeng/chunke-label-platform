@@ -230,7 +230,7 @@ Page({
       }
       wx.navigateTo({ url: `/pages/record/record?id=${task.id}` })
     } catch (error) {
-      wx.showModal({ title: claiming ? '暂时不能领取' : '暂时不能打开', content: error.message, showCancel: false })
+      wx.showModal({ title: claiming ? '暂时无法领取' : '暂时无法打开', content: error.message, showCancel: false })
       this.loadTasks()
     }
   }

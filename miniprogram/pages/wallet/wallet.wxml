@@ -5,7 +5,6 @@
     <view class="wallet-hero-content">
       <view class="wallet-topline">
         <view>
-          <view class="wallet-kicker">MY WALLET</view>
           <view class="wallet-name">我的方言币</view>
         </view>
         <button class="hero-withdraw" bindtap="openWithdraw">提现 <text>→</text></button>

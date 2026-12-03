@@ -1,7 +1,6 @@
 <view class="page uploads-page">
   <view class="page-heading uploads-header">
     <view class="page-heading-copy">
-      <view class="eyebrow">LOCAL RECORDINGS</view>
       <view class="page-title">待上传录音</view>
       <view class="page-subtitle">先存好，再送达，断网也不必担心</view>
     </view>

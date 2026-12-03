@@ -1,7 +1,6 @@
 <view class="page record-page" wx:if="{{task}}">
   <view class="record-heading">
     <view class="record-heading-copy">
-      <view class="eyebrow">RECORDING STUDIO</view>
       <view class="task-number">{{assignment ? assignment.batchNo : task.taskNo}}</view>
       <view class="record-region">{{assignment ? '第 ' + task.itemPosition + ' / ' + assignment.progress.total + ' 条 · ' : ''}}{{task.region}}</view>
     </view>
@@ -107,4 +106,4 @@
     <view class="tip-row"><text>03</text><view>不要使用耳机音效、变声器或其他美声功能</view></view>
   </view>
 </view>
-<view wx:else class="loading-state">正在取出这句乡音…</view>
+<view wx:else class="loading-state">正在加载录音任务…</view>
