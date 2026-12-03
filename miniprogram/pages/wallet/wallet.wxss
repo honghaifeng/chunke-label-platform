@@ -116,3 +116,5 @@
 .sheet-rule-grid > view > text { display: block; color: #7d8c82; font-size: 17rpx; }
 .sheet-rule-grid > view > view { margin-top: 2rpx; color: #345747; font-size: 20rpx; font-weight: 650; line-height: 1.45; }
 .sheet-arrival-notice { margin-top: 12rpx; padding: 12rpx 15rpx; border-radius: 14rpx; background: #fff1e7; color: #9a6045; font-size: 19rpx; line-height: 1.6; }
+.withdrawal-receive-note { margin: 0 -26rpx; padding: 13rpx 26rpx; border-top: 1rpx solid #edf0eb; background: #fff7ed; color: #95654b; font-size: 18rpx; line-height: 1.65; }
+.withdraw-sheet { max-height: 94vh; overflow-y: auto; }

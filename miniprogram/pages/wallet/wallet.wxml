@@ -23,14 +23,14 @@
   <view class="section-title withdraw-rules-heading">提现规则 <text class="withdraw-timing-badge">审核后付款 · 非即时到账</text></view>
   <view class="withdraw-rules-card card">
     <view class="withdraw-threshold">
-      <view class="withdraw-threshold-label">最低提现门槛</view>
-      <view class="withdraw-threshold-value">单次至少 100 方言币（¥1.00），且不超过当前可提现余额</view>
+      <view class="withdraw-threshold-label">微信支付单笔最低限额</view>
+      <view class="withdraw-threshold-value">单次至少 10 方言币（¥0.10），平台不另设提现门槛</view>
     </view>
     <view class="withdraw-rule-grid">
       <view class="withdraw-rule-item">
         <view class="withdraw-rule-label">可提现额度</view>
         <view class="withdraw-rule-value">{{availableText}} 方言币</view>
-        <view class="withdraw-rule-note">当前折合 ¥{{availableYuan}}</view>
+        <view class="withdraw-rule-note">当前折合 ¥{{availableYuan}}，单笔不超过可用余额</view>
       </view>
       <view class="withdraw-rule-item">
         <view class="withdraw-rule-label">每日提现次数</view>
@@ -44,11 +44,21 @@
       </view>
       <view class="withdraw-rule-item">
         <view class="withdraw-rule-label">到账时间</view>
-        <view class="withdraw-rule-value">预计 1～3 个工作日</view>
-        <view class="withdraw-rule-note">以微信支付处理结果为准</view>
+        <view class="withdraw-rule-value">审核预计 1～3 个工作日</view>
+        <view class="withdraw-rule-note">确认收款后微信立即执行转账</view>
+      </view>
+      <view class="withdraw-rule-item">
+        <view class="withdraw-rule-label">提现手续费</view>
+        <view class="withdraw-rule-value">0 元</view>
+        <view class="withdraw-rule-note">平台不收取提现手续费</view>
+      </view>
+      <view class="withdraw-rule-item">
+        <view class="withdraw-rule-label">收款账户</view>
+        <view class="withdraw-rule-value">当前微信零钱</view>
+        <view class="withdraw-rule-note">须为本人实名账号，不可代提</view>
       </view>
     </view>
-    <view class="withdraw-rule-footnote">审核通过后由微信付款到零钱。审核拒绝、付款失败或主动取消申请后，冻结的方言币将自动退回可用余额。</view>
+    <view class="withdraw-rule-footnote">审核通过后，请在提现记录中于 24 小时内确认收款；超时将关闭转账。审核拒绝、转账关闭、付款失败或主动取消申请后，冻结方言币自动退回可用余额。</view>
   </view>
 
   <view class="section-title">购买方言币 <text class="minor">用于在线任务预算</text></view>
@@ -90,12 +100,13 @@
           <button wx:if="{{item.status === 'transferring'}}" class="receive-button" data-item="{{item}}" bindtap="confirmReceive">{{item.packageInfo ? '确认收款' : '查询收款'}} <text>→</text></button>
         </view>
       </view>
+      <view wx:if="{{item.status === 'transferring'}}" class="withdrawal-receive-note">请在发起付款后 24 小时内确认收款；确认后微信立即执行转账，超时自动关单并解冻。</view>
     </view>
   </view>
   <view wx:if="{{ledgerTab === 'withdrawals' && !withdrawals.length}}" class="empty-state card">
     <view class="empty-symbol">提</view>
     <view class="empty-title">还没有提现记录</view>
-    <view class="empty-note">可提现余额达到 100 方言币后即可申请</view>
+    <view class="empty-note">可提现余额达到 10 方言币（¥0.10）后即可申请</view>
   </view>
 
   <view wx:if="{{ledgerTab === 'recharge'}}" class="ledger-list card">
@@ -132,12 +143,14 @@
       </view>
 
       <view class="sheet-rule-grid" aria-label="提现规则">
-        <view><text>最低提现</text><view>100 方言币 / 次</view></view>
+        <view><text>微信单笔最低</text><view>10 方言币（¥0.10）</view></view>
         <view><text>每日提现次数</text><view>不限次数</view></view>
         <view><text>提现时间</text><view>全天可申请</view></view>
-        <view><text>到账时间</text><view>预计 1～3 个工作日</view></view>
+        <view><text>审核时间</text><view>预计 1～3 个工作日</view></view>
+        <view><text>提现手续费</text><view>0 元</view></view>
+        <view><text>收款账户</text><view>本人实名微信零钱</view></view>
       </view>
-      <view class="sheet-arrival-notice">当前为审核后付款，非即时到账；实际到账以微信支付处理结果为准。</view>
+      <view class="sheet-arrival-notice">审核后付款，非即时到账。审核通过后请在提现记录中于 24 小时内确认收款，确认后微信立即执行转账。</view>
 
       <view class="sheet-field-head">
         <view class="sheet-field-label">提现数量</view>
@@ -148,8 +161,8 @@
         <text>方言币</text>
       </view>
       <view class="withdraw-preview"><text>预计到账金额</text><view>¥{{withdrawYuan}}</view></view>
-      <view class="sheet-note"><text>i</text><view>单次至少提现 100 方言币且不超过可提现余额。审核拒绝、付款失败或取消后，冻结方言币自动解冻。</view></view>
-      <button class="primary-button sheet-confirm" loading="{{withdrawing}}" disabled="{{withdrawing}}" bindtap="requestWithdrawal">{{withdrawing ? '正在提交申请' : '确认提现 ¥' + withdrawYuan}}</button>
+      <view class="sheet-note"><text>i</text><view>单次至少 10 方言币且不超过可提现余额，平台不另设门槛。超时关单、审核拒绝、付款失败或取消后，冻结方言币自动解冻。</view></view>
+      <button class="primary-button sheet-confirm" loading="{{withdrawing}}" disabled="{{withdrawing}}" bindtap="requestWithdrawal">{{withdrawing ? '正在提交申请' : '提交提现申请 ¥' + withdrawYuan}}</button>
     </view>
   </view>
 </view>

@@ -102,8 +102,8 @@ Page({
   },
 
   openWithdraw() {
-    if (Number(this.data.availableText) < 100) {
-      wx.showToast({ title: '至少拥有100方言币才能提现', icon: 'none' })
+    if (Number(this.data.availableText) < 10) {
+      wx.showToast({ title: '微信支付单笔最低0.10元，即10方言币', icon: 'none' })
       return
     }
     this.setData({
@@ -138,8 +138,8 @@ Page({
 
   async requestWithdrawal() {
     const amount = Number(this.data.withdrawAmount)
-    if (!Number.isInteger(amount) || amount < 100) {
-      wx.showToast({ title: '至少提现100方言币', icon: 'none' })
+    if (!Number.isInteger(amount) || amount < 10) {
+      wx.showToast({ title: '微信支付单笔最低0.10元，即10方言币', icon: 'none' })
       return
     }
     if (amount > Number(this.data.availableText)) {
@@ -163,11 +163,14 @@ Page({
 
   async confirmReceive(event) {
     const item = event.currentTarget.dataset.item
-    if (!item || !item.packageInfo) {
-      wx.showToast({ title: '请等待后台发起付款', icon: 'none' })
-      return
-    }
+    if (!item) return
     try {
+      if (!item.packageInfo) {
+        await request(`/api/collection/payments/withdrawals/${item.id}`)
+        wx.showToast({ title: '收款状态已更新', icon: 'success' })
+        await this.loadWallet()
+        return
+      }
       await new Promise((resolve, reject) => {
         wx.requestMerchantTransfer({
           mchId: '1401720202',
@@ -178,9 +181,10 @@ Page({
           fail: error => reject(new Error(error.errMsg || '收款确认未完成'))
         })
       })
-      await request(`/api/collection/payments/withdrawals/${item.id}`)
-      wx.showToast({ title: '收款状态已更新', icon: 'success' })
-      this.loadWallet()
+      const result = await request(`/api/collection/payments/withdrawals/${item.id}`)
+      const paid = result.withdrawal && result.withdrawal.status === 'paid'
+      wx.showToast({ title: paid ? '微信零钱已到账' : '已确认，等待微信处理', icon: 'success' })
+      await this.loadWallet()
     } catch (error) {
       wx.showModal({ title: '收款提示', content: error.message, showCancel: false })
     }

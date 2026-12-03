@@ -140,6 +140,20 @@ try:
     order = gateway.create_jsapi({"outTradeNo": "ORDER1", "openid": "openid-test", "amount": 100}, request)
     assert order["prepayId"] == "prepay-test" and order["payParams"]["package"] == "prepay_id=prepay-test"
     print("PASS JSAPI order response mapping")
+    try:
+        gateway.create_transfer({"outBillNo": "A" * 32, "openid": "openid-test", "amount": 9}, request)
+        raise AssertionError("0.09 yuan transfer must be rejected")
+    except gateway.HTTPException as exc:
+        assert exc.status_code == 400
+    captured = {}
+    gateway.api_request = lambda method, path, payload=None: captured.update({"method": method, "path": path, "payload": payload}) or {
+        "package_info": "transfer-package", "transfer_bill_no": "bill-test", "state": "WAIT_USER_CONFIRM"
+    }
+    gateway.create_transfer({"outBillNo": "A" * 32, "openid": "openid-test", "amount": 10}, request)
+    assert captured["path"] == "/v3/fund-app/mch-transfer/transfer-bills"
+    assert captured["payload"]["transfer_amount"] == 10
+    assert captured["payload"]["user_recv_style"] == {"type": "CONFIRM_PAGE"}
+    print("PASS transfer minimum and 24-hour confirmation payload")
 finally:
     gateway.api_request = original_request
     TEMP.cleanup()

@@ -99,6 +99,8 @@ try:
         check("wallet displays 100 coins per yuan", wallet["tokenBalance"] == 100 and wallet["tokenRate"] == 100
               and wallet["ledger"][0]["description"] == "购买方言币", str(wallet))
 
+        below_wechat_minimum = client.post("/api/collection/payments/withdraw", json={"tokenAmount": 9}, headers=headers)
+        check("below WeChat minimum rejected", below_wechat_minimum.status_code == 400)
         withdrawal = client.post("/api/collection/payments/withdraw", json={"tokenAmount": 100}, headers=headers)
         check("withdrawal freezes coins", withdrawal.status_code == 200
               and withdrawal.json()["withdrawal"]["status"] == "pending_review", withdrawal.text[:300])
@@ -123,13 +125,23 @@ try:
         paid_withdrawal = client.get(f"/api/collection/payments/withdrawals/{withdrawal_id}", headers=headers)
         check("withdrawal marked paid", paid_withdrawal.json()["withdrawal"]["status"] == "paid")
         wallet = client.get("/api/collection/payments/wallet", headers=headers).json()
-        check("paid withdrawal unfreezes and settles", wallet["tokenFrozen"] == 0 and wallet["tokenSettled"] == 100)
+        check("paid withdrawal debits balance and settles", wallet["tokenBalance"] == 0 and wallet["tokenAvailable"] == 0
+              and wallet["tokenFrozen"] == 0 and wallet["tokenSettled"] == 100, str(wallet))
+        repeated_withdrawal = client.post("/api/collection/payments/withdraw", json={"tokenAmount": 100}, headers=headers)
+        check("paid coins cannot be withdrawn again", repeated_withdrawal.status_code == 409)
+        client.get(f"/api/collection/payments/withdrawals/{withdrawal_id}", headers=headers)
+        wallet = client.get("/api/collection/payments/wallet", headers=headers).json()
+        check("paid status sync is idempotent", wallet["tokenBalance"] == 0 and wallet["tokenSettled"] == 100)
 
+        d.execute("UPDATE collection_wallet_accounts SET balance_fen=balance_fen+100 WHERE user_id=?", (user_id,))
         second = client.post("/api/collection/payments/withdraw", json={"tokenAmount": 100}, headers=headers)
         second_id = second.json()["withdrawal"]["id"]
         cancelled = client.post(f"/api/collection/payments/withdrawals/{second_id}/cancel", headers=headers)
         check("pending withdrawal cancelled and unfrozen", cancelled.status_code == 200
               and cancelled.json()["withdrawal"]["status"] == "cancelled")
+        wallet = client.get("/api/collection/payments/wallet", headers=headers).json()
+        check("cancel restores available coins without debit", wallet["tokenBalance"] == 100 and wallet["tokenAvailable"] == 100
+              and wallet["tokenFrozen"] == 0, str(wallet))
 finally:
     shutil.rmtree(TEMP_DIR, ignore_errors=True)
 

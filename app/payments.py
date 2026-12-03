@@ -334,8 +334,8 @@ def _sync_withdrawal(row: dict) -> dict:
         with db.connect() as conn:
             conn.execute("UPDATE collection_withdrawals SET status='paid',package_info=?,updated_at=? WHERE id=?",
                          (result.get("package_info") or row["package_info"], now, row["id"]))
-            conn.execute("UPDATE collection_wallet_accounts SET frozen_fen=MAX(0,frozen_fen-?),settled_fen=settled_fen+?,updated_at=? WHERE user_id=?",
-                         (row["amount_fen"], row["amount_fen"], now, row["user_id"]))
+            conn.execute("UPDATE collection_wallet_accounts SET balance_fen=MAX(0,balance_fen-?),frozen_fen=MAX(0,frozen_fen-?),settled_fen=settled_fen+?,updated_at=? WHERE user_id=?",
+                         (row["amount_fen"], row["amount_fen"], row["amount_fen"], now, row["user_id"]))
             conn.commit()
     elif state in ("FAIL", "CANCELLED"):
         with db.connect() as conn:
@@ -355,8 +355,8 @@ def withdraw(body: dict, user: dict = Depends(collection.current_collector)):
         amount = int(body.get("amountFen") or body.get("tokenAmount"))
     except (TypeError, ValueError) as exc:
         raise HTTPException(400, "提现方言币必须为整数") from exc
-    if amount < 100:
-        raise HTTPException(400, "单次至少提现 100 方言币")
+    if amount < 10:
+        raise HTTPException(400, "微信支付单笔最低 0.10 元，即 10 方言币")
     openid = _openid(user)
     withdrawal_id = uuid.uuid4().hex.upper()
     now = db.now()

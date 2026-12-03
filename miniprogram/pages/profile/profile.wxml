@@ -111,6 +111,12 @@
       <view class="chevron">›</view>
     </view>
     <view class="divider"></view>
+    <button class="service-row contact-row pressable" hover-class="pressable-hover" open-type="contact">
+      <view class="service-icon contact-icon">?</view>
+      <view class="service-copy"><view class="service-title">客服与提现咨询</view><view class="service-note">咨询提现进度、失败原因与到账问题</view></view>
+      <view class="chevron">›</view>
+    </button>
+    <view class="divider"></view>
     <view class="service-row">
       <view class="service-icon wav-icon">W</view>
       <view class="service-copy"><view class="service-title">原始音频留存</view><view class="service-note">16kHz / 16bit / 单声道 PCM WAV</view></view>

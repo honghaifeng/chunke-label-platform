@@ -50,9 +50,11 @@
 
 .service-card { padding: 2rpx 25rpx; }
 .service-row { display: flex; align-items: center; min-height: 112rpx; padding: 21rpx 0; }
+.contact-row { width: 100%; margin: 0; border-radius: 0; background: transparent; color: #18352d; line-height: 1.6; text-align: left; }
 .service-icon { display: flex; align-items: center; justify-content: center; flex: none; width: 62rpx; height: 62rpx; margin-right: 17rpx; border-radius: 19rpx; background: #e8f0e8; color: #49705a; font-size: 22rpx; font-weight: 650; }
 .wallet-icon { background: #f5ecdc; color: #98713e; }
 .upload-icon { background: #e7eff0; color: #4b747a; }
+.contact-icon { background: #f5ecdc; color: #98713e; }
 .wav-icon { background: #eeeee7; color: #6b786c; }
 .safe-icon { background: #e4f0e6; color: #397457; }
 .service-copy { flex: 1; min-width: 0; }

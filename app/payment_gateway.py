@@ -281,8 +281,8 @@ def create_transfer(body: dict, request: Request):
         raise HTTPException(400, "提现金额格式不正确") from exc
     if len(out_bill_no) != 32 or not out_bill_no.isalnum():
         raise HTTPException(400, "转账单号必须为 32 位字母或数字")
-    if not openid or amount < 100:
-        raise HTTPException(400, "收款用户或提现金额不正确")
+    if not openid or amount < 10:
+        raise HTTPException(400, "收款用户不正确，或提现金额低于微信支付单笔最低 0.10 元")
     return api_request("POST", "/v3/fund-app/mch-transfer/transfer-bills", {
         "appid": config()["appId"],
         "out_bill_no": out_bill_no,
