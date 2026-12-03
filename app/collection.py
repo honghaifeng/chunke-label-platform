@@ -21,7 +21,7 @@ from . import auth, db
 router = APIRouter(prefix="/api/collection", tags=["XR方言留声机采集"])
 
 COLLECTION_DIR = os.path.join(db.MEDIA_DIR, "collection")
-VENDOR_PUBLIC_URL = os.getenv("VENDOR_PUBLIC_URL", "http://replica.8.136.211.210.nip.io")
+VENDOR_PUBLIC_URL = os.getenv("VENDOR_PUBLIC_URL", "https://mark.tmpchunke.com")
 MAX_AUDIO_BYTES = 25 * 1024 * 1024
 MIN_DURATION = 2.0
 MAX_DURATION = 60.0

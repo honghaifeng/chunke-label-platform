@@ -3,15 +3,31 @@
 面向国家人工智能应用中试基地（消费领域·家居家电方向）的数据标注平台，覆盖 **数据导入 → 数据集版本 → 任务分派/领取 → 多模态标注 → 智能质检 → 验收交付 → 结算与集成** 全链路。
 
 - 后端：**FastAPI + SQLite（WAL）**，版本 `1.0.0`
-- 管理前端：**原生 HTML/CSS/JS**（无 Node 构建步骤，hash 路由 SPA）
+- 春科管理前端：**原生 HTML/CSS/JS**（无 Node 构建步骤，hash 路由 SPA）
+- 供应商标注前端：**Vue 3 + Vite + TypeScript + Pinia**，独立构建、独立域名部署
 - 采集端：**XR方言留声机原生微信小程序**（PCM/WAV 录音、任务、机检与返修）
 - 部署：本地 venv / Docker / Docker Compose + Nginx TLS 反向代理
 
+## 线上入口与系统边界
+
+| 系统 | 地址 | 说明 |
+|---|---|---|
+| 春科数据标注平台 | https://label.tmpchunke.com/ | 原生多模态标注、数据集、组织、运维和采集管理后端入口 |
+| 仿阿里供应商标注平台 | https://mark.tmpchunke.com/ | 长音频拉框、转写、质检、返修与交付，使用独立 Vue 静态站点 |
+| 方言采集管理台 | https://label.tmpchunke.com/collection-admin | 语料包导入、批次发布、录音审核、交付和发音人管理 |
+| 方言采集小程序 | 微信开发者工具导入 `miniprogram/` | C 端发音人领取任务、录音、返修和资料维护 |
+| Swagger 文档 | https://label.tmpchunke.com/docs | FastAPI OpenAPI 文档 |
+| 健康检查 | https://label.tmpchunke.com/health | 后端存活检查 |
+
+**两套浏览器前端必须使用各自独立域名，不要共用路径或互相覆盖静态资源。** `label.tmpchunke.com` 保持原春科平台，`mark.tmpchunke.com` 只承载 `prototype/vendor-workspace/dist`；二者按需调用同一个后端 API，并通过项目成员和任务角色授权共享指定业务数据。微信 C 端发音人不是内部标注成员，详见下文的内外部用户隔离规则。`nip.io` 临时域名已不再作为正式入口。
+
+本地开发入口：
+
 | 入口 | 地址 |
 |---|---|
-| 平台首页 | `http://127.0.0.1:8100` |
+| 春科平台首页 | `http://127.0.0.1:8100` |
 | 方言采集管理台 | `http://127.0.0.1:8100/collection-admin` |
-| 方言采集小程序 | 微信开发者工具导入 `miniprogram/` |
+| 供应商工作台开发服务 | `http://127.0.0.1:5173` |
 | 健康检查 | `GET /health` |
 | Prometheus 指标 | `GET /metrics` |
 | Swagger 文档 | `GET /docs` |
@@ -41,8 +57,10 @@ npm install
 npm run dev          # http://127.0.0.1:5173
 ```
 
-- 演示账号：`admin` / `chunke123`（平台管理员）或 `liuxiao` / `chunke123`（项目经理）。
+- 演示账号：`admin` / `chunke123`（平台管理员）、`liuxiao` / `chunke123`（项目经理）、`wangmin` / `chunke123`（标注员）、`zhoulan` / `chunke123`（质检员）；执行任务前仍需具备对应项目的成员资格和任务角色。
 - 覆盖长音频拉框标注、质检、返修、交付验收、数据统计、错题与组织管理。
+- 标注与质检编辑器采用独立全屏布局：上方音频总览和主波形，中间播放/倍速/缩放控制，下方转写编辑，右侧拉框列表和状态筛选。
+- 使用真实 `<audio>` 播放与 Web Audio 解码波形，支持拖动定位、倍速和 HTTP Range 分段加载；采集子目录中的 WAV 也可经鉴权媒体接口读取，不再使用计时器或随机波形模拟播放。
 - 47 个路由页面已无 mock 残留；验收命令 `npm run audit:routes`、`npm run typecheck`、`npm run build`。
 - 进度、差距与遗留项见 [docs/vendor-workspace-roadmap.md](docs/vendor-workspace-roadmap.md)。
 
@@ -88,6 +106,32 @@ UI 使用暖白背景、墨绿主色与陶橙强调色，统一卡片、按钮�
 4. **录制与质检**：查看批次、个人任务和逐条文本进度，试听原始 WAV，填写返修意见或批量审核。
 5. **交付**：按原目录和模板导出合格 ZIP；已完成批次可幂等发布到供应商标注平台，并同步发音人、地区、设备和场景元数据。
 6. **资金与人员**：发音人认证、提现审核、微信转账和状态追踪。
+
+#### 采集完成口径、状态映射与用户隔离
+
+**批次完成口径**：假设一次发布包含 100 条不同文本，每条要求 10 份合格录音，则目标为 `100 × 10 = 1000` 条合格录音。公开批次可设置 10 个领取名额，每位发音人领取并读完整套 100 条；只有每条文本都达到目标合格份数，批次才自动变为 `completed`。质检中和已返修录音不计入合格进度，重复点击领取不会重复占用名额。
+
+**同一甲方语料包可以多轮发布**：每次发布生成独立 `releaseNo`、轮次、地区批次和领取记录，不覆盖历史批次。公开采集支持 20/50/100 条等整包任务，也支持按地区匹配发音人；发音人领取前必须补齐性别、年龄段、省/市/区县和方言资料并完成采集授权，设备信息由录音端自动采集。
+
+**采集状态与标注状态严格分离**。采集审核通过只表示音频具备进入标注环节的资格，不代表已经标注或标注质检通过：
+
+| 阶段 | 状态与数据规则 |
+|---|---|
+| 采集批次 | `collecting → completed`，合格录音达到每条文本的目标份数后完成 |
+| 发布到供应商平台 | 每条合格 WAV 创建 `pending`（待标注）任务，`assignee_id` 和 `reviewer_id` 均为空 |
+| 初始转写 | 语料原文作为 `draft` 草稿和 `pending` 分段保留，供标注员校对；不生成标注 `qc_records` |
+| 标注流程 | `pending → annotating → submitted → review → review_done → done` |
+| 交付批次 | 初始为 `pending`，后续由供应商平台的质检、验收流程推进，与采集审核结果无关 |
+
+**内部成员与 C 端发音人隔离**：
+
+- 内部账号 `users.user_source='internal'`，微信发音人为 `external`；微信用户统一归入只读组织 `external-speakers`（外部发音人）。
+- 外部发音人不会写入内部项目的 `project_members`，不能领取内部标注任务，也不会出现在总部“内部成员”目录。
+- 发布采集批次时只把发布人加入供应商项目为 `manager`，不会把录音发音人自动变成标注员。
+- 标注员、质检员需先加入对应项目，再通过任务分派获得 `assignee_id` / `reviewer_id`。例如王敏负责标注、周岚负责质检时，必须分别授予 `annotator` / `reviewer` 项目角色，不能只登录账号就假设拥有项目权限。
+- 供应商“成员管理”提供“内部成员 / 外部发音人”两个目录，外部目录只读；跨组织查询仍受管理员或项目经理权限约束。
+
+**媒体与元数据**：原始 WAV 按来源保存在 `data/media/collection/` 或其导入批次子目录。供应商任务保留 `external_id`，并同步录音设备、性别、年龄段、省市区、方言、话题和场景；播放器通过登录会话或媒体 Token 访问 `/media/{filename}`，后端按采集记录解析嵌套路径并支持 Range 播放。备份数据库时必须同时备份整个媒体目录。
 
 #### 本地运行小程序
 
@@ -565,11 +609,70 @@ location /media/ {
 
 操作系统防火墙只需放通 `80/443`（网关）与应用机上的 `8100`（仅网关来源）。`/metrics` 在 `deploy/nginx.conf` 中默认只允许 `10.0.0.0/8` 与 `127.0.0.1`。
 
-### 6.6 域名与备案
+### 6.6 域名、备案与供应商独立站点
 
 - 中国大陆节点的云服务器，域名需完成 **ICP 备案** 后才能正常使用 80/443；未备案时云厂商会拦截 HTTP/HTTPS 访问。
-- 未完成备案前可先用「公网 IP + 非 80/443 端口」访问，或使用已备案的其他域名做临时入口。
-- 正式域名确定后，在平台「系统设置 → OIDC SSO」中把回调地址配置为 `https://<DOMAIN>/api/auth/sso/callback`（未配置时按当前请求的 `base_url` 自动推导，因此反代必须正确传递 `X-Forwarded-Proto` 与 `Host`）。
+- `label.tmpchunke.com` 只用于原春科平台及 `/api/collection/*`、`/collection-admin`；`mark.tmpchunke.com` 只用于仿阿里供应商工作台。不得把供应商 `/login`、`/vendor/*`、`/assets/*` 强行挂到 `label` 下，否则可能覆盖原平台路由和静态资源。
+- 两个域名的 DNS A 记录分别指向网关公网 IP，证书分别申请。HTTPS 反代必须传递 `Host` 与 `X-Forwarded-Proto`，媒体路径关闭缓冲以支持 Range。
+- 正式域名确定后，在平台「系统设置 → OIDC SSO」中把回调地址配置为 `https://<DOMAIN>/api/auth/sso/callback`（未配置时按当前请求的 `base_url` 自动推导）。
+- `VENDOR_PUBLIC_URL` 默认是 `https://mark.tmpchunke.com`，采集后台“进入标注平台”使用该地址；如更换域名，应同时修改环境变量并重启后端。
+
+供应商前端构建与发布：
+
+```bash
+cd prototype/vendor-workspace
+npm ci
+npm run audit:routes
+npm run typecheck
+npm run build
+
+# 将 dist 发布到 Nginx 容器可见的独立目录；不要覆盖春科平台 app/static
+# 示例：宿主机 /opt/nginx-proxy-manager/data/vendor-dist 映射到容器 /data/vendor-dist
+rsync -av dist/ /opt/nginx-proxy-manager/data/vendor-dist/
+```
+
+`mark.tmpchunke.com` 的独立 server 块应包含以下三类 location；证书文件使用 `mark` 自己申请的证书，不能复用只签发给 `label` 的单域名证书：
+
+```nginx
+server {
+    listen 443 ssl;
+    http2 on;
+    server_name mark.tmpchunke.com;
+    ssl_certificate     /etc/letsencrypt/live/mark-tmpchunke/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/mark-tmpchunke/privkey.pem;
+
+    root /data/vendor-dist;
+    index index.html;
+    client_max_body_size 2g;
+    proxy_read_timeout 600s;
+    proxy_send_timeout 600s;
+
+    location /api/ {
+        proxy_pass http://<APP_SERVER_IP>:8100;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header Connection "";
+    }
+
+    location /media/ {
+        proxy_pass http://<APP_SERVER_IP>:8100;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_buffering off;
+    }
+
+    location / {
+        add_header Cache-Control "no-store, max-age=0" always;
+        try_files $uri $uri/ /index.html;
+    }
+}
+```
+
+修改后执行 `nginx -t` 再 reload。验收时同时检查：`https://mark.tmpchunke.com/login` 返回供应商登录页，`https://label.tmpchunke.com/` 仍返回“春科数据标注平台”，避免一次发布影响另一套前端。
 
 ### 6.7 首次上线检查
 
@@ -927,7 +1030,7 @@ npm run dev          # http://127.0.0.1:5173
 | `CK_LLM_URL` / `CK_OPENAI_BASE_URL` | OpenAI 兼容大模型服务地址（优先于本机 Ollama 发现） |
 | `CK_LLM_MODEL` | 大模型名称 |
 | `CK_LLM_KEY` | 大模型服务密钥（Ollama 默认为 `ollama`） |
-| `VENDOR_PUBLIC_URL` | 采集管理台“进入标注平台”链接使用的供应商工作台公开地址 |
+| `VENDOR_PUBLIC_URL` | 采集管理台“进入标注平台”链接使用的供应商工作台公开地址；默认 `https://mark.tmpchunke.com`，必须与供应商静态站点独立域名一致 |
 | `WX_MINIPROGRAM_APPID` | 微信小程序 AppID；默认使用项目配置中的 AppID |
 | `WX_MINIPROGRAM_SECRET` | 微信小程序 AppSecret；一键登录、身份绑定和虚拟支付下单必需，严禁提交仓库 |
 | `XR_PAY_GATEWAY_URL` | 独立支付网关内部地址，例如 `http://127.0.0.1:8000`，末尾不带 `/` |
@@ -998,7 +1101,9 @@ node --check app/static/collection-admin.js
 # 小程序：登录、任务领取、真实 PCM/WAV 封装、失败重传、钱包提现与定位
 node miniprogram/tests/run-tests.js
 
-# 采集端到端：导入、发布、领取、录音、机检、返修、导出与供应商交付
+# 采集端到端：导入、多轮发布、领取、录音、机检、返修、导出与供应商交付
+# 同时校验：采集通过只生成 pending 标注任务、草稿无标注质检记录、
+# 内外部成员隔离、标注员领取与编辑、嵌套采集 WAV 可通过 /media 播放
 .venv/bin/python scripts/test_collection.py
 
 # 钱包与支付：金额校验、回调鉴权、幂等入账、冻结、提现、取消与结算
@@ -1055,6 +1160,9 @@ curl -s -b /tmp/ck.jar -H 'Content-Type: application/json' \
 | 上传大文件返回 **413** | 反代默认请求体上限 1 MB | 在 NPM Advanced / Nginx 中设置 `client_max_body_size 2g;`；应用侧无需额外配置 |
 | 登录成功但立刻掉登录、接口 401 | 反代未传 `X-Forwarded-Proto`，或 IP 与域名混用导致 Cookie 域不一致 | 统一通过 `https://<DOMAIN>` 访问；确认反代传递 `Host` 与 `X-Forwarded-Proto`；Cookie 为 SameSite=Lax，跨站脚本嵌入不适用 |
 | 视频/音频无法拖动进度、返回 200 全量 | 未透传 `Range` 或开启了缓冲 | 反代不要改写 `Range`，`/media/` 关闭 `proxy_buffering`，超时设 600s（参考 [deploy/nginx.conf](deploy/nginx.conf)） |
+| 采集音频播放 404 或没有声音 | WAV 实际位于 `data/media/collection/` 子目录，或浏览器仍运行旧版模拟播放器 | 使用最新后端和供应商构建；检查 `/media/<filename>` 返回 200/206 且文件头为 `RIFF`，不要只检查数据库中的 basename |
+| 采集审核通过后，供应商任务直接变成待验收 | 把采集质检状态错误映射成标注质检状态 | 正确初始状态为 `pending`、草稿为 `draft`、分段为 `pending`，标注员和质检员为空；运行 `scripts/test_collection.py` 校验，不要手工伪造标注 `qc_records` |
+| 质检员登录后看不到任务或接口 403 | 只有平台角色，没有项目成员资格或任务 `reviewer_id` | 先把用户加入项目为 `reviewer`，再通过 `/api/tasks/{tid}/assign` 分派质检员；标注员同理需要 `annotator` 和 `assignee_id` |
 | 语音/图像预识别不可用 | `FUNASR_PY`、模型目录（`app/prelabel.py`）、ONNX 模型路径（`app/overlap.py`）仍指向开发机 | 改为目标机实际路径，并确认模型权重已下载 |
 | OCR/分割/LLM 算子报错 | 未安装对应依赖或未配置外部服务 | 安装 `rapidocr_onnxruntime`/`opencv-python-headless`，或配置 `operator.<name>.url`；未配置时系统会明确提示而非返回假结果 |
 | `database is locked` | 多 worker 或多进程同时写 SQLite | 保持 `--workers 1`；高并发写入迁移 PostgreSQL |
