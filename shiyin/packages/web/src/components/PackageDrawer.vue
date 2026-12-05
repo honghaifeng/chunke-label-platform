@@ -7,7 +7,7 @@ import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import { del, get, patch, post, recordingAudioUrl } from '../lib/api';
 import { useNow } from '../lib/now';
 import { toast } from '../lib/toast';
-import { CLAIM_OUTCOME, fmtDateTime, fmtHours, fmtLeft, leftUrgent, PACKAGE_STATUS, pkgName } from '../lib/types';
+import { CLAIM_OUTCOME, fmtDateTime, fmtHours, fmtLeft, leftUrgent, PACKAGE_STATUS, pkgName, UNPUBLISHED } from '../lib/types';
 import ConfirmDialog from './ConfirmDialog.vue';
 import Icon from './Icon.vue';
 import SplitDialog from './SplitDialog.vue';
@@ -214,7 +214,7 @@ const cols = computed(() => (editable.value ? 4 : reviewing.value ? 8 : 7));
       <div v-if="pkg">
         <b>{{ pkg.city || pkg.province }} · {{ pkg.county }} · {{ pkgName(pkg) }}</b>
         <button class="icon-btn" title="改名" @click="rename"><Icon name="edit" /></button>
-        <span v-if="pkg.status === 'open' && !pkg.published" class="tag" style="margin-left: 4px">未发布</span>
+        <span v-if="pkg.status === 'open' && !pkg.published" class="tag" :class="UNPUBLISHED.tone" style="margin-left: 4px">{{ UNPUBLISHED.label }}</span>
         <span v-else class="tag" :class="PACKAGE_STATUS[pkg.status]?.tone" style="margin-left: 4px">{{ PACKAGE_STATUS[pkg.status]?.label }}</span>
         <div class="small muted" style="margin-top: 2px">
           <template v-if="editable"><template v-if="pkg.name">第 {{ pkg.seq }} 包 · </template>共 {{ items.length }} 句<template v-if="refTotal"> · 参考总时长 {{ fmtHours(refTotal) }}</template> · 还没人领取</template>

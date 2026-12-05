@@ -80,12 +80,21 @@ export const RECORDING_STATUS: Record<string, { label: string; tone: string }> =
   superseded: { label: '被重录替换', tone: '' },
   released: { label: '已释放', tone: 'warn' },
 };
+/** 状态标识的颜色见 base.css 的 .tag.st-*：未发布灰（虚线）、待领取青、录制中蓝（呼吸点）、待审核橙、已通过绿 */
 export const PACKAGE_STATUS: Record<string, { label: string; tone: string }> = {
-  open: { label: '待领取', tone: '' },
-  claimed: { label: '录制中', tone: 'blue' },
-  submitted: { label: '待审核', tone: 'warn' },
-  approved: { label: '已通过', tone: 'ok' },
+  open: { label: '待领取', tone: 'st st-open' },
+  claimed: { label: '录制中', tone: 'st st-claimed' },
+  submitted: { label: '待审核', tone: 'st st-submitted' },
+  approved: { label: '已通过', tone: 'st st-approved' },
 };
+/** 还没发布的任务包 */
+export const UNPUBLISHED = { label: '未发布', tone: 'st st-draft' };
+/** 批次状态：未发布灰（虚线）、已发布实心绿、已结束石板灰 */
+export const BATCH_STATUS = {
+  draft: { label: '未发布', tone: 'st st-draft' },
+  published: { label: '已发布', tone: 'st st-live' },
+  closed: { label: '已结束', tone: 'st st-closed' },
+} as const;
 export const CLAIM_OUTCOME: Record<string, string> = {
   approved: '审核通过', expired: '超时释放', released: '主动放弃', reclaimed: '管理员收回', voided: '作废重发',
 };

@@ -4,7 +4,7 @@ import { useRoute, useRouter } from 'vue-router';
 import { del, get, patch, post } from '../../lib/api';
 import { useNow } from '../../lib/now';
 import { toast } from '../../lib/toast';
-import { fmtDateTime, fmtHours, fmtLeft, leftUrgent, PACKAGE_STATUS, pkgName } from '../../lib/types';
+import { BATCH_STATUS, fmtDateTime, fmtHours, fmtLeft, leftUrgent, PACKAGE_STATUS, pkgName, UNPUBLISHED } from '../../lib/types';
 import Icon from '../../components/Icon.vue';
 import ConfirmDialog from '../../components/ConfirmDialog.vue';
 import PackageDrawer from '../../components/PackageDrawer.vue';
@@ -34,7 +34,6 @@ const error = ref('');
 const countyFilter = ref('');
 const statusFilter = ref('');
 
-const BATCH_STATUS = { draft: ['未发布', ''], published: ['已发布', 'ok'], closed: ['已结束', 'warn'] } as const;
 
 async function load() {
   try {
@@ -311,7 +310,7 @@ const mb = (b: number) => (b > 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${(b / 1e6)
     <RouterLink class="back small" to="/admin/batches"><Icon name="back" /> 需求批次</RouterLink>
     <div class="page-head">
       <div>
-        <h1>{{ batch.name }} <button class="btn sm" title="改名" @click="rename">改名</button> <span class="tag" :class="BATCH_STATUS[batch.status][1]">{{ BATCH_STATUS[batch.status][0] }}</span></h1>
+        <h1>{{ batch.name }} <button class="btn sm" title="改名" @click="rename">改名</button> <span class="tag" :class="BATCH_STATUS[batch.status].tone">{{ BATCH_STATUS[batch.status].label }}</span></h1>
         <div class="sub">{{ batch.phase }} · 每包 {{ batch.packageSize }} 句 · {{ counties.length }} 个区县 · {{ pkgs.length }} 个任务包</div>
       </div>
       <div class="row">
@@ -377,7 +376,7 @@ const mb = (b: number) => (b > 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${(b / 1e6)
                 <div v-if="p.name" class="small muted">第 {{ p.seq }} 包</div>
               </td>
               <td>
-                <span v-if="p.status === 'open' && !p.published" class="tag" title="兼职看不到；勾选后点“发布选中”">未发布</span>
+                <span v-if="p.status === 'open' && !p.published" class="tag" :class="UNPUBLISHED.tone" title="兼职看不到；勾选后点“发布选中”">{{ UNPUBLISHED.label }}</span>
                 <span v-else class="tag" :class="PACKAGE_STATUS[p.status].tone">{{ PACKAGE_STATUS[p.status].label }}</span>
                 <div v-if="p.returnedCount || p.lostClaims" class="small muted">{{ [p.returnedCount ? `退回 ${p.returnedCount} 次` : '', p.lostClaims ? `释放 ${p.lostClaims} 次` : ''].filter(Boolean).join(' · ') }}</div>
               </td>

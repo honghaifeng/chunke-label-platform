@@ -2,7 +2,7 @@
 import { computed, onMounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { get, post, postForm } from '../../lib/api';
-import { durParts, fmtHours } from '../../lib/types';
+import { BATCH_STATUS, durParts, fmtHours } from '../../lib/types';
 import Icon from '../../components/Icon.vue';
 
 interface Batch {
@@ -28,7 +28,6 @@ const size = ref(100);
 const busy = ref(false);
 const importError = ref('');
 
-const STATUS = { draft: ['未发布', ''], published: ['已发布', 'ok'], closed: ['已结束', 'warn'] } as const;
 const totals = computed(() => ({
   batches: batches.value.length,
   sentences: batches.value.reduce((a, b) => a + b.sentences, 0),
@@ -131,11 +130,11 @@ const pct = (a: number, b: number) => (b ? Math.round((a / b) * 100) : 0);
             <tr v-for="b in batches" :key="b.id" class="clickable" @click="router.push(`/admin/batches/${b.id}`)">
               <td><b>{{ b.name }}</b></td>
               <td>{{ b.phase }}</td>
-              <td><span class="tag" :class="STATUS[b.status][1]">{{ STATUS[b.status][0] }}</span></td>
+              <td><span class="tag" :class="BATCH_STATUS[b.status].tone">{{ BATCH_STATUS[b.status].label }}</span></td>
               <td>{{ b.regions }}</td>
               <td>
                 <div class="pk">
-                  <span title="待领取">待领 {{ b.open }}</span><span title="录制中" class="blue">录制 {{ b.claimed }}</span>
+                  <span title="待领取" class="cyan">待领 {{ b.open }}</span><span title="录制中" class="blue">录制 {{ b.claimed }}</span>
                   <span title="待审核" :class="{ amber: b.submitted }">待审 {{ b.submitted }}</span><span title="已通过" class="green">通过 {{ b.approved }}</span>
                 </div>
               </td>
@@ -213,6 +212,7 @@ const pct = (a: number, b: number) => (b ? Math.round((a / b) * 100) : 0);
 
 <style scoped>
 .pk { display: flex; gap: 10px; font-size: 12px; color: var(--muted); white-space: nowrap; }
+.pk .cyan { color: #0e7490; }
 .pk .blue { color: var(--accent); }
 .pk .amber { color: var(--amber); font-weight: 600; }
 .pk .green { color: var(--green); }
