@@ -6,11 +6,13 @@
  * sy_001 是从原 PostgreSQL 版（001～006 共 6 个迁移）合并来的最终结构。
  * 时间列存 ISO 8601 UTC 文本，默认值 NOW 与 db/index.ts 的 now() 同一格式；布尔列存 0/1；JSON 列存文本。
  */
-import type { Db } from './index';
+import { estimateRefSec } from '../import/refDuration';
+import type { Db, Queryable } from './index';
 
 const NOW = `(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))`;
 
-const MIGRATIONS: Array<{ id: string; sql: string }> = [
+/** sql：按分号拆开逐条执行；run：需要用代码处理的数据迁移（和 sql 在同一个事务里，先 sql 后 run） */
+const MIGRATIONS: Array<{ id: string; sql: string; run?: (q: Queryable) => Promise<void> }> = [
   {
     id: 'sy_001_init',
     sql: `
@@ -300,6 +302,17 @@ update sy_packages set published = 1 where batch_id in (select id from sy_batche
 -- 参考时长（秒）：甲方需求包 xlsx 里每句的预估时长
 alter table sy_sentences add column ref_duration_sec real;
 `,
+  },  {
+    id: 'sy_003_ref_duration_backfill',
+    // 以前导入的句子补上参考时长：按甲方规则（普通话汉字数 × 0.25 秒）算，见 import/refDuration.ts
+    sql: '',
+    run: async (q) => {
+      const rows = (await q.query<{ id: number; text_mandarin: string }>('select id, text_mandarin from sy_sentences where ref_duration_sec is null')).rows;
+      for (const r of rows) {
+        const sec = estimateRefSec(r.text_mandarin);
+        if (sec !== null) await q.query('update sy_sentences set ref_duration_sec = $2 where id = $1', [r.id, sec]);
+      }
+    },
   },
 ];
 
@@ -311,6 +324,7 @@ export async function migrate(db: Db): Promise<string[]> {
     if (done.has(m.id)) continue;
     await db.tx(async (q) => {
       for (const stmt of splitSql(m.sql)) await q.query(stmt);
+      if (m.run) await m.run(q);
       await q.query('insert into sy_schema_migrations(id) values ($1)', [m.id]);
     });
     applied.push(m.id);

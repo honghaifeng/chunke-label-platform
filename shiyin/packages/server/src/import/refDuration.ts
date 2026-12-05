@@ -2,8 +2,19 @@
  * 甲方需求包里每个区县目录除了 *_metadata.jsonl 还有一个 xlsx（.NET 生成），里面有每句的预估时长（参考时长）。
  * 这个 xlsx 的表头和数据列是错位的（表头 duration 在 C 列，数据里时长在 A 列、原文在 D 列），所以不按列名取：
  * 每行取第一个像时长的数字，和这一行里所有文字对应起来；导入时按句子原文查。
+ *
+ * 甲方的预估时长规则：普通话文本（standardized_text）的汉字数 × 0.25 秒（数字、字母、标点不计）。
+ * 用试录-春客11-16 全部 100 句核对过，完全一致。没有 xlsx 的需求包（如 csv 转来的）按这个规则算。
  */
 import AdmZip from 'adm-zip';
+
+const HAN = /[㐀-䶿一-鿿豈-﫿]/g;
+
+/** 按甲方规则估算参考时长：普通话汉字数 × 0.25 秒；没有汉字返回 null */
+export function estimateRefSec(mandarin: string): number | null {
+  const n = (mandarin.match(HAN) ?? []).length;
+  return n ? n * 0.25 : null;
+}
 
 const decode = (s: string) => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
 

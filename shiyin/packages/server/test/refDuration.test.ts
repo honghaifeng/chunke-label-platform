@@ -30,12 +30,12 @@ describe('参考时长：需求包 xlsx 的预估时长', () => {
     expect(m.has('duration')).toBe(false);
   });
 
-  it('导入时写进每句；同目录没有 xlsx 或对不上的句子为 null；xlsx 不算忽略的文件', () => {
+  it('导入时写进每句；xlsx 里对不上的按甲方规则算；xlsx 不算忽略的文件', () => {
     const plan = parseAliPackage([
       { path: 'demo/shiyan/zhuxixian/hubei_shiyan_zhuxixian_metadata.jsonl', bytes: new TextEncoder().encode(jsonl(['明儿你来时。', '昨儿借的卷尺。', '新加的一句。'])) },
       { path: 'demo/shiyan/zhuxixian/西南官话_湖北省_十堰市_竹溪县.xlsx', bytes: fakeXlsx([[2.5, '明儿你来时。', ''], [5.25, '昨儿借的卷尺。', '']]) },
     ]);
-    expect(plan.counties[0].lines.map((l) => l.refSec)).toEqual([2.5, 5.25, null]);
+    expect(plan.counties[0].lines.map((l) => l.refSec)).toEqual([2.5, 5.25, 1.5]); // “新加的一句。（普）”6 个汉字
     expect(plan.ignored).toEqual([]);
   });
 

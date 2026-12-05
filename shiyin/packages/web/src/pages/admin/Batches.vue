@@ -181,7 +181,7 @@ const pct = (a: number, b: number) => (b ? Math.round((a / b) * 100) : 0);
                     <td>{{ c.language }}</td>
                     <td class="mono small">{{ c.dir }}</td>
                     <td>{{ c.sentences }}<span v-if="c.duplicates" class="warn small">（包内去重 {{ c.duplicates }}）</span></td>
-                    <td :class="c.withRef === c.sentences ? 'ok' : c.withRef ? 'warn' : 'muted'" :title="c.withRef ? '来自区县目录里的 xlsx（预估时长）' : '没有找到 xlsx，或 xlsx 里对不上这些句子'">{{ c.withRef === c.sentences ? '全部有' : c.withRef ? `${c.withRef} 句有` : '无' }}</td>
+                    <td :class="c.withRef === c.sentences ? 'ok' : c.withRef ? 'warn' : 'muted'" title="有 xlsx 用里面的预估时长；没有的按甲方规则（普通话汉字数 × 0.25 秒）计算">{{ c.withRef === c.sentences ? '全部有' : c.withRef ? `${c.withRef} 句有` : '无' }}</td>
                     <td :class="c.existing ? 'warn' : 'muted'">{{ c.existing ? `${c.existing} 句，跳过` : '—' }}</td>
                     <td>
                       <template v-if="fresh(c)">{{ pkgCount(fresh(c)) }} 个<div class="small muted">{{ splitText(fresh(c)) }}</div></template>

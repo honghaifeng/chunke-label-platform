@@ -9,7 +9,7 @@
  */
 import AdmZip from 'adm-zip';
 import { toPinyin } from './pinyin';
-import { readRefDurations } from './refDuration';
+import { estimateRefSec, readRefDurations } from './refDuration';
 
 export interface PackageFile {
   /** 相对路径（文件夹上传时浏览器给的 webkitRelativePath，或 zip 内路径） */
@@ -22,7 +22,7 @@ export interface CountyLine {
   rawTranscript: string;
   transcript: string;
   standardizedText: string;
-  /** 参考时长（秒），来自同目录 xlsx 的预估时长；没有就是 null */
+  /** 参考时长（秒）：同目录 xlsx 的预估时长，没有 xlsx 按甲方规则（普通话汉字数 × 0.25 秒）算 */
   refSec: number | null;
   template: unknown;
 }
@@ -138,7 +138,8 @@ export function parseAliPackage(files: PackageFile[]): PackagePlan {
       }
       seenText.add(raw);
       const transcript = String(seg?.transcript ?? raw).trim() || raw;
-      const refSec = refs?.get(raw) ?? refs?.get(transcript) ?? null;
+      // 有 xlsx 用 xlsx 的预估时长，没有就按甲方规则算（普通话汉字数 × 0.25 秒）
+      const refSec = refs?.get(raw) ?? refs?.get(transcript) ?? estimateRefSec(std);
       lines.push({ lineNo: i + 1, rawTranscript: raw, transcript, standardizedText: std, refSec, template: obj });
     });
     if (!lines.length) {
