@@ -1,4 +1,6 @@
 <script setup lang="ts">
+/** 拾音（方言采集后台）地址：部署到一起后可用 VITE_SHIYIN_URL 改成同域路径 */
+const SHIYIN_URL = (import.meta.env.VITE_SHIYIN_URL as string) || 'https://ck.tmpchunke.com:10007/admin'
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useSession } from '@/stores/session'
@@ -236,6 +238,7 @@ onBeforeUnmount(() => window.removeEventListener('resize', onResize))
 
     <div class="app-main">
       <header v-if="!route.meta.flush" class="app-top">
+        <a class="top-link" :href="SHIYIN_URL" target="_blank" rel="noopener" title="方言采集后台（拾音）">拾音采集</a>
         <span class="top-icon" title="帮助中心" @click="router.push('/help-center')"><Icon name="help" :size="17" /></span>
         <span class="top-icon bell" title="通知"><Icon name="bell" :size="17" /><i class="badge">5</i></span>
         <span class="top-username">{{ session.user.name }}</span>
@@ -269,6 +272,8 @@ onBeforeUnmount(() => window.removeEventListener('resize', onResize))
 <style scoped>
 .top-icon.bell { position: relative; }
 .top-username { color: var(--ink-2); font-size: 13px; white-space: nowrap; }
+.top-link { color: var(--ink-2); font-size: 13px; text-decoration: none; white-space: nowrap; }
+.top-link:hover { color: var(--brand, #1677ff); }
 .top-logout { height: 30px; padding: 0 10px; border: 1px solid var(--line); border-radius: 6px; background: #fff; color: var(--ink-2); font: inherit; cursor: pointer; }
 .top-logout:hover { color: #ef4444; border-color: #fecaca; background: #fef2f2; }
 .top-icon .badge {

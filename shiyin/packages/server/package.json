@@ -1,0 +1,31 @@
+{
+  "name": "@shiyin/server",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch --env-file-if-exists=../../.env src/index.ts",
+    "build": "esbuild src/index.ts --bundle --platform=node --format=esm --target=node22 --packages=external --alias:@shiyin/shared=../shared/src/index.ts --outfile=dist/index.mjs",
+    "start": "node dist/index.mjs",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "archiver": "^8.0.0",
+    "exceljs": "^4.4.0",
+    "express": "^5.3.0",
+    "multer": "^2.5.0",
+    "pinyin-pro": "^3.29.5",
+    "adm-zip": "^0.6.1"
+  },
+  "devDependencies": {
+    "@shiyin/shared": "*",
+    "@types/adm-zip": "^0.6.0",
+    "@types/archiver": "^8.0.0",
+    "@types/express": "^5.0.6",
+    "@types/multer": "^2.3.0",
+    "@types/node": "^26.6.11",
+    "esbuild": "^0.28.2",
+    "iconv-lite": "^0.7.3",
+    "tsx": "^4.23.15"
+  }
+}

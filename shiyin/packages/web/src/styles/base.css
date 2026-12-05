@@ -1,0 +1,124 @@
+/* 设计令牌：对齐春科标注平台（钉钉 ding-tag 供应商侧）原型 */
+:root {
+  --ink: #111827;
+  --ink-2: #1e293b;
+  --muted: #6b7280;
+  --faint: #9ca3af;
+  --line: #e5e7eb;
+  --card: #ffffff;
+  --bg: #f9fafb;
+  --accent: #3b82f6;
+  --accent-hover: #2563eb;
+  --accent-weak: #eff6ff;
+  --green: #16a34a;
+  --green-weak: #ecfdf5;
+  --red: #ef4444;
+  --red-weak: #fef2f2;
+  --amber: #d97706;
+  --amber-weak: #fffbeb;
+  --radius: 6px;
+  --radius-lg: 8px;
+  --shadow: 0 1px 2px rgba(15, 23, 42, .04);
+  --shadow-lg: 0 6px 20px rgba(15, 23, 42, .12);
+  color-scheme: light;
+}
+* { -webkit-tap-highlight-color: transparent; }
+html, body { margin: 0; background: var(--bg); color: var(--ink); }
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", "HarmonyOS Sans SC", "MiSans", "Microsoft YaHei", sans-serif;
+  font-size: 14px;
+  -webkit-text-size-adjust: 100%;
+  -webkit-font-smoothing: antialiased;
+}
+button { font-family: inherit; cursor: pointer; }
+a { color: var(--accent); text-decoration: none; }
+a:not([class]):hover { text-decoration: underline; }
+
+/* ---------- 通用组件 ---------- */
+.page { max-width: 560px; margin: 0 auto; padding: 12px 14px 48px; }
+.page-wide { max-width: 1280px; margin: 0 auto; padding: 16px 24px 60px; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius-lg); padding: 14px 16px; margin-bottom: 12px; box-shadow: var(--shadow); }
+.muted { color: var(--muted); }
+.small { font-size: 12px; }
+.ok { color: var(--green); }
+.bad, .error { color: var(--red); }
+.warn { color: var(--amber); }
+.row { display: flex; align-items: center; gap: 8px; }
+.row.between { justify-content: space-between; }
+.grow { flex: 1; }
+.field { display: block; font-size: 12px; color: var(--muted); margin-bottom: 10px; }
+.field input, .field select, .field textarea, input.input, select.input, textarea.input {
+  display: block; width: 100%; margin-top: 4px; padding: 8px 10px; font-size: 14px; border: 1px solid var(--line);
+  border-radius: var(--radius); background: #fff; color: var(--ink); box-sizing: border-box; font-family: inherit; outline: none;
+}
+.field input:focus, .field select:focus, .field textarea:focus, .input:focus { border-color: var(--accent); }
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 36px; padding: 0 14px; border-radius: var(--radius);
+  border: 1px solid var(--line); background: #fff; color: var(--ink-2); font-size: 14px; font-weight: 500; text-decoration: none; white-space: nowrap; transition: all .15s; }
+.btn:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+.btn.primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); color: #fff; }
+.btn.lg { height: 44px; font-size: 16px; border-radius: var(--radius-lg); }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.btn.danger { background: #fff; border-color: #fecaca; color: var(--red); }
+.btn.danger:hover:not(:disabled) { background: var(--red-weak); border-color: var(--red); color: var(--red); }
+.btn.block { display: flex; width: 100%; box-sizing: border-box; }
+a.btn.disabled { opacity: .5; pointer-events: none; }
+.btn.sm { height: 28px; padding: 0 10px; font-size: 13px; }
+.btn:disabled { opacity: .5; cursor: default; }
+.tag { display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 8px; border-radius: 10px; font-size: 12px; background: #f3f4f6; color: var(--muted); white-space: nowrap; }
+.tag.ok { background: var(--green-weak); color: var(--green); }
+.tag.bad { background: var(--red-weak); color: var(--red); }
+.tag.warn { background: var(--amber-weak); color: var(--amber); }
+.tag.blue { background: var(--accent-weak); color: var(--accent); }
+.table-wrap { overflow-x: auto; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius-lg); box-shadow: var(--shadow); }
+table.grid { width: 100%; border-collapse: collapse; font-size: 13px; }
+table.grid th { text-align: left; background: #f9fafb; color: var(--muted); font-weight: 500; font-size: 12px; padding: 10px 12px; white-space: nowrap; border-bottom: 1px solid var(--line); }
+table.grid td { padding: 10px 12px; border-top: 1px solid #f3f4f6; font-variant-numeric: tabular-nums; vertical-align: middle; }
+table.grid tr.clickable { cursor: pointer; }
+table.grid tr.clickable:hover td { background: #f8faff; }
+.empty { text-align: center; color: var(--muted); padding: 24px; }
+.top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; gap: 8px; }
+.brand { font-size: 20px; font-weight: 700; color: var(--ink); }
+.brand small { font-size: 13px; font-weight: 500; color: var(--muted); margin-left: 6px; }
+.back { color: var(--accent); text-decoration: none; font-size: 15px; }
+h2.section { font-size: 16px; margin: 22px 0 8px; }
+.banner { padding: 8px 12px; border-radius: 8px; font-size: 13px; margin-bottom: 10px; }
+.banner.warn { background: #fff4e0; }
+.banner.bad { background: #fdecee; }
+.banner.ok { background: #e6f6ec; }
+
+/* ---------- 后台页面骨架（对齐原型） ---------- */
+.page-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; margin: 4px 0 16px; }
+.page-head h1 { font-size: 20px; font-weight: 600; margin: 0; color: var(--ink); }
+.page-head .sub { font-size: 13px; color: var(--muted); margin-top: 4px; }
+@media (max-width: 860px) {
+  .page-head { flex-wrap: wrap; align-items: flex-start; }
+  .stat-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .stat .value { font-size: 20px; }
+  table.grid td { white-space: nowrap; }
+  .modal-foot { flex-wrap: wrap; }
+}
+.stat-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)); gap: 12px; margin-bottom: 16px; }
+.stat { background: #fff; border: 1px solid var(--line); border-radius: var(--radius-lg); padding: 14px 16px; box-shadow: var(--shadow); }
+.stat .label { font-size: 13px; color: var(--muted); }
+.stat .value { font-size: 24px; font-weight: 600; margin-top: 6px; color: var(--ink); font-variant-numeric: tabular-nums; }
+.stat .value small { font-size: 13px; font-weight: 400; color: var(--muted); margin-left: 2px; }
+.panel { background: #fff; border: 1px solid var(--line); border-radius: var(--radius-lg); box-shadow: var(--shadow); margin-bottom: 16px; }
+.panel-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 12px 16px; border-bottom: 1px solid var(--line); }
+.panel-head b { font-size: 15px; }
+.panel-body { padding: 14px 16px; }
+.toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 12px 16px; border-bottom: 1px solid var(--line); }
+.toolbar .input, .toolbar select.input { width: auto; margin: 0; height: 32px; padding: 0 10px; }
+.panel .table-wrap { border: 0; box-shadow: none; border-radius: 0 0 var(--radius-lg) var(--radius-lg); }
+.progress { height: 6px; background: #f3f4f6; border-radius: 3px; overflow: hidden; }
+.progress > div { height: 100%; background: var(--accent); border-radius: 3px; }
+.mono { font-family: 'SF Mono', Menlo, Consolas, monospace; }
+.drawer-mask { position: fixed; inset: 0; background: rgba(15, 23, 42, .35); z-index: 50; }
+.drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(900px, 94vw); background: #fff; z-index: 51; box-shadow: var(--shadow-lg); display: flex; flex-direction: column; }
+.drawer-head { display: flex; align-items: center; justify-content: space-between; padding: 14px 18px; border-bottom: 1px solid var(--line); }
+.drawer-body { flex: 1; overflow: auto; padding: 14px 18px; }
+.modal-mask { position: fixed; inset: 0; background: rgba(15, 23, 42, .35); z-index: 60; display: flex; align-items: center; justify-content: center; padding: 16px; }
+.modal { background: #fff; border-radius: var(--radius-lg); box-shadow: var(--shadow-lg); width: min(560px, 100%); max-height: 90vh; overflow: auto; }
+.modal-head { padding: 14px 18px; border-bottom: 1px solid var(--line); font-weight: 600; }
+.modal-body { padding: 16px 18px; }
+.modal-foot { padding: 12px 18px; border-top: 1px solid var(--line); display: flex; justify-content: flex-end; gap: 8px; }
+.field input.invalid, .input.invalid { border-color: var(--red); }

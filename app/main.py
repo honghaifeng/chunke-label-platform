@@ -105,6 +105,28 @@ def health():
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 
+# 拾音（shiyin/）采集的录音：文件名是“录音 id.wav”，按 sy_recordings.storage_key 到拾音的文件目录里找
+SHIYIN_FILES_DIR = os.environ.get("SHIYIN_FILES_DIR") or os.path.join(db.DATA_DIR, "shiyin", "files")
+
+
+def _shiyin_media(name: str) -> str | None:
+    stem, ext = os.path.splitext(name)
+    if ext.lower() != ".wav" or len(stem) != 36:
+        return None
+    try:
+        rec = db.row("SELECT storage_key FROM sy_recordings WHERE id=?", (stem,))
+    except Exception:  # 没装拾音（库里没有 sy_ 表）
+        return None
+    if not rec:
+        return None
+    root = os.path.realpath(SHIYIN_FILES_DIR)
+    candidate = os.path.realpath(os.path.join(root, *rec["storage_key"].split("/")))
+    if (os.path.commonpath((candidate, root)) == root and os.path.basename(candidate) == name
+            and os.path.isfile(candidate)):
+        return candidate
+    return None
+
+
 @app.get("/media/{name}")
 def media(name: str, request: Request, token: str = ""):
     """媒体文件：登录会话或短时签名 token（供外部播放器/导出链接使用）。"""
@@ -122,6 +144,8 @@ def media(name: str, request: Request, token: str = ""):
             if (os.path.commonpath((candidate, os.path.realpath(db.MEDIA_DIR))) == os.path.realpath(db.MEDIA_DIR)
                     and os.path.basename(candidate) == name and os.path.isfile(candidate)):
                 path = candidate
+    if not os.path.exists(path):
+        path = _shiyin_media(name) or path
     if not os.path.exists(path):
         raise HTTPException(404, "文件不存在")
     return FileResponse(path)

@@ -1,0 +1,59 @@
+import path from 'node:path';
+
+/** 标注平台仓库根目录（拾音放在它的 shiyin/ 下）：src 和打包后的 dist 都在 shiyin/packages/server/ 下面，往上四级 */
+const PLATFORM_ROOT = path.resolve(import.meta.dirname, '../../../..');
+
+export interface Config {
+  port: number;
+  /** 拾音自己的文件：录音（files/）、导出包（exports/）、M0 实测（m0/） */
+  dataDir: string;
+  /** 和标注平台共用的 SQLite 文件（平台的 data/chunke.db）；测试时为 :memory: */
+  dbFile: string;
+  /** M0 实验页的访问口令（M0 接口专用，M1 起正式功能用账号登录） */
+  accessCode: string;
+  webDist: string;
+  maxWavBytes: number;
+  /** Cookie 是否加 Secure。生产环境（HTTPS）必须为 true */
+  cookieSecure: boolean;
+  /** 首次启动时创建的管理员 */
+  adminUsername: string;
+  adminPassword: string;
+  /** 高德 Web 服务 Key：配置后兼职注册时可以“定位获取”所在区县；不配只能手动选 */
+  amapKey: string;
+  /** 兼职同时最多领几个未完成的任务包 */
+  maxActivePackages: number;
+  /** 领取任务包后多少小时内要提交，超时自动释放 */
+  packageHours: number;
+  /** 只给黑盒测试环境用：Chrome 假麦克风循环播放同一个文件，两次录音可能完全相同，关掉“音频重复”拒收 */
+  skipAudioDedup: boolean;
+  /** 标注平台（仿阿里供应商后台 mark）的网址，后台“去标注平台”跳转用 */
+  labelUrl: string;
+  /** 推到标注平台时，项目负责人用平台的哪个账号（平台 users.username） */
+  labelOwner: string;
+}
+
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
+  const production = env.NODE_ENV === 'production';
+  return {
+    port: Number(env.PORT ?? 8080),
+    dataDir: path.resolve(env.DATA_DIR ?? path.join(PLATFORM_ROOT, 'data', 'shiyin')),
+    dbFile: env.SHIYIN_DB === ':memory:' ? ':memory:' : path.resolve(env.SHIYIN_DB ?? path.join(PLATFORM_ROOT, 'data', 'chunke.db')),
+    accessCode: (env.ACCESS_CODE ?? '').trim(),
+    webDist: path.resolve(env.WEB_DIST ?? path.join(import.meta.dirname, '../../web/dist')),
+    /** 单个 WAV 上限：60 秒 16k 16bit 约 1.9MB，留足余量 */
+    maxWavBytes: 8 * 1024 * 1024,
+    cookieSecure: env.COOKIE_SECURE ? env.COOKIE_SECURE === '1' || env.COOKIE_SECURE === 'true' : production,
+    adminUsername: (env.ADMIN_USERNAME ?? 'admin').trim(),
+    adminPassword: env.ADMIN_PASSWORD ?? '',
+    amapKey: (env.AMAP_KEY ?? '').trim(),
+    maxActivePackages: Math.max(1, Number(env.MAX_ACTIVE_PACKAGES ?? 1) || 1),
+    /** 可以是小数（测试环境用 0.1 = 6 分钟来验证超时释放） */
+    packageHours: Math.max(0.01, Number(env.PACKAGE_HOURS ?? 12) || 12),
+    skipAudioDedup: env.SKIP_AUDIO_DEDUP === '1' && !production,
+    labelUrl: (env.LABEL_URL ?? 'https://mark.tmpchunke.com').trim().replace(/\/+$/, ''),
+    labelOwner: (env.LABEL_OWNER ?? 'admin').trim(),
+  };
+}
+
+/** 兼容 M0 代码的全局配置 */
+export const config = loadConfig();
