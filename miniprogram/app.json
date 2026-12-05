@@ -32,7 +32,7 @@
   "style": "v2",
   "permission": {
     "scope.userLocation": {
-      "desc": "用于匹配所在地区的方言采集任务"
+      "desc": "用于方言采集现场签到，记录本次录音的采集位置"
     }
   },
   "requiredPrivateInfos": ["getLocation"],

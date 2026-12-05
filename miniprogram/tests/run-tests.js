@@ -207,7 +207,10 @@ async function testRecording() {
   log('录音参数为 PCM 16kHz 单声道且无非法码率')
 
   page.taskId = 1
-  page.setData({ task: { id: 1, taskNo: 'T1', status: 'pending' } })
+  page.setData({
+    task: { id: 1, taskNo: 'T1', status: 'pending' },
+    checkIn: { latitude: '31.230400', longitude: '121.473700', accuracy: 25, checkedAt: '2026-12-05 10:00:00' }
+  })
   page.bindRecorder()
   recorder.callbacks.start()
   assert.strictEqual(page.data.phase, 'recording')
@@ -223,10 +226,15 @@ async function testRecording() {
   assert.strictEqual(global.wx.getStorageSync('pendingUploads').length, 1)
   log('真实音量波形、PCM 转 WAV 和本机待上传保存')
 
-  uploadHandler = () => response({
-    task: { id: 1, status: 'submitted' },
-    recording: { id: 10, issues: [] }
-  })
+  uploadHandler = options => {
+    const deviceInfo = JSON.parse(options.formData.device_info)
+    assert.strictEqual(deviceInfo.collectionCheckIn.latitude, '31.230400')
+    assert.strictEqual(deviceInfo.collectionCheckIn.checkedAt, '2026-12-05 10:00:00')
+    return response({
+      task: { id: 1, status: 'submitted' },
+      recording: { id: 10, issues: [] }
+    })
+  }
   await page.uploadRecording()
   assert.strictEqual(page.data.task.status, 'submitted')
   assert.strictEqual(global.wx.getStorageSync('pendingUploads').length, 0)
@@ -339,22 +347,36 @@ async function testWalletPayment() {
 }
 
 async function testLocation() {
-  const page = createPage('pages/profile/profile.js')
+  const page = createPage('pages/record/record.js')
+  recorder = createRecorder()
+  page.recorder = recorder
+  page.taskId = 1
+  page.setData({ task: { id: 1, taskNo: 'T1', status: 'pending' } })
+  page.startRecording()
+  assert.strictEqual(page.data.phase, 'idle')
   requestHandler = (url, method, data) => {
     if (url.endsWith('/profile/location') && method === 'POST') {
+      assert.strictEqual(data.task_id, 1)
       assert.strictEqual(data.latitude, 31.2304)
       return jsonResponse({ profile: {
-        gender: 'female', ageGroup: 'young', province: '上海市', district: '青浦区',
-        location: { latitude: data.latitude, longitude: data.longitude, accuracy: data.accuracy, updatedAt: '2026-12-02 10:00:00' }
+        location: { latitude: data.latitude, longitude: data.longitude, accuracy: data.accuracy, updatedAt: '2026-12-05 10:00:00' }
       } })
     }
     throw new Error(`${method} ${url}`)
   }
   global.wx.getLocation = options => options.success({ latitude: 31.2304, longitude: 121.4737, accuracy: 25 })
-  await page.getLocation()
-  assert(page.data.locationText.includes('31.230400'))
-  assert(page.data.locationUpdatedAt.includes('25'))
-  log('微信定位获取、保存和展示')
+  await page.checkInLocation()
+  assert.strictEqual(page.data.checkIn.latitude, '31.230400')
+  assert.strictEqual(page.data.checkIn.checkedAt, '2026-12-05 10:00:00')
+  page.startRecording()
+  assert.strictEqual(page.data.phase, 'starting')
+  clearTimeout(page.startWatchdog)
+
+  const profile = createPage('pages/profile/profile.js')
+  profile.setProfile({ location: { latitude: 31.2304, longitude: 121.4737, accuracy: 25, updatedAt: '2026-12-05 10:00:00' } })
+  assert(profile.data.locationText.includes('31.230400'))
+  assert(profile.data.locationUpdatedAt.includes('25'))
+  log('现场签到后才能录音，定位保存并在个人中心展示')
 }
 
 function testAvatarAndUpdates() {

@@ -206,38 +206,6 @@ Page({
     }
   },
 
-  async getLocation() {
-    if (this.data.locationLoading) return
-    this.setData({ locationLoading: true })
-    try {
-      const location = await new Promise((resolve, reject) => {
-        wx.getLocation({ type: 'wgs84', success: resolve, fail: reject })
-      })
-      const result = await request('/api/collection/profile/location', {
-        method: 'POST',
-        data: {
-          latitude: location.latitude,
-          longitude: location.longitude,
-          accuracy: location.accuracy || 0
-        }
-      })
-      this.setProfile(result.profile)
-      wx.showToast({ title: '定位已保存', icon: 'success' })
-    } catch (error) {
-      const message = error.errMsg || error.message || '定位失败'
-      const denied = /auth|permission|deny/i.test(message)
-      wx.showModal({
-        title: denied ? '需要位置权限' : '定位未完成',
-        content: denied ? '请在设置中允许微信获取你的位置，然后返回重试。' : message,
-        confirmText: denied ? '去设置' : '知道了',
-        showCancel: denied,
-        success: result => { if (denied && result.confirm) wx.openSetting() }
-      })
-    } finally {
-      this.setData({ locationLoading: false })
-    }
-  },
-
   goLogin() {
     wx.navigateTo({ url: '/pages/login/login' })
   },

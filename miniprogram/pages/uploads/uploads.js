@@ -54,7 +54,7 @@ Page({
           formData: {
             task_id: String(item.taskId),
             local_id: item.localId,
-            device_info: JSON.stringify({ app: 'XR方言留声机', model: system.model, system: system.system, retry: true })
+            device_info: JSON.stringify({ app: 'XR方言留声机', model: system.model, system: system.system, retry: true, collectionCheckIn: item.checkIn || null })
           }
         })
         const next = (wx.getStorageSync('pendingUploads') || []).filter(recording => recording.localId !== item.localId)

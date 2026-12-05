@@ -31,6 +31,18 @@
 .approved-seal { display: flex; align-items: center; justify-content: center; flex: none; width: 52rpx; height: 52rpx; margin-right: 17rpx; border-radius: 50%; background: #cee6d5; color: #327458; font-size: 27rpx; }
 .reviewing-mark { flex: none; width: 23rpx; height: 23rpx; margin: 0 20rpx 0 12rpx; border: 4rpx solid #60878d; border-top-color: transparent; border-radius: 50%; }
 
+.checkin-card { margin-top: 20rpx; padding: 24rpx; border: 1rpx solid #e5d8bc; border-radius: 24rpx; background: #fbf6ea; }
+.checkin-card.is-checked { border-color: #d4e5d7; background: #edf5ee; }
+.checkin-main { display: flex; align-items: center; }
+.checkin-symbol { display: flex; align-items: center; justify-content: center; flex: none; width: 64rpx; height: 64rpx; margin-right: 16rpx; border-radius: 20rpx; background: #efe3c8; color: #856d43; font-size: 30rpx; }
+.is-checked .checkin-symbol { background: #d6e9da; color: #327458; }
+.checkin-copy { flex: 1; min-width: 0; }
+.checkin-title { color: #4e493d; font-size: 24rpx; font-weight: 650; }
+.is-checked .checkin-title { color: #315b48; }
+.checkin-meta { margin-top: 4rpx; color: #8a826f; font-size: 18rpx; line-height: 1.5; white-space: normal; }
+.checkin-button { flex: none; min-width: 154rpx; min-height: 66rpx; margin: 0 0 0 12rpx; padding: 0 16rpx; border-radius: 18rpx; background: #185742; color: #ffffff; font-size: 21rpx; line-height: 66rpx; }
+.checkin-note { margin-top: 18rpx; padding-top: 16rpx; border-top: 1rpx solid #ebe3d3; color: #8a826f; font-size: 19rpx; line-height: 1.7; }
+
 .studio { position: relative; margin-top: 20rpx; padding: 31rpx 28rpx 28rpx; overflow: hidden; border-radius: 32rpx; background: radial-gradient(circle at 90% 0%, #235c49 0%, #133f33 44%, #0e342b 100%); color: #ffffff; box-shadow: 0 18rpx 42rpx rgba(16,55,43,.18); text-align: center; }
 .studio.is-recording { background: radial-gradient(circle at 90% 0%, #65493a 0%, #273e32 44%, #10352b 100%); }
 .studio-status { display: flex; align-items: center; justify-content: center; color: #b6cdc0; font-size: 21rpx; letter-spacing: 2rpx; }
@@ -44,6 +56,7 @@
 
 .record-control { min-height: 188rpx; padding: 4rpx 0 8rpx; }
 .record-ring { position: relative; display: flex; align-items: center; justify-content: center; width: 142rpx; min-width: 142rpx; max-width: 142rpx; height: 142rpx; min-height: 142rpx; margin: 0 auto; border: 1rpx solid rgba(239,177,140,.45); border-radius: 50%; background: rgba(255,255,255,.06); box-shadow: 0 0 0 12rpx rgba(255,255,255,.025); }
+.record-ring.awaiting-checkin { opacity: .48; }
 .record-dot { width: 94rpx; height: 94rpx; border-radius: 50%; background: linear-gradient(145deg, #ee9a73, #d87551); box-shadow: 0 10rpx 24rpx rgba(216,117,81,.3); }
 .recording-ring { border-color: #dc9a79; }
 .record-ring-animation { position: absolute; top: -2rpx; right: -2rpx; bottom: -2rpx; left: -2rpx; border: 3rpx solid #e29a76; border-radius: 50%; animation: breathe 1.7s ease-out infinite; }
