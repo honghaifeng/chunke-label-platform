@@ -38,7 +38,7 @@ if (args.has('--reset') && existsSync(dataDir)) {
   rmSync(dataDir, { recursive: true, force: true });
   console.log('已清空测试数据 data-test/');
 }
-const fresh = !existsSync(path.join(dataDir, 'shiyin.db'));
+const fresh = !existsSync(process.env.SHIYIN_DB || path.join(dataDir, 'shiyin.db'));
 
 const env = {
   ...process.env,
@@ -52,7 +52,8 @@ const env = {
   // Chrome 假麦克风循环播放同一个文件，两次录音可能完全相同；测试环境默认不判“音频重复”。加 --strict-dedup 恢复正式规则
   SKIP_AUDIO_DEDUP: args.has('--strict-dedup') ? '0' : '1',
 };
-env.SHIYIN_DB = path.join(dataDir, 'shiyin.db');
+// 默认用测试目录里自己的库；联调标注平台时设 SHIYIN_DB 指向平台的 data/chunke.db（或它的副本）
+env.SHIYIN_DB = process.env.SHIYIN_DB || path.join(dataDir, 'shiyin.db');
 
 const children = [];
 function run(name, cmd, argv, opts) {
