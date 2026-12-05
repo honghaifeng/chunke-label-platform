@@ -18,7 +18,8 @@ Page({
     assignment: null,
     nextTaskId: null,
     checkIn: null,
-    checkInLoading: false
+    checkInLoading: false,
+    checkInCached: false
   },
 
   onLoad(options) {
@@ -138,10 +139,50 @@ Page({
     this.timer = null
   },
 
+  _checkInStorageKey(assignmentId) {
+    return `collection_checkin_${assignmentId || 'single'}_${this.taskId || 0}`
+  },
+
+  _readCachedCheckIn(assignmentId) {
+    if (!assignmentId) return null
+    try {
+      const cached = wx.getStorageSync(this._checkInStorageKey(assignmentId))
+      if (!cached || !cached.timestamp) return null
+      // 缓存有效期 8 小时，超过则认为失效
+      if (Date.now() - cached.timestamp > 8 * 60 * 60 * 1000) {
+        wx.removeStorageSync(this._checkInStorageKey(assignmentId))
+        return null
+      }
+      return cached.checkIn
+    } catch (e) {
+      return null
+    }
+  },
+
+  _saveCachedCheckIn(assignmentId, checkIn) {
+    if (!assignmentId || !checkIn) return
+    try {
+      wx.setStorageSync(this._checkInStorageKey(assignmentId), {
+        checkIn,
+        timestamp: Date.now()
+      })
+    } catch (e) {}
+  },
+
   async loadTask() {
     try {
       const result = await request(`/api/collection/tasks/${this.taskId}`)
       const pending = (wx.getStorageSync('pendingUploads') || []).slice().reverse().find(item => item.taskId === this.taskId)
+      const assignmentId = result.task.assignmentId || null
+      let checkIn = pending && pending.checkIn ? pending.checkIn : null
+      let checkInCached = false
+      if (!checkIn && assignmentId) {
+        const cached = this._readCachedCheckIn(assignmentId)
+        if (cached) {
+          checkIn = cached
+          checkInCached = true
+        }
+      }
       this.setData({
         task: result.task,
         uploadResult: result.task.recording,
@@ -150,9 +191,11 @@ Page({
         seconds: pending ? pending.duration : 0,
         timeText: pending ? clock(pending.duration) : '00:00',
         hasUploadedBefore: Boolean(pending && pending.uploadFailed),
-        checkIn: pending && pending.checkIn ? pending.checkIn : null
+        checkIn,
+        checkInCached,
+        assignmentId
       })
-      if (result.task.assignmentId) await this.loadAssignment(result.task.assignmentId)
+      if (assignmentId) await this.loadAssignment(assignmentId)
     } catch (error) {
       wx.showToast({ title: error.message, icon: 'none' })
     }
@@ -186,14 +229,16 @@ Page({
         }
       })
       const saved = result.profile && result.profile.location
-      this.setData({
-        checkIn: {
-          latitude: Number(location.latitude).toFixed(6),
-          longitude: Number(location.longitude).toFixed(6),
-          accuracy: location.accuracy || 0,
-          checkedAt: saved && saved.updatedAt ? saved.updatedAt : '刚刚'
-        }
-      })
+      const checkIn = {
+        latitude: Number(location.latitude).toFixed(6),
+        longitude: Number(location.longitude).toFixed(6),
+        accuracy: location.accuracy || 0,
+        checkedAt: saved && saved.updatedAt ? saved.updatedAt : '刚刚'
+      }
+      this.setData({ checkIn, checkInCached: false })
+      if (this.data.assignmentId) {
+        this._saveCachedCheckIn(this.data.assignmentId, checkIn)
+      }
       wx.showToast({ title: '现场签到已完成', icon: 'success' })
     } catch (error) {
       const message = error.errMsg || error.message || '签到失败'

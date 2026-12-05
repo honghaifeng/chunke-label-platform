@@ -44,7 +44,7 @@
     <view class="checkin-main">
       <view class="checkin-symbol">{{checkIn ? '✓' : '⌖'}}</view>
       <view class="checkin-copy">
-        <view class="checkin-title">{{checkIn ? '现场采集签到已完成' : '到达采集点后，请先现场签到'}}</view>
+        <view class="checkin-title">{{checkIn ? (checkInCached ? '本批次已签到，继续录制无需重复签到' : '现场采集签到已完成') : '到达采集点后，请先现场签到'}}</view>
         <view class="checkin-meta">{{checkIn ? checkIn.latitude + ', ' + checkIn.longitude + ' · ' + checkIn.checkedAt : '签到完成后方可开始录音'}}</view>
       </view>
       <button class="checkin-button" loading="{{checkInLoading}}" disabled="{{checkInLoading}}" bindtap="checkInLocation">{{checkIn ? '重新签到' : '现场采集签到'}}</button>
