@@ -119,6 +119,14 @@ with TestClient(app) as c:
     check("直辖市无市级", ann4["provincePy"] == "chongqing" and ann4["cityPy"] == "" and ann4["city"] == "", ann4)
     segs = d.rows("SELECT * FROM annotation_segments WHERE task_id=?", (tasks[0]["id"],))
     check("预标注一段", len(segs) == 1 and segs[0]["start"] == 0.4 and segs[0]["end"] == 2.9 and segs[0]["text"] == "吃饭没得？", segs)
+    r = c.get(f"/api/vendor/tasks/{tasks[0]['id']}/annotation")
+    check("标注页参考文本", r.status_code == 200 and r.json().get("reference") == {"dialectText": "原文吃饭没得？", "standardText": "普通话吃饭没得？"}, r.text[:300])
+    # 老标注页整体覆盖 payload 后，参考文本仍从更早的标注里取
+    d.execute("INSERT INTO annotations(task_id,user_id,payload,prelabel,status,version,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)",
+              (tasks[3]["id"], admin_id, json.dumps({"segments": []}), "{}", "submitted", 2, d.now(), d.now()))
+    ref = c.get(f"/api/vendor/tasks/{tasks[3]['id']}/annotation").json().get("reference")
+    check("payload 被覆盖仍有参考文本", ref == {"dialectText": "原文要得嘛。", "standardText": "普通话要得嘛。"}, ref)
+    d.execute("DELETE FROM annotations WHERE task_id=? AND status='submitted'", (tasks[3]["id"],))
     check("交付批次", d.row("SELECT COUNT(*) n FROM delivery_batches WHERE project_id=?", (pid,))["n"] == 1)
     check("项目语种", d.row("SELECT lang FROM projects WHERE id=?", (pid,))["lang"] == "西南官话")
 

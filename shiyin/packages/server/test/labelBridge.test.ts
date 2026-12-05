@@ -83,7 +83,7 @@ describe('审核通过的录音推到标注平台', () => {
     const a = (await db.query<any>('select status, payload from annotations')).rows[0];
     expect(a.status).toBe('draft');
     expect(JSON.parse(a.payload)).toMatchObject({
-      source: 'shiyin', sourceRecordingId: REC1, standardizedText: '普通话1', dialect: '西南官话', area: '湖广片',
+      source: 'shiyin', sourceRecordingId: REC1, rawTranscript: '吃饭没得', standardizedText: '普通话1', dialect: '西南官话', area: '湖广片',
       region: '湖北省恩施州咸丰县', segments: [{ start: 0.4, end: 2.6, text: '吃饭没得', speaker: 'spk001' }],
     });
     expect((await db.query<any>('select idx, "start", "end", speaker, text from annotation_segments')).rows).toEqual([{ idx: 1, start: 0.4, end: 2.6, speaker: 'spk001', text: '吃饭没得' }]);

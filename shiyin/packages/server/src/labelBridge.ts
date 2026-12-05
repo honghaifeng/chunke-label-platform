@@ -49,9 +49,9 @@ export async function syncPackageToLabel(q: Queryable, packageId: number, actorI
   if (!pkg || pkg.status !== 'approved') return null;
 
   const recs = (await q.query<{ id: string; storage_key: string; duration_sec: number; transcript: string; noise_scene: string; forced: boolean;
-    server_analysis: { voiceStartSec?: number; voiceEndSec?: number } | null; seq: number; text_mandarin: string; line_no: number | null; speaker_code: string; gender: string; age: number }>(
+    server_analysis: { voiceStartSec?: number; voiceEndSec?: number } | null; seq: number; text_dialect: string; text_mandarin: string; line_no: number | null; speaker_code: string; gender: string; age: number }>(
     `select c.id, c.storage_key, c.duration_sec, c.transcript, c.noise_scene, c.forced, c.server_analysis,
-            s.seq, s.text_mandarin, s.line_no, p.code as speaker_code, p.gender, p.age
+            s.seq, s.text_dialect, s.text_mandarin, s.line_no, p.code as speaker_code, p.gender, p.age
        from sy_recordings c join sy_sentences s on s.id = c.sentence_id join sy_speakers p on p.id = c.speaker_id
       where c.package_id = $1 and c.status = 'approved' and not exists (select 1 from sy_label_tasks t where t.recording_id = c.id)
       order by s.seq`, [packageId],
@@ -103,7 +103,7 @@ export async function syncPackageToLabel(q: Queryable, packageId: number, actorI
     )).rows[0].id;
     const segment = { start, end, text: r.transcript, spk: speaker, speaker };
     const payload = {
-      segments: [segment], standardizedText: r.text_mandarin, source: 'shiyin', sourceRecordingId: r.id,
+      segments: [segment], rawTranscript: r.text_dialect, standardizedText: r.text_mandarin, source: 'shiyin', sourceRecordingId: r.id,
       dialect: pkg.dialect, area: pkg.area, region, lineNo: r.line_no, noiseScene: r.noise_scene, forced: r.forced,
       gender: r.gender, age: r.age,
     };

@@ -498,6 +498,50 @@ def vendor_claim(tid: int, user: dict = Depends(me)):
 # 标注
 # ---------------------------------------------------------------------------
 
+def _table_exists(name: str) -> bool:
+    return bool(db.row("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)))
+
+
+def _reference_texts(tid: int) -> dict:
+    """录音对应的参考文本：方言原文（要读的句子）和标准普通话，标注、质检时对照用。
+
+    来源（payload 键名）：
+    - 小程序采集发布：promptText（方言）/ standardizedText（普通话）；
+    - 拾音审核通过直接推送、拾音语音包导入：rawTranscript（方言原文）/ standardizedText（普通话）。
+    老标注页提交可能整体覆盖 payload，所以从新到旧找所有标注；
+    早于本字段发布的任务按 sourceRecordingId 回源表补齐。
+    """
+    dialect, standard, source, source_id = "", "", "", ""
+    for a in db.rows("SELECT payload FROM annotations WHERE task_id=? ORDER BY id DESC", (tid,)):
+        try:
+            p = json.loads(a["payload"] or "{}")
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(p, dict):
+            continue
+        dialect = dialect or str(p.get("rawTranscript") or p.get("promptText") or p.get("dialectText") or "")
+        standard = standard or str(p.get("standardizedText") or "")
+        source = source or str(p.get("source") or "")
+        source_id = source_id or str(p.get("sourceRecordingId") or "")
+        if dialect and standard:
+            break
+    if (not dialect or not standard) and source_id:
+        r = None
+        if source == "miniapp_collection" and _table_exists("collection_batch_items"):
+            r = db.row(
+                "SELECT bi.prompt_text dialect, bi.standardized_text standard FROM collection_recordings rec"
+                " JOIN collection_tasks t ON t.id=rec.task_id JOIN collection_batch_items bi ON bi.id=t.batch_item_id"
+                " WHERE rec.id=?", (source_id,))
+        elif source == "shiyin" and _table_exists("sy_sentences"):
+            r = db.row(
+                "SELECT s.text_dialect dialect, s.text_mandarin standard FROM sy_recordings c"
+                " JOIN sy_sentences s ON s.id=c.sentence_id WHERE c.id=?", (source_id,))
+        if r:
+            dialect = dialect or (r["dialect"] or "")
+            standard = standard or (r["standard"] or "")
+    return {"dialectText": dialect, "standardText": standard}
+
+
 @router.get("/api/vendor/tasks/{tid}/annotation")
 def vendor_annotation(tid: int, user: dict = Depends(me)):
     task = _get_task(tid, user)
@@ -521,6 +565,7 @@ def vendor_annotation(tid: int, user: dict = Depends(me)):
         "task": _task_out(task),
         "annotation": annotation,
         "segments": [_segment_out(s) for s in segments],
+        "reference": _reference_texts(tid),
     }
 
 

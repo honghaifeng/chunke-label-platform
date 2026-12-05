@@ -49,7 +49,7 @@ export const vendorApi = {
 
   claim: (tid: number) => http.post<{ ok: boolean; task: any }>(`/api/vendor/tasks/${tid}/claim`),
   annotation: (tid: number) =>
-    http.get<{ task: any; annotation: any; segments: any[] }>(`/api/vendor/tasks/${tid}/annotation`),
+    http.get<{ task: any; annotation: any; segments: any[]; reference?: { dialectText: string; standardText: string } }>(`/api/vendor/tasks/${tid}/annotation`),
   saveAnnotation: (tid: number, segments: any[]) =>
     http.put<{ ok: boolean; annotationId: number; savedAt: string; segments: any[] }>(
       `/api/vendor/tasks/${tid}/annotation`, { segments }

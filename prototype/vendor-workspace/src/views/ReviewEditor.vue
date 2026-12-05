@@ -9,6 +9,7 @@ import type { Segment, Task } from '@/api/types'
 import { vendorApi } from '@/api/vendor'
 import { toTask } from '@/api/sync'
 import { toast } from '@/composables/toast'
+import ReferenceTexts from '@/components/ReferenceTexts.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -32,10 +33,12 @@ const rejectNote = ref('')
 const showAllReject = ref(false)
 const allRejectReason = ref('整体质量不达标')
 const submitting = ref(false)
+const reference = ref({ dialectText: '', standardText: '' })
 
 onMounted(async () => {
   try {
     const data = await vendorApi.annotation(tid)
+    reference.value = data.reference || { dialectText: '', standardText: '' }
     task.value = {
       ...toTask(data.task),
       segments: (data.segments || []).map((s: any) => ({
@@ -274,6 +277,8 @@ onBeforeUnmount(stop)
           @seek="seek"
         />
 
+        <ReferenceTexts class="ref-block" :dialect="reference.dialectText" :standard="reference.standardText" />
+
         <div class="qc-bar">
           <template v-if="selected">
             <span class="tag red">#{{ selected.idx }}</span>
@@ -429,6 +434,7 @@ onBeforeUnmount(stop)
 .range.grow { flex: 1; }
 .time { font-size: 12px; color: var(--ink-2); }
 .qc-bar { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-top: 1px solid var(--line); background: #fafbfc; min-height: 56px; flex-wrap: wrap; }
+.ref-block { margin: 8px 0; }
 .qc-text { max-width: 46%; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ed-side { width: 288px; flex: 0 0 288px; border-left: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
 .side-tabs { display: flex; border-bottom: 1px solid var(--line); }
