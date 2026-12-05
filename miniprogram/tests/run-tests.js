@@ -384,7 +384,7 @@ function testAvatarAndUpdates() {
   global.wx = createWx()
   global.wx.setStorageSync('accessToken', 'secret-token')
   const url = avatar.withToken('/api/collection/profile/avatar')
-  assert(url.startsWith('https://label.tmpchunke.com/'))
+  assert(url.startsWith('https://label.chunkeai.com/'))
   assert(url.includes('token=secret-token'))
   log('头像地址携带正式域名和登录令牌')
 

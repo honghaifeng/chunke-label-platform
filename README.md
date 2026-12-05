@@ -12,14 +12,14 @@
 
 | 系统 | 地址 | 说明 |
 |---|---|---|
-| 春科数据标注平台 | https://label.tmpchunke.com/ | 原生多模态标注、数据集、组织、运维和采集管理后端入口 |
+| 春科数据标注平台 | https://label.chunkeai.com/ | 原生多模态标注、数据集、组织、运维和采集管理后端入口 |
 | 仿阿里供应商标注平台 | https://mark.tmpchunke.com/ | 长音频拉框、转写、质检、返修与交付，使用独立 Vue 静态站点 |
-| 方言采集管理台 | https://label.tmpchunke.com/collection-admin | 语料包导入、批次发布、录音审核、交付和发音人管理 |
+| 方言采集管理台 | https://label.chunkeai.com/collection-admin | 语料包导入、批次发布、录音审核、交付和发音人管理 |
 | 方言采集小程序 | 微信开发者工具导入 `miniprogram/` | C 端发音人领取任务、录音、返修和资料维护 |
-| Swagger 文档 | https://label.tmpchunke.com/docs | FastAPI OpenAPI 文档 |
-| 健康检查 | https://label.tmpchunke.com/health | 后端存活检查 |
+| Swagger 文档 | https://label.chunkeai.com/docs | FastAPI OpenAPI 文档 |
+| 健康检查 | https://label.chunkeai.com/health | 后端存活检查 |
 
-**两套浏览器前端必须使用各自独立域名，不要共用路径或互相覆盖静态资源。** `label.tmpchunke.com` 保持原春科平台，`mark.tmpchunke.com` 只承载 `prototype/vendor-workspace/dist`；二者按需调用同一个后端 API，并通过项目成员和任务角色授权共享指定业务数据。微信 C 端发音人不是内部标注成员，详见下文的内外部用户隔离规则。`nip.io` 临时域名已不再作为正式入口。
+**两套浏览器前端必须使用各自独立域名，不要共用路径或互相覆盖静态资源。** `label.chunkeai.com` 保持原春科平台，`mark.tmpchunke.com` 只承载 `prototype/vendor-workspace/dist`；二者按需调用同一个后端 API，并通过项目成员和任务角色授权共享指定业务数据。微信 C 端发音人不是内部标注成员，详见下文的内外部用户隔离规则。`nip.io` 临时域名已不再作为正式入口。
 
 本地开发入口：
 
@@ -613,7 +613,7 @@ location /media/ {
 ### 6.6 域名、备案与供应商独立站点
 
 - 中国大陆节点的云服务器，域名需完成 **ICP 备案** 后才能正常使用 80/443；未备案时云厂商会拦截 HTTP/HTTPS 访问。
-- `label.tmpchunke.com` 只用于原春科平台及 `/api/collection/*`、`/collection-admin`；`mark.tmpchunke.com` 只用于仿阿里供应商工作台。不得把供应商 `/login`、`/vendor/*`、`/assets/*` 强行挂到 `label` 下，否则可能覆盖原平台路由和静态资源。
+- `label.chunkeai.com` 只用于原春科平台及 `/api/collection/*`、`/collection-admin`；`mark.tmpchunke.com` 只用于仿阿里供应商工作台。不得把供应商 `/login`、`/vendor/*`、`/assets/*` 强行挂到 `label` 下，否则可能覆盖原平台路由和静态资源。
 - 两个域名的 DNS A 记录分别指向网关公网 IP，证书分别申请。HTTPS 反代必须传递 `Host` 与 `X-Forwarded-Proto`，媒体路径关闭缓冲以支持 Range。
 - 正式域名确定后，在平台「系统设置 → OIDC SSO」中把回调地址配置为 `https://<DOMAIN>/api/auth/sso/callback`（未配置时按当前请求的 `base_url` 自动推导）。
 - `VENDOR_PUBLIC_URL` 默认是 `https://mark.tmpchunke.com`，采集后台“进入标注平台”使用该地址；如更换域名，应同时修改环境变量并重启后端。
@@ -673,7 +673,7 @@ server {
 }
 ```
 
-修改后执行 `nginx -t` 再 reload。验收时同时检查：`https://mark.tmpchunke.com/login` 返回供应商登录页，`https://label.tmpchunke.com/` 仍返回“春科数据标注平台”，避免一次发布影响另一套前端。
+修改后执行 `nginx -t` 再 reload。验收时同时检查：`https://mark.tmpchunke.com/login` 返回供应商登录页，`https://label.chunkeai.com/` 仍返回“春科数据标注平台”，避免一次发布影响另一套前端。
 
 ### 6.7 首次上线检查
 

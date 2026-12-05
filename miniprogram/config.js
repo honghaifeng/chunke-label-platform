@@ -1,5 +1,5 @@
 module.exports = {
-  apiBaseUrl: 'https://label.tmpchunke.com',
+  apiBaseUrl: 'https://label.chunkeai.com',
   showDemoAccount: true,
   sampleRate: 16000,
   maxDurationSeconds: 60,
