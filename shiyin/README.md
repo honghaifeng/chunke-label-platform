@@ -11,6 +11,15 @@
 - M0 实验页：`/lab`、`/lab/results`
 - 首次启动会创建管理员 `admin`，初始密码打印在服务日志里（或用环境变量 `ADMIN_PASSWORD` 指定），首次登录必须修改。
 
+## 和标注平台的关系（2026-12 迁入 chunke-label-platform）
+
+- 拾音放在标注平台仓库的 `shiyin/` 下，用 Node 自带的 `node:sqlite` 直接读写平台的 `data/chunke.db`：拾音自己的表都以 `sy_` 开头；账号就是平台的 `users`（拾音特有的角色、手机号、籍贯等在 `sy_user_profiles`，查询用视图 `sy_users`），操作日志写平台的 `audit_log`（action 前缀 `shiyin.`）。密码格式和平台一致，同一账号两边通用；拾音自己注册的兼职在平台里 `status = shiyin`，不能登录平台。
+- 首次启动时如果平台里已有 `ADMIN_USERNAME`（默认 admin）这个账号，直接把它设为拾音管理员，不另建号、不改密码。
+- 任务包审核通过后，录音自动推到标注平台：一个批次 = 平台项目 `SHIYIN-BATCH-{批次id}`，一个任务包 = 一个交付批次，一条录音 = 一条待标注任务（预标注是转写和有效发声段）。平台表或新列不存在时先不推，之后在批次详情页“补推”。
+- 也可以照旧“按批次导出语音包”，在标注平台 mark 的“标注数据管理 → 导入拾音语音包”上传；标注、质检完成后在 mark “交付工作台 → 导出千城交付包”按千城格式出包（见仓库根 README）。
+- 相关环境变量：`SHIYIN_DB`（数据库文件，默认 `../data/chunke.db`）、`DATA_DIR`（录音和导出包，默认 `../data/shiyin`）、`LABEL_URL`（后台“去标注平台”跳转地址）、`LABEL_OWNER`（推送时的项目负责人账号）。平台侧用 `SHIYIN_FILES_DIR` 指到拾音的 `files/` 目录，`/media/{录音id}.wav` 才能找到录音。
+- 154 上现在跑的还是迁移前的独立版本（PGlite + 自己的账号表），换成本版本前要先做数据迁移和 docker-compose 的数据库挂载（容器里要能访问平台的 chunke.db）。
+
 ## 目录
 
 ```
@@ -34,7 +43,7 @@ npm.cmd run typecheck
 开两个终端：
 
 ```powershell
-npm.cmd run dev:server       # 接口，http://localhost:8080；数据库默认用 PGlite（data/pglite），设 DATABASE_URL 则用 PostgreSQL
+npm.cmd run dev:server       # 接口，http://localhost:8080；数据库是标注平台的 data/chunke.db（SHIYIN_DB 可改），录音在 data/shiyin/（DATA_DIR 可改）
 ```
 
 ```powershell

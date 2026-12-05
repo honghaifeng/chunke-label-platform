@@ -14,7 +14,7 @@ from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Upload
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import advanced, ai_api, auth, collection, collection_imports, db, editing, enterprise, extras, flow, ops, payments, prelabel, serviceops, vendor, workbench
+from . import advanced, ai_api, auth, collection, collection_imports, db, editing, enterprise, extras, flow, ops, payments, prelabel, serviceops, shiyin_qiancheng, vendor, workbench
 
 BASE_DIR = db.BASE_DIR
 STATIC_DIR = os.path.join(BASE_DIR, "app", "static")
@@ -34,6 +34,7 @@ app.include_router(collection_imports.router)
 app.include_router(collection_imports.release_router)
 app.include_router(collection_imports.batch_router)
 app.include_router(payments.router)
+app.include_router(shiyin_qiancheng.router)
 
 
 @app.middleware("http")
@@ -77,6 +78,7 @@ def _startup() -> None:
     collection.init_schema()
     collection_imports.init_schema()
     payments.init_schema()
+    shiyin_qiancheng.init_schema()
 
 
 def me(request: Request) -> dict:

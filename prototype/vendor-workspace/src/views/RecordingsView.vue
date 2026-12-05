@@ -6,6 +6,7 @@ import { loadProjectTasks } from '@/api/sync'
 import { useSession } from '@/stores/session'
 import { toast } from '@/composables/toast'
 import Icon from '@/components/Icon.vue'
+import ShiyinImportModal from '@/components/ShiyinImportModal.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -17,6 +18,7 @@ const q = ref('')
 const from = ref('')
 const to = ref('')
 const page = ref(1)
+const showShiyin = ref(false)
 
 function mmss(sec: number) {
   const m = Math.floor(sec / 60)
@@ -92,6 +94,7 @@ function exportCsv() {
       <span class="sub">管理标注数据文件的上传、VAD 切片与质量检测</span>
       <div class="head-actions">
         <button class="btn" @click="router.push(`/vendor/project/${pid}`)">返回</button>
+        <button class="btn" @click="showShiyin = true">导入拾音语音包</button>
         <button class="btn primary upload-btn" @click="router.push(`/vendor/project/${pid}/recordings/folder-upload`)">
           上传录音<Icon name="chevronDown" :size="12" color="#fff" />
         </button>
@@ -191,6 +194,7 @@ function exportCsv() {
         <button class="page-btn" disabled>下一页</button>
       </div>
     </div>
+    <ShiyinImportModal v-if="showShiyin" :pid="pid" @close="showShiyin = false" @done="loadProjectTasks(pid)" />
   </div>
 </template>
 

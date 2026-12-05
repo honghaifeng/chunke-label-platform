@@ -194,6 +194,7 @@ def list_jobs(kind: str = "", status: str = "", limit: int = 50, user: dict = De
         it["kind_label"] = {
             "audio_denoise": "语音降噪", "video_frames": "视频抽帧", "video_compress": "视频转码",
             "dataset_export": "数据集导出", "dataset_sync": "数据集同步", "import_urls": "URL 导入",
+            "qiancheng_export": "千城交付包",
         }.get(it["kind"], it["kind"])
     return {"jobs": items}
 
