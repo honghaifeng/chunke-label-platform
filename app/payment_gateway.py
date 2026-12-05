@@ -39,14 +39,14 @@ def config() -> dict:
         "certDir": env("WECHAT_PAY_V3_CERT_DIR", "/root/1401720202_20260314_cert"),
         "notifyUrl": env("XR_PAY_NOTIFY_URL", "https://www.pianai.love/xrpay/api/payment/wechat/notify"),
         "gatewayToken": env("XR_PAY_GATEWAY_TOKEN"),
-        "collectionNotifyUrl": env("XR_COLLECTION_NOTIFY_URL", "https://label.tmpchunke.com/api/collection/payments/wechat/notify"),
+        "collectionNotifyUrl": env("XR_COLLECTION_NOTIFY_URL", "https://label.chunkeai.com/api/collection/payments/wechat/notify"),
         "publicKeyPath": env("XR_WECHAT_PUBLIC_KEY_PATH", "/opt/xr-payment-gateway/pub_key.pem"),
         "virtualOfferId": env("XR_VIRTUAL_OFFER_ID"),
         "virtualAppKey": env("XR_VIRTUAL_APP_KEY"),
         "virtualSandboxAppKey": env("XR_VIRTUAL_SANDBOX_APP_KEY"),
         "virtualNotifyToken": env("XR_VIRTUAL_NOTIFY_TOKEN"),
         "virtualAesKey": env("XR_VIRTUAL_ENCODING_AES_KEY"),
-        "virtualNotifyUrl": env("XR_VIRTUAL_NOTIFY_URL", "https://label.tmpchunke.com/api/collection/payments/virtual/notify"),
+        "virtualNotifyUrl": env("XR_VIRTUAL_NOTIFY_URL", "https://label.chunkeai.com/api/collection/payments/virtual/notify"),
     }
 
 

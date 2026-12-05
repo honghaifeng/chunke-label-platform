@@ -44,17 +44,16 @@
     <view>资料保存后由项目负责人审核，认证通过即可上传正式录音。</view>
   </view>
 
-  <view class="section-title">当前定位 <text class="minor">仅用于匹配地区任务</text></view>
+  <view class="section-title">采集签到记录 <text class="minor">在录音任务内完成签到</text></view>
   <view class="location-card card">
     <view class="location-main">
-      <view class="location-symbol">⌖</view>
+      <view class="location-symbol">✓</view>
       <view class="location-copy">
-        <view class="location-title">{{locationText || '尚未记录当前位置'}}</view>
-        <view class="location-meta">{{locationUpdatedAt || '不会改变籍贯与长期居住地'}}</view>
+        <view class="location-title">{{locationText || '尚无现场采集签到记录'}}</view>
+        <view class="location-meta">{{locationUpdatedAt || '进入录音任务后，可主动完成现场签到'}}</view>
       </view>
-      <button class="location-button" loading="{{locationLoading}}" disabled="{{locationLoading}}" bindtap="getLocation">{{profile.location ? '更新' : '定位'}}</button>
     </view>
-    <view class="location-note">仅保存本次定位的经纬度、精度和时间，不进行后台持续定位。</view>
+    <view class="location-note">签到仅获取一次当前位置，作为现场作业打卡与录音采集凭证，不进行后台持续定位。</view>
   </view>
 
   <view class="section-title">发音人资料 <text class="minor">标 * 为公开任务必填</text></view>

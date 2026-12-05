@@ -13,10 +13,13 @@ Page({
     localRecording: null,
     uploadResult: null,
     playing: false,
-    showStandard: false,
+    showStandard: true,
     hasUploadedBefore: false,
     assignment: null,
-    nextTaskId: null
+    nextTaskId: null,
+    checkIn: null,
+    checkInLoading: false,
+    checkInCached: false
   },
 
   onLoad(options) {
@@ -67,7 +70,8 @@ Page({
           fileSize: saved.fileSize,
           sizeText: fileSize(saved.fileSize),
           duration: seconds,
-          createdAt: Date.now()
+          createdAt: Date.now(),
+          checkIn: this.data.checkIn
         }
         this.setData({
           phase: 'recorded',
@@ -135,10 +139,50 @@ Page({
     this.timer = null
   },
 
+  _checkInStorageKey(assignmentId) {
+    return `collection_checkin_${assignmentId || 'single'}_${this.taskId || 0}`
+  },
+
+  _readCachedCheckIn(assignmentId) {
+    if (!assignmentId) return null
+    try {
+      const cached = wx.getStorageSync(this._checkInStorageKey(assignmentId))
+      if (!cached || !cached.timestamp) return null
+      // 缓存有效期 8 小时，超过则认为失效
+      if (Date.now() - cached.timestamp > 8 * 60 * 60 * 1000) {
+        wx.removeStorageSync(this._checkInStorageKey(assignmentId))
+        return null
+      }
+      return cached.checkIn
+    } catch (e) {
+      return null
+    }
+  },
+
+  _saveCachedCheckIn(assignmentId, checkIn) {
+    if (!assignmentId || !checkIn) return
+    try {
+      wx.setStorageSync(this._checkInStorageKey(assignmentId), {
+        checkIn,
+        timestamp: Date.now()
+      })
+    } catch (e) {}
+  },
+
   async loadTask() {
     try {
       const result = await request(`/api/collection/tasks/${this.taskId}`)
       const pending = (wx.getStorageSync('pendingUploads') || []).slice().reverse().find(item => item.taskId === this.taskId)
+      const assignmentId = result.task.assignmentId || null
+      let checkIn = pending && pending.checkIn ? pending.checkIn : null
+      let checkInCached = false
+      if (!checkIn && assignmentId) {
+        const cached = this._readCachedCheckIn(assignmentId)
+        if (cached) {
+          checkIn = cached
+          checkInCached = true
+        }
+      }
       this.setData({
         task: result.task,
         uploadResult: result.task.recording,
@@ -146,9 +190,12 @@ Page({
         phase: pending ? 'recorded' : 'idle',
         seconds: pending ? pending.duration : 0,
         timeText: pending ? clock(pending.duration) : '00:00',
-        hasUploadedBefore: Boolean(pending && pending.uploadFailed)
+        hasUploadedBefore: Boolean(pending && pending.uploadFailed),
+        checkIn,
+        checkInCached,
+        assignmentId
       })
-      if (result.task.assignmentId) await this.loadAssignment(result.task.assignmentId)
+      if (assignmentId) await this.loadAssignment(assignmentId)
     } catch (error) {
       wx.showToast({ title: error.message, icon: 'none' })
     }
@@ -165,8 +212,55 @@ Page({
     this.setData({ assignment, nextTaskId: next ? next.id : null })
   },
 
+  async checkInLocation() {
+    if (this.data.checkInLoading || !this.data.task) return
+    this.setData({ checkInLoading: true })
+    try {
+      const location = await new Promise((resolve, reject) => {
+        wx.getLocation({ type: 'wgs84', success: resolve, fail: reject })
+      })
+      const result = await request('/api/collection/profile/location', {
+        method: 'POST',
+        data: {
+          task_id: this.taskId,
+          latitude: location.latitude,
+          longitude: location.longitude,
+          accuracy: location.accuracy || 0
+        }
+      })
+      const saved = result.profile && result.profile.location
+      const checkIn = {
+        latitude: Number(location.latitude).toFixed(6),
+        longitude: Number(location.longitude).toFixed(6),
+        accuracy: location.accuracy || 0,
+        checkedAt: saved && saved.updatedAt ? saved.updatedAt : '刚刚'
+      }
+      this.setData({ checkIn, checkInCached: false })
+      if (this.data.assignmentId) {
+        this._saveCachedCheckIn(this.data.assignmentId, checkIn)
+      }
+      wx.showToast({ title: '现场签到已完成', icon: 'success' })
+    } catch (error) {
+      const message = error.errMsg || error.message || '签到失败'
+      const denied = /auth|permission|deny/i.test(message)
+      wx.showModal({
+        title: denied ? '需要位置权限' : '现场签到未完成',
+        content: denied ? '现场采集签到需要获取一次当前位置，请在设置中允许后返回重试。' : message,
+        confirmText: denied ? '去设置' : '知道了',
+        showCancel: denied,
+        success: result => { if (denied && result.confirm) wx.openSetting() }
+      })
+    } finally {
+      this.setData({ checkInLoading: false })
+    }
+  },
+
   startRecording() {
     if (!this.data.task || !['pending', 'rejected'].includes(this.data.task.status)) return
+    if (!this.data.checkIn) {
+      wx.showModal({ title: '请先现场签到', content: '到达采集点后完成现场采集签到，再开始录音。', showCancel: false })
+      return
+    }
     this.localId = `rec_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`
     this.setData({ phase: 'starting', localRecording: null, uploadResult: null, playing: false })
     try {
@@ -277,7 +371,8 @@ Page({
             wechatVersion: system.version,
             sdkVersion: system.SDKVersion,
             sampleRate: config.sampleRate,
-            format: 'PCM'
+            format: 'PCM',
+            collectionCheckIn: recording.checkIn || this.data.checkIn || null
           })
         }
       })

@@ -16,7 +16,7 @@
     <view class="script-label"><text>“</text> 请用家乡方言自然表达</view>
     <view class="script-text">{{task.promptText}}</view>
     <view wx:if="{{task.standardizedText}}" class="standard-block" bindtap="toggleStandard">
-      <view class="standard-heading">普通话语义参考 <text>{{showStandard ? '收起 −' : '展开 ＋'}}</text></view>
+      <view class="standard-heading">普通话参考（语义对照） <text>{{showStandard ? '收起 −' : '展开 ＋'}}</text></view>
       <view wx:if="{{showStandard}}" class="standard-text">{{task.standardizedText}}</view>
     </view>
   </view>
@@ -40,6 +40,18 @@
     <view class="qc-copy"><view class="qc-title">录音已送达，正在质检</view><view class="qc-note">通过后会自动计入有效乡音时长</view></view>
   </view>
 
+  <view wx:if="{{task.status === 'pending' || task.status === 'rejected'}}" class="checkin-card {{checkIn ? 'is-checked' : ''}}">
+    <view class="checkin-main">
+      <view class="checkin-symbol">{{checkIn ? '✓' : '⌖'}}</view>
+      <view class="checkin-copy">
+        <view class="checkin-title">{{checkIn ? (checkInCached ? '本批次已签到，继续录制无需重复签到' : '现场采集签到已完成') : '到达采集点后，请先现场签到'}}</view>
+        <view class="checkin-meta">{{checkIn ? checkIn.latitude + ', ' + checkIn.longitude + ' · ' + checkIn.checkedAt : '签到完成后方可开始录音'}}</view>
+      </view>
+      <button class="checkin-button" loading="{{checkInLoading}}" disabled="{{checkInLoading}}" bindtap="checkInLocation">{{checkIn ? '重新签到' : '现场采集签到'}}</button>
+    </view>
+    <view class="checkin-note">仅在主动签到时获取一次当前位置，作为本次录音的现场作业打卡与采集凭证，不持续定位。</view>
+  </view>
+
   <view class="studio {{phase === 'recording' ? 'is-recording' : ''}}">
     <view class="studio-status"><text></text>{{phase === 'recording' ? '正在聆听你的乡音' : phase === 'recorded' ? '录音已保存在本机' : phase === 'processing' ? '正在保存原始音频' : phase === 'uploading' ? '正在安全上传' : '录音准备就绪'}}</view>
     <view class="timer">{{timeText}}<text class="timer-limit"> / 01:00</text></view>
@@ -49,10 +61,10 @@
     </view>
 
     <view wx:if="{{phase === 'idle' && (task.status === 'pending' || task.status === 'rejected')}}" class="record-control">
-      <view class="record-ring" bindtap="startRecording">
+      <view class="record-ring {{checkIn ? '' : 'awaiting-checkin'}}" bindtap="startRecording">
         <view class="record-dot"></view>
       </view>
-      <view class="control-caption">轻触圆形按钮开始录音</view>
+      <view class="control-caption">{{checkIn ? '轻触圆形按钮开始录音' : '完成现场签到后即可录音'}}</view>
     </view>
 
     <view wx:if="{{phase === 'recording'}}" class="record-control">
