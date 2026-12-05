@@ -15,6 +15,7 @@ interface Pkg {
   regionId: number; province: string; city: string; county: string; dialect: string;
   workerId: number | null; workerName: string | null; orgName: string | null; recorded: number; forced: number; durationSec: number;
 }
+interface Loose { id: number; seq: number; regionId: number; textDialect: string; textMandarin: string; province: string; city: string; county: string }
 interface ExportPreview { totals: { audio: number; durationSec: number; voiceSec: number; bytes: number; forced: number; skippedForced: number }; counties: Array<{ name: string; area: string; audio: number; durationSec: number; forced: number }> }
 interface ExportRow { id: number; status: string; createdAt: string; audioCount: number; bytes: number; progress: number; error: string | null; createdBy: string; batchId: number | null; options: { onlyNew?: boolean } }
 
@@ -24,6 +25,8 @@ const now = useNow();
 const id = Number(route.params.id);
 const batch = ref<Batch | null>(null);
 const pkgs = ref<Pkg[]>([]);
+/** 未分包的句子（从任务包里移出来的） */
+const loose = ref<Loose[]>([]);
 const error = ref('');
 const countyFilter = ref('');
 const statusFilter = ref('');
@@ -32,9 +35,11 @@ const BATCH_STATUS = { draft: ['未发布', ''], published: ['已发布', 'ok'],
 
 async function load() {
   try {
-    const d = await get<{ batch: Batch; packages: Pkg[] }>(`/api/batches/${id}`);
+    const d = await get<{ batch: Batch; packages: Pkg[]; unassigned: Loose[] }>(`/api/batches/${id}`);
     batch.value = d.batch;
     pkgs.value = d.packages;
+    loose.value = d.unassigned ?? [];
+    loosePicked.value = new Set([...loosePicked.value].filter((x) => loose.value.some((l) => l.id === x)));
   } catch (err) {
     error.value = (err as Error).message;
   }
@@ -134,6 +139,51 @@ async function approvePicked() {
   }
 }
 
+// ---------- 调整任务包：拆分、未分包的句子 ----------
+async function splitPkg(p: Pkg) {
+  const n = prompt(`${p.county} 第 ${p.seq} 包有 ${p.size} 句，按每包几句拆分？（按顺序，前面的留在本包，其余依次建新包）`, String(Math.ceil(p.size / 2)));
+  if (!n) return;
+  try {
+    const r = await post<{ created: number }>(`/api/batches/packages/${p.id}/split`, { size: Number(n) });
+    await load();
+    alert(`已拆分，新建了 ${r.created} 个任务包`);
+  } catch (err) {
+    alert((err as Error).message);
+  }
+}
+const loosePicked = ref(new Set<number>());
+const looseTo = ref('new');
+/** 选中的未分包句子所在区县（只能放进同一区县的包） */
+const looseRegion = computed(() => {
+  const r = new Set(loose.value.filter((l) => loosePicked.value.has(l.id)).map((l) => l.regionId));
+  return r.size === 1 ? [...r][0] : null;
+});
+const looseTargets = computed(() => pkgs.value.filter((p) => p.status === 'open' && p.regionId === looseRegion.value));
+const looseGroups = computed(() => [...new Map(loose.value.map((l) => [l.regionId, `${l.city || l.province} · ${l.county}`])).entries()]
+  .map(([rid, name]) => ({ rid, name, items: loose.value.filter((l) => l.regionId === rid) })));
+function pickLoose(lid: number) {
+  const s = new Set(loosePicked.value);
+  if (s.has(lid)) s.delete(lid);
+  else s.add(lid);
+  loosePicked.value = s;
+}
+function pickLooseGroup(rid: number, on: boolean) {
+  const s = new Set([...loosePicked.value].filter((x) => loose.value.find((l) => l.id === x)?.regionId === rid));
+  for (const l of loose.value) if (l.regionId === rid) on ? s.add(l.id) : s.delete(l.id);
+  loosePicked.value = s;
+}
+async function placeLoose() {
+  if (looseRegion.value === null) return alert('请勾选同一个区县的句子');
+  const to = looseTo.value === 'new' || !looseTargets.value.some((p) => String(p.id) === looseTo.value) ? 'new' : Number(looseTo.value);
+  try {
+    await post(`/api/batches/${id}/sentences/move`, { sentenceIds: [...loosePicked.value], to });
+    loosePicked.value = new Set();
+    await load();
+  } catch (err) {
+    alert((err as Error).message);
+  }
+}
+
 // ---------- 导出语音包 ----------
 const exp = reactive({ onlyNew: true, includeForced: true, reviewedOnly: true, timing: 'voice' as 'voice' | 'file' });
 const expPreview = ref<ExportPreview | null>(null);
@@ -193,7 +243,7 @@ const mb = (b: number) => (b > 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${(b / 1e6)
       <div class="stat"><div class="label">任务包 待领 / 录制中</div><div class="value">{{ stats.open }} / {{ stats.claimed }}</div></div>
       <div class="stat clickable" :class="{ hot: stats.submitted }" @click="statusFilter = 'submitted'"><div class="label">待审核</div><div class="value">{{ stats.submitted }}<small>包</small></div></div>
       <div class="stat"><div class="label">已通过</div><div class="value ok">{{ stats.approved }}<small>/ {{ pkgs.length }} 包</small></div></div>
-      <div class="stat"><div class="label">录制进度</div><div class="value">{{ stats.recorded }}<small>/ {{ stats.sentences }} 句</small></div></div>
+      <div class="stat"><div class="label">录制进度</div><div class="value">{{ stats.recorded }}<small>/ {{ stats.sentences }} 句</small></div><div v-if="loose.length" class="small warn">另有 {{ loose.length }} 句未分包</div></div>
       <div class="stat"><div class="label">强制提交</div><div class="value">{{ stats.forced }}<small>句</small></div></div>
       <div class="stat"><div class="label">录音时长</div><div class="value">{{ fmtHours(stats.duration) }}</div></div>
       <div class="stat"><div class="label">参与兼职</div><div class="value">{{ stats.workers.size }}<small>人</small></div></div>
@@ -235,7 +285,7 @@ const mb = (b: number) => (b > 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${(b / 1e6)
                 <div v-if="p.returnedCount || p.lostClaims" class="small muted">{{ [p.returnedCount ? `退回 ${p.returnedCount} 次` : '', p.lostClaims ? `释放 ${p.lostClaims} 次` : ''].filter(Boolean).join(' · ') }}</div>
               </td>
               <td>{{ p.workerName ?? '—' }}<div v-if="p.orgName" class="small muted">{{ p.orgName }}</div></td>
-              <td style="min-width: 140px"><div class="row"><div class="progress grow"><div :style="{ width: `${(p.recorded / p.size) * 100}%` }" /></div><span class="small">{{ p.recorded }}/{{ p.size }}</span></div></td>
+              <td style="min-width: 140px"><div class="row"><div class="progress grow"><div :style="{ width: `${p.size ? (p.recorded / p.size) * 100 : 0}%` }" /></div><span class="small">{{ p.recorded }}/{{ p.size }}</span></div></td>
               <td :class="p.forced ? 'warn' : 'muted'">{{ p.forced || '—' }}</td>
               <td>{{ p.durationSec ? fmtHours(p.durationSec) : '—' }}</td>
               <td class="small">
@@ -243,13 +293,44 @@ const mb = (b: number) => (b > 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${(b / 1e6)
                 <template v-else-if="p.status === 'submitted'"><span class="muted">提交于 {{ fmtTime(p.submittedAt) }}</span></template>
                 <template v-else-if="p.status === 'approved'"><span class="muted">通过于 {{ fmtTime(p.reviewedAt) }}</span></template>
               </td>
-              <td><button class="btn sm" :class="{ primary: p.status === 'submitted' }" @click.stop="drawerId = p.id">{{ p.status === 'submitted' ? '审核' : '查看' }}</button></td>
+              <td class="nowrap">
+                <button v-if="p.status === 'open' && p.size > 1" class="btn sm" title="按每包 N 句拆成几个包" @click.stop="splitPkg(p)">拆分</button>
+                <button class="btn sm" :class="{ primary: p.status === 'submitted' }" @click.stop="drawerId = p.id">{{ p.status === 'submitted' ? '审核' : p.status === 'open' ? '调整' : '查看' }}</button>
+              </td>
             </tr>
             <tr v-if="!shown.length"><td colspan="10" class="empty">没有符合条件的任务包</td></tr>
           </tbody>
         </table>
       </div>
       <Pager v-if="shown.length > PAGE" v-model:page="page" :size="PAGE" :total="shown.length" />
+    </div>
+
+    <div v-if="loose.length" class="panel">
+      <div class="panel-head">
+        <b>未分包的句子（{{ loose.length }} 句）</b>
+        <div class="row">
+          <span class="small">已选 {{ loosePicked.size }} 句，放进</span>
+          <select v-model="looseTo" class="input" style="width: auto; height: 30px; margin: 0" :disabled="looseRegion === null">
+            <option value="new">新建任务包</option>
+            <option v-for="p in looseTargets" :key="p.id" :value="String(p.id)">第 {{ p.seq }} 包（{{ p.size }} 句）</option>
+          </select>
+          <button class="btn sm primary" :disabled="looseRegion === null" @click="placeLoose">确定</button>
+        </div>
+      </div>
+      <div class="panel-body">
+        <p class="small muted" style="margin-top: 0">从任务包里移出来的句子在这里，兼职看不到。勾选同一个区县的句子，放进已有的任务包（还没人领的）或新建一个任务包。</p>
+        <div v-for="g in looseGroups" :key="g.rid" style="margin-bottom: 10px">
+          <label class="row small"><input type="checkbox" :checked="g.items.every((l) => loosePicked.has(l.id))" @change="pickLooseGroup(g.rid, ($event.target as HTMLInputElement).checked)" /> <b>{{ g.name }}</b>（{{ g.items.length }} 句）</label>
+          <table class="grid">
+            <tbody>
+              <tr v-for="l in g.items" :key="l.id" class="clickable" :class="{ picked: loosePicked.has(l.id) }" @click="pickLoose(l.id)">
+                <td style="width: 28px"><input type="checkbox" :checked="loosePicked.has(l.id)" @click.stop @change="pickLoose(l.id)" /></td>
+                <td>{{ l.textDialect }}<div class="small muted">{{ l.textMandarin }}</div></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
     </div>
 
     <div class="panel">
@@ -298,18 +379,20 @@ const mb = (b: number) => (b > 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${(b / 1e6)
       </div>
     </div>
 
-    <PackageDrawer v-if="drawerId" :key="drawerId" :pkg-id="drawerId" :next-id="nextOf(drawerId)" @close="drawerId = null" @changed="load(); loadExportPreview()" @open="drawerId = $event" />
+    <PackageDrawer v-if="drawerId" :key="drawerId" :pkg-id="drawerId" :next-id="nextOf(drawerId)" :targets="pkgs" @close="drawerId = null" @changed="load(); loadExportPreview()" @open="drawerId = $event" />
   </div>
 </template>
 
 <style scoped>
-.label-bar { display: flex; align-items: center; gap: 8px; }
-.label-bar .grow { flex: 1; }
-.warn-text { color: var(--warn, #d97706); }
 .back { display: inline-flex; align-items: center; gap: 2px; margin-bottom: 6px; }
 h1 .tag { vertical-align: middle; margin-left: 6px; }
 .stat.clickable { cursor: pointer; }
 .stat.hot { border-color: #fcd34d; background: var(--amber-weak); }
 .stat.hot .value { color: var(--amber); }
 .stat .value.ok { color: var(--green); }
+.label-bar { display: flex; align-items: center; gap: 8px; }
+.label-bar .grow { flex: 1; }
+.warn-text { color: var(--warn, #d97706); }
+.nowrap { white-space: nowrap; }
+tr.picked td { background: var(--accent-weak); }
 </style>

@@ -4,6 +4,7 @@
 import { Router } from 'express';
 import multer from 'multer';
 import type { AppCtx } from '../app';
+import type { Queryable } from '../db';
 import { audit } from '../audit';
 import { requireUser } from '../auth/session';
 import { expandUploads, PackageError, parseAliPackage, splitPackages, type PackagePlan } from '../import/aliPackage';
@@ -13,6 +14,7 @@ import { planBatchExport, type BatchExportOptions } from '../export/batchAudio';
 import path from 'node:path';
 import { approvePackage, expireOverdue, reopenPackage, returnPackage } from '../packageLife';
 import { labelStatus, syncPackageToLabel } from '../labelBridge';
+import { deletePackage, EditError, moveSentences, splitPackage } from '../packageEdit';
 import { LocalStore } from '../storage';
 import { loadRegions, matchRegions } from '../regionMatch';
 
@@ -198,8 +200,47 @@ export function batchesRouter(ctx: AppCtx) {
         where p.batch_id = $1 order by g.province_py, g.city_py, g.county_py, p.seq`,
       [id],
     );
-    res.json({ batch, packages: pkgs.rows });
+    // 未分包的句子：管理员从任务包里移出来的，等着放进别的包
+    const unassigned = await ctx.db.query(
+      `select s.id, s.seq, s.region_id as "regionId", s.text_dialect as "textDialect", s.text_mandarin as "textMandarin", g.city, g.province, g.county
+         from sy_sentences s join sy_regions g on g.id = s.region_id
+        where s.batch_id = $1 and s.package_id is null order by g.province_py, g.city_py, g.county_py, s.seq`,
+      [id],
+    );
+    res.json({ batch, packages: pkgs.rows, unassigned: unassigned.rows });
   });
+
+  // ---------- 任务包编辑：移动句子、新建 / 拆分 / 删除任务包（只能动还没人领的包） ----------
+  type Req = import('express').Request;
+  type Res = import('express').Response;
+  const edit = (action: string, fn: (q: Queryable, req: Req) => Promise<Record<string, unknown>>) => async (req: Req, res: Res) => {
+    try {
+      const out = await ctx.db.tx((q) => fn(q, req));
+      await audit(ctx.db, req.user!.id, action, String(req.params.id ?? req.params.pid), { ...req.body, ...out });
+      res.json(out);
+    } catch (err) {
+      if (err instanceof EditError) return res.status(err.status).json({ error: err.message });
+      throw err;
+    }
+  };
+  const idList = (v: unknown) => (Array.isArray(v) ? v.map(Number).filter(Number.isInteger) : []);
+
+  /** 移动句子：to = 任务包 id / 'new'（用这些句子新建一个包）/ null（移出到未分包） */
+  r.post('/:id/sentences/move', edit('package_move_sentences', async (q, req) => {
+    const raw = req.body?.to;
+    const to: number | 'new' | null = raw === 'new' ? 'new' : raw === null || raw === undefined || raw === '' ? null : Number(raw);
+    if (typeof to === 'number' && !Number.isInteger(to)) throw new EditError('目标任务包不正确', 400);
+    return { packageId: await moveSentences(q, Number(req.params.id), idList(req.body?.sentenceIds), to) };
+  }));
+
+  /** 拆分任务包：按每包 size 句拆成几个包 */
+  r.post('/packages/:pid/split', edit('package_split', async (q, req) => ({ created: await splitPackage(q, Number(req.params.pid), Number(req.body?.size)) })));
+
+  /** 删除任务包：句子回到未分包 */
+  r.delete('/packages/:pid', edit('package_delete', async (q, req) => {
+    await deletePackage(q, Number(req.params.pid));
+    return { ok: true };
+  }));
 
   r.patch('/:id', async (req, res) => {
     const id = Number(req.params.id);
@@ -242,7 +283,7 @@ export function batchesRouter(ctx: AppCtx) {
   r.get('/packages/:pid', async (req, res) => {
     const pid = Number(req.params.pid);
     const pkg = (await ctx.db.query(
-      `select p.id, p.seq, p.size, p.status, p.batch_id as "batchId", g.province, g.city, g.county, u.display_name as "workerName",
+      `select p.id, p.seq, p.size, p.status, p.batch_id as "batchId", p.region_id as "regionId", g.province, g.city, g.county, u.display_name as "workerName",
               p.claimed_at as "claimedAt", p.deadline_at as "deadlineAt", p.submitted_at as "submittedAt", p.reviewed_at as "reviewedAt",
               p.review_note as "reviewNote", p.returned_count as "returnedCount", r.display_name as "reviewerName"
          from sy_packages p join sy_regions g on g.id = p.region_id left join sy_users u on u.id = p.claimed_by left join sy_users r on r.id = p.reviewed_by

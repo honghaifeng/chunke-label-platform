@@ -111,7 +111,7 @@ export function workerRouter(ctx: AppCtx) {
     const available = regionIds.length
       ? await ctx.db.query(
         `select ${PKG_COLS} from sy_packages p join sy_batches b on b.id = p.batch_id join sy_regions g on g.id = p.region_id
-          where p.status = 'open' and b.status = 'published' and p.region_id in (select value from json_each($1))
+          where p.status = 'open' and p.size > 0 and b.status = 'published' and p.region_id in (select value from json_each($1))
           order by b.id, p.seq limit 50`, [regionIds],
       )
       : { rows: [] };
@@ -138,7 +138,7 @@ export function workerRouter(ctx: AppCtx) {
       const pkg = (await q.query<{ region_id: number }>(
         `update sy_packages as p set status = 'claimed', claimed_by = $2, claimed_at = now(), deadline_at = ts_add(now(), $4 * 3600),
                 review_note = null, returned_count = 0
-          where p.id = $1 and p.status = 'open' and p.region_id in (select value from json_each($3))
+          where p.id = $1 and p.status = 'open' and p.size > 0 and p.region_id in (select value from json_each($3))
             and exists (select 1 from sy_batches b where b.id = p.batch_id and b.status = 'published')
           returning region_id`,
         [id, req.user!.id, regionIds, ctx.config.packageHours],
