@@ -6,8 +6,11 @@
 import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import { del, get, post, recordingAudioUrl } from '../lib/api';
 import { useNow } from '../lib/now';
+import { toast } from '../lib/toast';
 import { CLAIM_OUTCOME, fmtDateTime, fmtHours, fmtLeft, leftUrgent, PACKAGE_STATUS } from '../lib/types';
+import ConfirmDialog from './ConfirmDialog.vue';
 import Icon from './Icon.vue';
+import SplitDialog from './SplitDialog.vue';
 
 interface Pkg {
   id: number; seq: number; size: number; status: string; batchId: number; regionId: number; province: string; city: string; county: string; workerName: string | null;
@@ -34,7 +37,8 @@ const playing = ref<string | null>(null);
 const marked = ref(new Set<number>());
 const note = ref('');
 const busy = ref(false);
-const msg = ref('');
+/** 审核通过后提示“审核下一个” */
+const showNext = ref(false);
 
 async function load() {
   let d: { package: Pkg; items: Item[]; claims: Claim[] };
@@ -53,43 +57,71 @@ async function load() {
 }
 onMounted(load);
 
+async function act(fn: () => Promise<unknown>, ok?: string): Promise<boolean> {
+  busy.value = true;
+  showNext.value = false;
+  try {
+    await fn();
+    emit('changed');
+    await load();
+    if (ok) toast(ok);
+    return true;
+  } catch (err) {
+    toast((err as Error).message, 'bad');
+    return false;
+  } finally {
+    busy.value = false;
+  }
+}
+
+// ---------- 确认弹窗（替代浏览器 confirm / prompt） ----------
+interface Ask { title: string; message: string; okText?: string; danger?: boolean; hours?: boolean; run: () => Promise<unknown> }
+const ask = ref<Ask | null>(null);
+const hours = ref(12);
+async function runAsk() {
+  const a = ask.value;
+  if (!a) return;
+  await a.run();
+  ask.value = null;
+}
+
 const reviewing = computed(() => pkg.value?.status === 'submitted');
 // ---------- 调整任务包（还没人领的包） ----------
 const editable = computed(() => !!props.targets && pkg.value?.status === 'open');
 const moveTo = ref<string>('new');
 const moveOptions = computed(() => (props.targets ?? []).filter((t) => t.id !== props.pkgId && t.regionId === pkg.value?.regionId && t.status === 'open'));
+const splitting = ref(false);
 function pickAllItems(on: boolean) {
   marked.value = new Set(on ? items.value.map((i) => i.id) : []);
 }
 function moveSelected() {
-  if (!marked.value.size) {
-    msg.value = '请先勾选要移动的句子';
-    return;
-  }
-  const to = moveTo.value === 'new' ? 'new' : moveTo.value === '' ? null : Number(moveTo.value);
-  const all = marked.value.size === items.value.length;
-  const where = to === 'new' ? '新建的任务包' : to === null ? '未分包（之后可以再放进别的包）' : `第 ${moveOptions.value.find((t) => t.id === to)?.seq} 包`;
-  if (!confirm(`把勾选的 ${marked.value.size} 句移到${where}？${all ? '移完这个包就空了，会自动删除。' : ''}`)) return;
-  void act(() => post(`/api/batches/${pkg.value!.batchId}/sentences/move`, { sentenceIds: [...marked.value], to }), `已移动 ${marked.value.size} 句`);
-}
-function split() {
-  const n = prompt(`这个包有 ${items.value.length} 句，按每包几句拆分？（按顺序，前面的留在本包，其余依次建新包）`, String(Math.ceil(items.value.length / 2)));
+  const n = marked.value.size;
   if (!n) return;
-  void act(() => post(`/api/batches/packages/${props.pkgId}/split`, { size: Number(n) }), '已拆分');
+  const to = moveTo.value === 'new' ? 'new' : moveTo.value === '' ? null : Number(moveTo.value);
+  const where = to === 'new' ? '新任务包' : to === null ? '未分包' : `第 ${moveOptions.value.find((t) => t.id === to)?.seq} 包`;
+  const emptied = n === items.value.length;
+  void act(() => post(`/api/batches/${pkg.value!.batchId}/sentences/move`, { sentenceIds: [...marked.value], to }),
+    `已把 ${n} 句移到${where}${emptied ? '，这个包空了已自动删除' : ''}`);
 }
-async function removePkg() {
-  if (!confirm('删除这个任务包？包里的句子回到“未分包”，可以再放进别的包。')) return;
-  busy.value = true;
-  try {
-    await del(`/api/batches/packages/${props.pkgId}`);
-    emit('changed');
-    emit('close');
-  } catch (err) {
-    msg.value = (err as Error).message;
-  } finally {
-    busy.value = false;
-  }
+function removePkg() {
+  ask.value = {
+    title: `删除第 ${pkg.value?.seq} 包？`, message: `包里的 ${items.value.length} 句会回到“未分包”，之后可以再放进别的包。`, okText: '删除', danger: true,
+    run: async () => {
+      busy.value = true;
+      try {
+        await del(`/api/batches/packages/${props.pkgId}`);
+        toast('任务包已删除，句子回到未分包');
+        emit('changed');
+        emit('close');
+      } catch (err) {
+        toast((err as Error).message, 'bad');
+      } finally {
+        busy.value = false;
+      }
+    },
+  };
 }
+
 const totals = computed(() => ({
   duration: items.value.reduce((a, i) => a + (i.durationSec ?? 0), 0),
   forced: items.value.filter((i) => i.forced).length,
@@ -101,23 +133,7 @@ function toggle(id: number) {
   marked.value = s;
 }
 
-async function act(fn: () => Promise<unknown>, ok?: string): Promise<boolean> {
-  busy.value = true;
-  msg.value = '';
-  try {
-    await fn();
-    emit('changed');
-    await load();
-    if (ok) msg.value = ok;
-    return true;
-  } catch (err) {
-    msg.value = (err as Error).message;
-    return false;
-  } finally {
-    busy.value = false;
-  }
-}
-const approve = () => act(() => post('/api/batches/packages/approve', { ids: [props.pkgId] }), '已审核通过，时长已计入兼职');
+const approve = () => act(() => post('/api/batches/packages/approve', { ids: [props.pkgId] }), '已审核通过，时长已计入兼职').then((ok) => { showNext.value = ok && !!props.nextId; });
 /** 通过后直接打开下一个待审核的包 */
 async function approveNext() {
   const next = props.nextId;
@@ -149,27 +165,35 @@ watch(playing, async (id) => {
   else if (bottom > body.scrollTop + body.clientHeight) body.scrollTop = Math.min(top - 8, bottom - body.clientHeight + 8);
 });
 function giveBack() {
-  if (!marked.value.size && !note.value.trim()) {
-    msg.value = '请勾选要重录的句子，或写明退回原因';
-    return;
-  }
-  if (!confirm(`退回给 ${pkg.value?.workerName} 修改？${marked.value.size ? `勾选的 ${marked.value.size} 句需要重录，` : ''}重新计时。`)) return;
-  void act(() => post(`/api/batches/packages/${props.pkgId}/return`, { sentenceIds: [...marked.value], note: note.value.trim() }), '已退回');
+  if (!marked.value.size && !note.value.trim()) return toast('请勾选要重录的句子，或写明退回原因', 'bad');
+  ask.value = {
+    title: `退回给 ${pkg.value?.workerName} 修改？`,
+    message: `${marked.value.size ? `勾选的 ${marked.value.size} 句需要重录，` : ''}截止时间重新计算。`, okText: '退回修改',
+    run: () => act(() => post(`/api/batches/packages/${props.pkgId}/return`, { sentenceIds: [...marked.value], note: note.value.trim() }), '已退回'),
+  };
 }
 function voidPkg() {
-  if (!confirm('作废这个任务包？包里的录音全部作废、不计时长，任务包重新开放给其他人领取。')) return;
-  void act(() => post(`/api/batches/packages/${props.pkgId}/void`), '已作废，任务包重新开放');
+  ask.value = {
+    title: '作废这个任务包？', message: '包里的录音全部作废、不计时长，任务包重新开放给其他人领取。', okText: '作废重发', danger: true,
+    run: () => act(() => post(`/api/batches/packages/${props.pkgId}/void`), '已作废，任务包重新开放'),
+  };
 }
 function extend() {
-  const h = prompt('延长几个小时？', '12');
-  if (!h) return;
-  void act(() => post(`/api/batches/packages/${props.pkgId}/extend`, { hours: Number(h) }), '已延期');
+  hours.value = 12;
+  ask.value = {
+    title: '延长截止时间', message: `${pkg.value?.workerName} 的截止时间：${fmtDateTime(pkg.value?.deadlineAt ?? null)}`, okText: '延期', hours: true,
+    run: () => act(() => post(`/api/batches/packages/${props.pkgId}/extend`, { hours: hours.value }), `已延期 ${hours.value} 小时`),
+  };
 }
 function reclaim() {
-  if (!confirm(`收回 ${pkg.value?.workerName} 领的这个任务包？已录的不计时长（后台仍可查看），其他人可以重新领取。`)) return;
-  void act(() => post(`/api/batches/packages/${props.pkgId}/reclaim`), '已收回');
+  ask.value = {
+    title: `收回 ${pkg.value?.workerName} 领的任务包？`, message: '已录的不计时长（后台仍可查看），其他人可以重新领取。', okText: '收回', danger: true,
+    run: () => act(() => post(`/api/batches/packages/${props.pkgId}/reclaim`), '已收回'),
+  };
 }
 const itemState = (it: Item) => (it.status !== 'done' ? ['未录', ''] : it.forced ? ['强制提交', 'warn'] : ['已录', 'ok']);
+/** 调整模式下“状态/时长/录制次数”都是空的，不显示 */
+const cols = computed(() => (editable.value ? 3 : reviewing.value ? 7 : 6));
 </script>
 
 <template>
@@ -180,17 +204,18 @@ const itemState = (it: Item) => (it.status !== 'done' ? ['未录', ''] : it.forc
         <b>{{ pkg.city || pkg.province }} · {{ pkg.county }} · 第 {{ pkg.seq }} 包</b>
         <span class="tag" :class="PACKAGE_STATUS[pkg.status]?.tone" style="margin-left: 8px">{{ PACKAGE_STATUS[pkg.status]?.label }}</span>
         <div class="small muted" style="margin-top: 2px">
-          {{ pkg.workerName ?? '未领取' }} · {{ items.filter((i) => i.status === 'done').length }}/{{ pkg.size }} 句 · {{ fmtHours(totals.duration) }}<template v-if="totals.forced"> · 强制提交 {{ totals.forced }}</template>
+          <template v-if="editable">共 {{ items.length }} 句 · 还没人领取</template>
+          <template v-else>{{ pkg.workerName ?? '未领取' }} · {{ items.filter((i) => i.status === 'done').length }}/{{ pkg.size }} 句 · {{ fmtHours(totals.duration) }}<template v-if="totals.forced"> · 强制提交 {{ totals.forced }}</template></template>
         </div>
       </div>
       <div class="row">
-        <RouterLink v-if="pkg" class="btn sm" :to="`/admin/recordings?batchId=${pkg.batchId}&packageId=${pkg.id}&status=all`">全部录音记录</RouterLink>
+        <RouterLink v-if="pkg && !editable" class="btn sm" :to="`/admin/recordings?batchId=${pkg.batchId}&packageId=${pkg.id}&status=all`">全部录音记录</RouterLink>
         <button class="btn sm" @click="emit('close')"><Icon name="x" /></button>
       </div>
     </div>
 
     <div v-if="pkg" class="drawer-body">
-      <div class="meta">
+      <div v-if="!editable" class="meta">
         <div v-if="pkg.claimedAt"><span>领取</span>{{ fmtDateTime(pkg.claimedAt) }}</div>
         <div v-if="pkg.status === 'claimed'"><span>截止</span><b :class="leftUrgent(pkg.deadlineAt, now) ? 'bad' : ''">{{ fmtDateTime(pkg.deadlineAt) }}（剩 {{ fmtLeft(pkg.deadlineAt, now) }}）</b></div>
         <div v-if="pkg.submittedAt"><span>提交</span>{{ fmtDateTime(pkg.submittedAt) }}</div>
@@ -216,28 +241,17 @@ const itemState = (it: Item) => (it.status !== 'done' ? ['未录', ''] : it.forc
         <button class="btn sm" :disabled="busy" @click="extend"><Icon name="clock" /> 延期</button>
         <button class="btn sm danger" :disabled="busy" @click="reclaim">收回</button>
       </div>
-      <div v-if="editable" class="edit">
-        <div class="row between">
-          <b>调整任务包</b>
-          <span class="small muted">还没人领取，可以调整句子后再发布</span>
-        </div>
-        <div class="row" style="margin-top: 8px; flex-wrap: wrap">
-          <span class="small">已选 {{ marked.size }} 句，移到</span>
-          <select v-model="moveTo" class="input" style="width: auto; height: 30px; margin: 0">
-            <option value="new">新建任务包</option>
-            <option v-for="t in moveOptions" :key="t.id" :value="String(t.id)">第 {{ t.seq }} 包（{{ t.size }} 句）</option>
-            <option value="">未分包</option>
-          </select>
-          <button class="btn sm primary" :disabled="busy || !marked.size" @click="moveSelected">移动</button>
-          <span class="grow" />
-          <button class="btn sm" :disabled="busy || items.length < 2" @click="split">拆分</button>
-          <button class="btn sm danger" :disabled="busy" @click="removePkg">删除包</button>
-        </div>
-      </div>
-      <p v-if="msg" class="banner row between" :class="msg.startsWith('已') ? 'ok' : 'bad'">
-        <span>{{ msg }}</span>
-        <button v-if="msg.startsWith('已') && !reviewing && nextId" class="btn sm primary" @click="emit('open', nextId!)">审核下一个 →</button>
+      <p v-if="showNext && nextId" class="banner ok row between">
+        <span>已审核通过</span>
+        <button class="btn sm primary" @click="emit('open', nextId!)">审核下一个 →</button>
       </p>
+
+      <div v-if="editable" class="edit-tip">
+        <Icon name="edit" />
+        <span class="grow">勾选句子后可以移到别的任务包、新建任务包或移出到未分包；也可以把整个包按每包 N 句拆开。</span>
+        <button class="btn sm" :disabled="busy || items.length < 2" @click="splitting = true">拆分</button>
+        <button class="btn sm danger" :disabled="busy" @click="removePkg">删除包</button>
+      </div>
 
       <div v-if="playable.length" class="row listen">
         <button class="btn sm" @click="autoNext = true; play(playable[0])"><Icon name="play" /> 从第 1 句连续试听</button>
@@ -245,25 +259,33 @@ const itemState = (it: Item) => (it.status !== 'done' ? ['未录', ''] : it.forc
         <button v-if="playing" class="btn sm" @click="play(null)">停止</button>
       </div>
 
-      <table class="grid">
-        <thead><tr><th v-if="editable"><input type="checkbox" :checked="items.length > 0 && marked.size === items.length" title="全选" @change="pickAllItems(($event.target as HTMLInputElement).checked)" /></th><th v-if="reviewing">重录</th><th>#</th><th>方言文本</th><th>状态</th><th>时长</th><th>录制次数</th><th></th></tr></thead>
+      <table class="grid" :class="{ editing: editable }">
+        <thead>
+          <tr>
+            <th v-if="editable" class="ck"><input type="checkbox" :checked="items.length > 0 && marked.size === items.length" :indeterminate.prop="marked.size > 0 && marked.size < items.length" title="全选" @change="pickAllItems(($event.target as HTMLInputElement).checked)" /></th>
+            <th v-if="reviewing">重录</th><th class="num">#</th><th>方言文本</th>
+            <template v-if="!editable"><th>状态</th><th>时长</th><th>录制次数</th><th></th></template>
+          </tr>
+        </thead>
         <tbody>
           <template v-for="(it, idx) in items" :key="it.id">
-            <tr :class="{ marked: reviewing && marked.has(it.id), picked: editable && marked.has(it.id), now: playing && playing === it.recordingId }" :data-rec="it.recordingId ?? undefined">
-              <td v-if="editable"><input type="checkbox" :checked="marked.has(it.id)" @change="toggle(it.id)" /></td>
+            <tr :class="{ marked: reviewing && marked.has(it.id), picked: editable && marked.has(it.id), now: playing && playing === it.recordingId, clickable: editable }" :data-rec="it.recordingId ?? undefined" @click="editable && toggle(it.id)">
+              <td v-if="editable" class="ck"><input type="checkbox" :checked="marked.has(it.id)" @click.stop @change="toggle(it.id)" /></td>
               <td v-if="reviewing"><input type="checkbox" :checked="marked.has(it.id)" :disabled="!it.recordingId" @change="toggle(it.id)" /></td>
-              <td>{{ idx + 1 }}</td>
+              <td class="num">{{ idx + 1 }}</td>
               <td>
-                {{ it.textDialect }}
+                <div class="txt">{{ it.textDialect }}</div>
                 <div class="small muted">{{ it.textMandarin }}</div>
                 <div v-for="i in (it.issues ?? []).filter((x) => x.level === 'block')" :key="i.code" class="warn small">{{ i.message }}</div>
               </td>
-              <td><span class="tag" :class="itemState(it)[1]">{{ itemState(it)[0] }}</span><div v-if="it.noiseScene === '有噪音'" class="small muted">有噪音</div></td>
-              <td>{{ it.durationSec ? `${it.durationSec.toFixed(1)}s` : '' }}</td>
-              <td>{{ it.attempts || '' }}</td>
-              <td><button v-if="it.recordingId" class="btn sm" :class="{ primary: playing === it.recordingId }" @click="play(playing === it.recordingId ? null : it.recordingId)"><Icon name="play" /></button></td>
+              <template v-if="!editable">
+                <td><span class="tag" :class="itemState(it)[1]">{{ itemState(it)[0] }}</span><div v-if="it.noiseScene === '有噪音'" class="small muted">有噪音</div></td>
+                <td>{{ it.durationSec ? `${it.durationSec.toFixed(1)}s` : '' }}</td>
+                <td>{{ it.attempts || '' }}</td>
+                <td><button v-if="it.recordingId" class="btn sm" :class="{ primary: playing === it.recordingId }" @click="play(playing === it.recordingId ? null : it.recordingId)"><Icon name="play" /></button></td>
+              </template>
             </tr>
-            <tr v-if="playing && playing === it.recordingId"><td :colspan="reviewing || editable ? 7 : 6"><audio :src="recordingAudioUrl(it.recordingId!)" controls autoplay style="width: 100%" @ended="onEnded" /></td></tr>
+            <tr v-if="playing && playing === it.recordingId"><td :colspan="cols"><audio :src="recordingAudioUrl(it.recordingId!)" controls autoplay style="width: 100%" @ended="onEnded" /></td></tr>
           </template>
         </tbody>
       </table>
@@ -285,7 +307,31 @@ const itemState = (it: Item) => (it.status !== 'done' ? ['未录', ''] : it.forc
         </table>
       </template>
     </div>
+
+    <!-- 勾选句子后出现的操作条 -->
+    <Transition name="slide">
+      <div v-if="editable && marked.size" class="action-bar">
+        <span class="count">已选 <b>{{ marked.size }}</b> 句</span>
+        <button class="link" @click="marked = new Set()">取消选择</button>
+        <span class="grow" />
+        <span class="small muted">移到</span>
+        <select v-model="moveTo" class="input">
+          <option value="new">＋ 新建任务包</option>
+          <option v-for="t in moveOptions" :key="t.id" :value="String(t.id)">第 {{ t.seq }} 包（现有 {{ t.size }} 句）</option>
+          <option value="">未分包（暂存）</option>
+        </select>
+        <button class="btn primary" :disabled="busy" @click="moveSelected">移动</button>
+      </div>
+    </Transition>
   </div>
+
+  <SplitDialog v-if="splitting && pkg" :pkg="{ ...pkg, size: items.length }" @close="splitting = false" @done="emit('changed'); load()" />
+  <ConfirmDialog v-if="ask" :title="ask.title" :message="ask.message" :ok-text="ask.okText" :danger="ask.danger" :busy="busy" :ok-disabled="ask.hours && !(hours > 0)" @confirm="runAsk" @cancel="ask = null">
+    <div v-if="ask.hours" class="row hours">
+      <button v-for="h in [6, 12, 24, 48]" :key="h" class="btn sm" :class="{ primary: hours === h }" @click="hours = h">{{ h }} 小时</button>
+      <input v-model.number="hours" type="number" min="1" class="input" />
+    </div>
+  </ConfirmDialog>
 </template>
 
 <style scoped>
@@ -293,11 +339,28 @@ const itemState = (it: Item) => (it.status !== 'done' ? ['未录', ''] : it.forc
 .meta span { color: var(--muted); margin-right: 6px; }
 .review { border: 1px solid #bfdbfe; background: var(--accent-weak); border-radius: var(--radius-lg); padding: 12px 14px; margin-bottom: 12px; }
 .review textarea { margin-top: 8px; resize: vertical; }
-.edit { border: 1px solid var(--line); background: #fafafa; border-radius: var(--radius-lg); padding: 12px 14px; margin-bottom: 12px; }
+.edit-tip { display: flex; align-items: center; gap: 10px; padding: 10px 12px; margin-bottom: 12px; border-radius: var(--radius-lg); background: var(--accent-weak); color: var(--ink-2); font-size: 13px; }
+.edit-tip :deep(svg) { color: var(--accent); flex: none; }
 tr.marked td { background: var(--red-weak); }
 tr.picked td { background: var(--accent-weak); }
 tr.now td { background: #f8faff; }
+tr.clickable { cursor: pointer; }
+tr.clickable:hover:not(.picked) td { background: #f9fafb; }
+.grid .ck { width: 32px; }
+.grid .num { width: 36px; color: var(--faint); font-variant-numeric: tabular-nums; }
+.grid.editing td { padding-top: 9px; padding-bottom: 9px; }
+.txt { color: var(--ink); line-height: 1.5; }
 .listen { margin-bottom: 8px; gap: 12px; }
 .listen label { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); cursor: pointer; }
 .sub-title { font-size: 14px; margin: 20px 0 8px; }
+.action-bar { display: flex; align-items: center; gap: 10px; padding: 12px 18px; border-top: 1px solid var(--line); background: #fff; box-shadow: 0 -6px 16px rgba(15, 23, 42, .06); }
+.action-bar .count { font-size: 14px; }
+.action-bar .count b { color: var(--accent); font-size: 16px; }
+.action-bar select { width: auto; min-width: 180px; height: 36px; margin: 0; padding: 0 10px; }
+.link { border: 0; background: none; color: var(--muted); font-size: 13px; padding: 0; text-decoration: underline; text-underline-offset: 2px; }
+.link:hover { color: var(--accent); }
+.slide-enter-active, .slide-leave-active { transition: all .18s ease; }
+.slide-enter-from, .slide-leave-to { opacity: 0; transform: translateY(12px); }
+.hours { flex-wrap: wrap; }
+.hours .input { width: 90px; height: 28px; margin: 0; padding: 0 8px; }
 </style>
