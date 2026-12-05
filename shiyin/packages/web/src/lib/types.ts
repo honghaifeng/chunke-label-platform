@@ -105,3 +105,6 @@ export const leftUrgent = (deadline: string | null | undefined, now = Date.now()
 
 export const fmtDateTime = (s: string | null | undefined) =>
   s ? new Date(s).toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—';
+
+/** 任务包显示名：管理员改过名就用名字，否则“第 N 包” */
+export const pkgName = (p: { seq: number; name?: string | null }) => p.name || `第 ${p.seq} 包`;

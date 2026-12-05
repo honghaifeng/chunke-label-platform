@@ -39,7 +39,7 @@ export interface OpenDbOptions {
 
 /** 表里存 0/1 的布尔列（按来源列判断，别名随意；同名的 count(*) 等计算列不受影响） */
 const BOOL_COLUMNS = new Set([
-  'active', 'must_change_password', 'is_trial', 'forced', 'long_term_local', 'parents_local', 'preschool_dialect', 'other_dialects', 'literate',
+  'active', 'must_change_password', 'is_trial', 'forced', 'published', 'long_term_local', 'parents_local', 'preschool_dialect', 'other_dialects', 'literate',
 ]);
 /** 查询里算出来的布尔表达式（没有来源列），按别名还原 */
 const BOOL_EXPRS = new Set(['overdue', 'urgent', 'mine', 'exported']);

@@ -61,6 +61,7 @@ export function batchesRouter(ctx: AppCtx) {
           dir: [c.dialectPy, c.provincePy, c.cityPy, c.countyPy].filter(Boolean).join('/'),
           sentences: c.lines.length, duplicates: c.duplicates, sample: c.lines[0]?.rawTranscript ?? '',
           existing: hit.length,
+          withRef: c.lines.filter((l) => l.refSec !== null).length,
           area: g.length === 1 ? g[0].area : '',
           existingBatches: [...new Set(hit.map((l) => seen.get(l.rawTranscript) ?? '（旧句子池）'))],
         });
@@ -141,9 +142,9 @@ export function batchesRouter(ctx: AppCtx) {
           for (const l of chunks[i]) {
             seq++;
             await q.query(
-              `insert into sy_sentences(region_id, seq, text_dialect, text_mandarin, batch_id, package_id, line_no, template, import_batch)
-               values ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-              [region.id, seq, l.rawTranscript, l.standardizedText, batch.id, pkg.id, l.lineNo, JSON.stringify(l.template), name],
+              `insert into sy_sentences(region_id, seq, text_dialect, text_mandarin, batch_id, package_id, line_no, template, import_batch, ref_duration_sec)
+               values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+              [region.id, seq, l.rawTranscript, l.standardizedText, batch.id, pkg.id, l.lineNo, JSON.stringify(l.template), name, l.refSec ?? null],
             );
             sentences++;
           }
@@ -187,7 +188,7 @@ export function batchesRouter(ctx: AppCtx) {
     const batch = (await ctx.db.query('select id, name, phase, status, package_size as "packageSize", created_at as "createdAt" from sy_batches where id = $1', [id])).rows[0];
     if (!batch) return res.status(404).json({ error: '批次不存在' });
     const pkgs = await ctx.db.query(
-      `select p.id, p.seq, p.size, p.status, p.claimed_at as "claimedAt", p.submitted_at as "submittedAt",
+      `select p.id, p.seq, p.name, p.published, p.size, p.status, p.claimed_at as "claimedAt", p.submitted_at as "submittedAt",
               p.deadline_at as "deadlineAt", p.reviewed_at as "reviewedAt", p.returned_count as "returnedCount",
               (select count(*) from sy_package_claims pc where pc.package_id = p.id and pc.outcome in ('expired', 'released', 'reclaimed', 'voided')) as "lostClaims",
               g.id as "regionId", g.province, g.city, g.county, g.dialect,
@@ -273,17 +274,55 @@ export function batchesRouter(ctx: AppCtx) {
     const id = Number(req.params.id);
     const status = req.body?.status;
     if (!['draft', 'published', 'closed'].includes(status)) return res.status(400).json({ error: '状态不正确' });
-    const u = await ctx.db.query('update sy_batches set status = $2 where id = $1', [id, status]);
-    if (!u.rowCount) return res.status(404).json({ error: '批次不存在' });
+    const found = await ctx.db.tx(async (q) => {
+      const u = await q.query('update sy_batches set status = $2 where id = $1', [id, status]);
+      // 整批发布：所有任务包一起发布（只发布部分包用 /:id/packages/publish）
+      if (u.rowCount && status === 'published') await q.query('update sy_packages set published = 1 where batch_id = $1', [id]);
+      return !!u.rowCount;
+    });
+    if (!found) return res.status(404).json({ error: '批次不存在' });
     await audit(ctx.db, req.user!.id, 'batch_status', String(id), { status });
     res.json({ ok: true });
+  });
+
+  /** 只发布（或取消发布）选中的任务包。发布时批次还没发布就一起发布；已被领取的包不受“取消发布”影响 */
+  r.post('/:id/packages/publish', async (req, res) => {
+    const id = Number(req.params.id);
+    const ids = Array.isArray(req.body?.ids) ? req.body.ids.map(Number).filter(Number.isInteger) : [];
+    const on = req.body?.published !== false;
+    if (!ids.length) return res.status(400).json({ error: '请先勾选任务包' });
+    const out = await ctx.db.tx(async (q) => {
+      const b = (await q.query<{ status: string }>('select status from sy_batches where id = $1', [id])).rows[0];
+      if (!b) return null;
+      const u = await q.query(
+        `update sy_packages set published = $3 where batch_id = $1 and id in (select value from json_each($2))${on ? '' : " and status = 'open'"}`,
+        [id, ids, on ? 1 : 0],
+      );
+      const batchPublished = on && b.status === 'draft';
+      if (batchPublished) await q.query("update sy_batches set status = 'published' where id = $1", [id]);
+      return { changed: u.rowCount ?? 0, batchPublished };
+    });
+    if (!out) return res.status(404).json({ error: '批次不存在' });
+    await audit(ctx.db, req.user!.id, on ? 'package_publish' : 'package_unpublish', String(id), { ids, ...out });
+    res.json(out);
+  });
+
+  /** 任务包改名：空 = 恢复默认的“第 N 包” */
+  r.patch('/packages/:pid', async (req, res) => {
+    const pid = Number(req.params.pid);
+    const name = String(req.body?.name ?? '').trim();
+    if (name.length > 50) return res.status(400).json({ error: '名称最多 50 个字' });
+    const u = await ctx.db.query('update sy_packages set name = $2 where id = $1', [pid, name || null]);
+    if (!u.rowCount) return res.status(404).json({ error: '任务包不存在' });
+    await audit(ctx.db, req.user!.id, 'package_rename', String(pid), { name });
+    res.json({ ok: true, name: name || null });
   });
 
   /** 任务包详情：每句的录音状态 */
   r.get('/packages/:pid', async (req, res) => {
     const pid = Number(req.params.pid);
     const pkg = (await ctx.db.query(
-      `select p.id, p.seq, p.size, p.status, p.batch_id as "batchId", p.region_id as "regionId", g.province, g.city, g.county, u.display_name as "workerName",
+      `select p.id, p.seq, p.name, p.published, p.size, p.status, p.batch_id as "batchId", p.region_id as "regionId", g.province, g.city, g.county, u.display_name as "workerName",
               p.claimed_at as "claimedAt", p.deadline_at as "deadlineAt", p.submitted_at as "submittedAt", p.reviewed_at as "reviewedAt",
               p.review_note as "reviewNote", p.returned_count as "returnedCount", r.display_name as "reviewerName"
          from sy_packages p join sy_regions g on g.id = p.region_id left join sy_users u on u.id = p.claimed_by left join sy_users r on r.id = p.reviewed_by
@@ -299,7 +338,7 @@ export function batchesRouter(ctx: AppCtx) {
          from sy_package_claims pc join sy_users u on u.id = pc.user_id where pc.package_id = $1 order by pc.claimed_at`, [pid],
     );
     const items = await ctx.db.query(
-      `select s.id, s.seq, s.text_dialect as "textDialect", s.text_mandarin as "textMandarin", s.status,
+      `select s.id, s.seq, s.text_dialect as "textDialect", s.text_mandarin as "textMandarin", s.status, s.ref_duration_sec as "refSec",
               c.id as "recordingId", c.transcript, c.duration_sec as "durationSec", c.voice_sec as "voiceSec", c.forced,
               c.noise_scene as "noiseScene", c.created_at as "recordedAt", c.server_analysis -> 'issues' as issues,
               (select count(*) from sy_recordings x where x.sentence_id = s.id) as attempts
@@ -320,7 +359,7 @@ export function batchesRouter(ctx: AppCtx) {
     const size = 50;
     const where = `p.status = $1 and ($2 is null or p.batch_id = $2)`;
     const rows = await ctx.db.query(
-      `select p.id, p.seq, p.size, p.status, p.claimed_at as "claimedAt", p.submitted_at as "submittedAt", p.deadline_at as "deadlineAt",
+      `select p.id, p.seq, p.name, p.size, p.status, p.claimed_at as "claimedAt", p.submitted_at as "submittedAt", p.deadline_at as "deadlineAt",
               p.reviewed_at as "reviewedAt", p.returned_count as "returnedCount", b.id as "batchId", b.name as "batchName",
               g.id as "regionId", g.province, g.city, g.county, u.id as "workerId", u.display_name as "workerName", o.name as "orgName",
               (select count(*) from sy_sentences s where s.package_id = p.id and s.status = 'done') as recorded,

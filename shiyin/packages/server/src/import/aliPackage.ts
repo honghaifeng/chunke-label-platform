@@ -1,7 +1,7 @@
 /**
  * 解析甲方（阿里）需求包。真实样例（试录-春客11-16）：
  *   试录-春客11-16/shiyan/zhuxixian/hubei_shiyan_zhuxixian_metadata.jsonl     ← 每行一句，音频字段留空待回填
- *   试录-春客11-16/shiyan/zhuxixian/西南官话_湖北省_十堰市_竹溪县.xlsx          ← 同样内容，另有预估时长；.NET 生成，忽略
+ *   试录-春客11-16/shiyan/zhuxixian/西南官话_湖北省_十堰市_竹溪县.xlsx          ← 同样内容，另有预估时长；只取预估时长作参考时长（见 refDuration.ts）
  * 每行：{"audio_id":"","audio_path":"","duration":null,"segments":[{"raw_transcript":…,"transcript":…,"standardized_text":…,
  *        "extra_info":{"language":"西南官话","省级":"湖北省","地级":"十堰市","区/县级":"竹溪县",…}}]}
  *
@@ -9,6 +9,7 @@
  */
 import AdmZip from 'adm-zip';
 import { toPinyin } from './pinyin';
+import { readRefDurations } from './refDuration';
 
 export interface PackageFile {
   /** 相对路径（文件夹上传时浏览器给的 webkitRelativePath，或 zip 内路径） */
@@ -21,6 +22,8 @@ export interface CountyLine {
   rawTranscript: string;
   transcript: string;
   standardizedText: string;
+  /** 参考时长（秒），来自同目录 xlsx 的预估时长；没有就是 null */
+  refSec: number | null;
   template: unknown;
 }
 
@@ -74,12 +77,21 @@ export function parseAliPackage(files: PackageFile[]): PackagePlan {
   const errors: string[] = [];
   const ignored: string[] = [];
   const seenCounty = new Map<string, CountyPlan>();
+  // 同目录的 xlsx：句子原文 → 参考时长
+  const dirOf = (p: string) => p.split(/[\/]/).slice(0, -1).join('/');
+  const refByDir = new Map<string, Map<string, number>>();
+  for (const f of files) {
+    if (!/.xlsx$/i.test(f.path)) continue;
+    const m = readRefDurations(f.bytes);
+    const d = dirOf(f.path);
+    refByDir.set(d, new Map([...(refByDir.get(d) ?? []), ...m]));
+  }
 
   for (const f of files) {
     const name = f.path.split(/[\\/]/).pop() ?? f.path;
     const m = name.match(/^([a-z0-9]+(?:_[a-z0-9]+){1,2})_metadata(?:_[a-z0-9]+)?\.jsonl$/);
     if (!m) {
-      if (!name.startsWith('.')) ignored.push(f.path);
+      if (!name.startsWith('.') && !/.xlsx$/i.test(name)) ignored.push(f.path);
       continue;
     }
     const parts = m[1].split('_');
@@ -92,6 +104,7 @@ export function parseAliPackage(files: PackageFile[]): PackagePlan {
     let language = '';
     let duplicates = 0;
     const seenText = new Set<string>();
+    const refs = refByDir.get(dirOf(f.path));
     const rows = text.split(/\r?\n/);
     rows.forEach((row, i) => {
       if (!row.trim()) return;
@@ -124,7 +137,9 @@ export function parseAliPackage(files: PackageFile[]): PackagePlan {
         return;
       }
       seenText.add(raw);
-      lines.push({ lineNo: i + 1, rawTranscript: raw, transcript: String(seg?.transcript ?? raw).trim() || raw, standardizedText: std, template: obj });
+      const transcript = String(seg?.transcript ?? raw).trim() || raw;
+      const refSec = refs?.get(raw) ?? refs?.get(transcript) ?? null;
+      lines.push({ lineNo: i + 1, rawTranscript: raw, transcript, standardizedText: std, refSec, template: obj });
     });
     if (!lines.length) {
       errors.push(`${name} 没有可用的句子`);

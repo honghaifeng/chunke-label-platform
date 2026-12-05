@@ -4,23 +4,23 @@
  * 还没人领的包（传了 targets 时）可以调整：勾选句子移到别的包 / 新建包 / 移出到未分包，按每包 N 句拆分，删除包。
  */
 import { computed, nextTick, onMounted, ref, watch } from 'vue';
-import { del, get, post, recordingAudioUrl } from '../lib/api';
+import { del, get, patch, post, recordingAudioUrl } from '../lib/api';
 import { useNow } from '../lib/now';
 import { toast } from '../lib/toast';
-import { CLAIM_OUTCOME, fmtDateTime, fmtHours, fmtLeft, leftUrgent, PACKAGE_STATUS } from '../lib/types';
+import { CLAIM_OUTCOME, fmtDateTime, fmtHours, fmtLeft, leftUrgent, PACKAGE_STATUS, pkgName } from '../lib/types';
 import ConfirmDialog from './ConfirmDialog.vue';
 import Icon from './Icon.vue';
 import SplitDialog from './SplitDialog.vue';
 
 interface Pkg {
-  id: number; seq: number; size: number; status: string; batchId: number; regionId: number; province: string; city: string; county: string; workerName: string | null;
+  id: number; seq: number; name: string | null; published: boolean; size: number; status: string; batchId: number; regionId: number; province: string; city: string; county: string; workerName: string | null;
   claimedAt: string | null; deadlineAt: string | null; submittedAt: string | null; reviewedAt: string | null; reviewNote: string | null;
   returnedCount: number; reviewerName: string | null;
 }
 interface Item {
   id: number; seq: number; textDialect: string; textMandarin: string; status: string; recordingId: string | null;
   durationSec: number | null; voiceSec: number | null; forced: boolean | null; noiseScene: string | null; recordedAt: string | null;
-  issues: Array<{ code: string; level: string; message: string }> | null; attempts: number;
+  issues: Array<{ code: string; level: string; message: string }> | null; attempts: number; refSec: number | null;
 }
 interface Claim { id: number; claimedAt: string; endedAt: string | null; outcome: string | null; workerId: number; workerName: string; recordings: number }
 
@@ -75,9 +75,18 @@ async function act(fn: () => Promise<unknown>, ok?: string): Promise<boolean> {
 }
 
 // ---------- 确认弹窗（替代浏览器 confirm / prompt） ----------
-interface Ask { title: string; message: string; okText?: string; danger?: boolean; hours?: boolean; run: () => Promise<unknown> }
+interface Ask { title: string; message: string; okText?: string; danger?: boolean; hours?: boolean; rename?: boolean; run: () => Promise<unknown> }
 const ask = ref<Ask | null>(null);
 const hours = ref(12);
+const nameInput = ref('');
+function rename() {
+  if (!pkg.value) return;
+  nameInput.value = pkg.value.name ?? '';
+  ask.value = {
+    title: `给第 ${pkg.value.seq} 包改名`, message: '名字会显示在后台和兼职端；留空恢复为“第 N 包”。', okText: '保存', rename: true,
+    run: () => act(() => patch(`/api/batches/packages/${props.pkgId}`, { name: nameInput.value.trim() }), nameInput.value.trim() ? '已改名' : '已恢复默认名称'),
+  };
+}
 async function runAsk() {
   const a = ask.value;
   if (!a) return;
@@ -122,6 +131,8 @@ function removePkg() {
   };
 }
 
+/** 参考总时长（秒）：甲方给的每句预估时长之和 */
+const refTotal = computed(() => items.value.reduce((a, i) => a + (i.refSec ?? 0), 0));
 const totals = computed(() => ({
   duration: items.value.reduce((a, i) => a + (i.durationSec ?? 0), 0),
   forced: items.value.filter((i) => i.forced).length,
@@ -193,7 +204,7 @@ function reclaim() {
 }
 const itemState = (it: Item) => (it.status !== 'done' ? ['未录', ''] : it.forced ? ['强制提交', 'warn'] : ['已录', 'ok']);
 /** 调整模式下“状态/时长/录制次数”都是空的，不显示 */
-const cols = computed(() => (editable.value ? 3 : reviewing.value ? 7 : 6));
+const cols = computed(() => (editable.value ? 4 : reviewing.value ? 8 : 7));
 </script>
 
 <template>
@@ -201,10 +212,12 @@ const cols = computed(() => (editable.value ? 3 : reviewing.value ? 7 : 6));
   <div class="drawer">
     <div class="drawer-head">
       <div v-if="pkg">
-        <b>{{ pkg.city || pkg.province }} · {{ pkg.county }} · 第 {{ pkg.seq }} 包</b>
-        <span class="tag" :class="PACKAGE_STATUS[pkg.status]?.tone" style="margin-left: 8px">{{ PACKAGE_STATUS[pkg.status]?.label }}</span>
+        <b>{{ pkg.city || pkg.province }} · {{ pkg.county }} · {{ pkgName(pkg) }}</b>
+        <button class="icon-btn" title="改名" @click="rename"><Icon name="edit" /></button>
+        <span v-if="pkg.status === 'open' && !pkg.published" class="tag" style="margin-left: 4px">未发布</span>
+        <span v-else class="tag" :class="PACKAGE_STATUS[pkg.status]?.tone" style="margin-left: 4px">{{ PACKAGE_STATUS[pkg.status]?.label }}</span>
         <div class="small muted" style="margin-top: 2px">
-          <template v-if="editable">共 {{ items.length }} 句 · 还没人领取</template>
+          <template v-if="editable"><template v-if="pkg.name">第 {{ pkg.seq }} 包 · </template>共 {{ items.length }} 句<template v-if="refTotal"> · 参考总时长 {{ fmtHours(refTotal) }}</template> · 还没人领取</template>
           <template v-else>{{ pkg.workerName ?? '未领取' }} · {{ items.filter((i) => i.status === 'done').length }}/{{ pkg.size }} 句 · {{ fmtHours(totals.duration) }}<template v-if="totals.forced"> · 强制提交 {{ totals.forced }}</template></template>
         </div>
       </div>
@@ -263,7 +276,7 @@ const cols = computed(() => (editable.value ? 3 : reviewing.value ? 7 : 6));
         <thead>
           <tr>
             <th v-if="editable" class="ck"><input type="checkbox" :checked="items.length > 0 && marked.size === items.length" :indeterminate.prop="marked.size > 0 && marked.size < items.length" title="全选" @change="pickAllItems(($event.target as HTMLInputElement).checked)" /></th>
-            <th v-if="reviewing">重录</th><th class="num">#</th><th>方言文本</th>
+            <th v-if="reviewing">重录</th><th class="num">#</th><th>方言文本</th><th class="ref" title="甲方需求包里每句的预估时长">参考时长</th>
             <template v-if="!editable"><th>状态</th><th>时长</th><th>录制次数</th><th></th></template>
           </tr>
         </thead>
@@ -278,6 +291,7 @@ const cols = computed(() => (editable.value ? 3 : reviewing.value ? 7 : 6));
                 <div class="small muted">{{ it.textMandarin }}</div>
                 <div v-for="i in (it.issues ?? []).filter((x) => x.level === 'block')" :key="i.code" class="warn small">{{ i.message }}</div>
               </td>
+              <td class="ref">{{ it.refSec ? `${it.refSec}s` : '—' }}</td>
               <template v-if="!editable">
                 <td><span class="tag" :class="itemState(it)[1]">{{ itemState(it)[0] }}</span><div v-if="it.noiseScene === '有噪音'" class="small muted">有噪音</div></td>
                 <td>{{ it.durationSec ? `${it.durationSec.toFixed(1)}s` : '' }}</td>
@@ -327,6 +341,7 @@ const cols = computed(() => (editable.value ? 3 : reviewing.value ? 7 : 6));
 
   <SplitDialog v-if="splitting && pkg" :pkg="{ ...pkg, size: items.length }" @close="splitting = false" @done="emit('changed'); load()" />
   <ConfirmDialog v-if="ask" :title="ask.title" :message="ask.message" :ok-text="ask.okText" :danger="ask.danger" :busy="busy" :ok-disabled="ask.hours && !(hours > 0)" @confirm="runAsk" @cancel="ask = null">
+    <input v-if="ask.rename" v-model="nameInput" class="input" maxlength="50" :placeholder="`第 ${pkg?.seq} 包`" autofocus />
     <div v-if="ask.hours" class="row hours">
       <button v-for="h in [6, 12, 24, 48]" :key="h" class="btn sm" :class="{ primary: hours === h }" @click="hours = h">{{ h }} 小时</button>
       <input v-model.number="hours" type="number" min="1" class="input" />
@@ -353,6 +368,10 @@ tr.clickable:hover:not(.picked) td { background: #f9fafb; }
 .listen { margin-bottom: 8px; gap: 12px; }
 .listen label { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); cursor: pointer; }
 .sub-title { font-size: 14px; margin: 20px 0 8px; }
+.grid .ref { width: 72px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.icon-btn { border: 0; background: none; color: var(--faint); padding: 2px 4px; margin-left: 2px; border-radius: 4px; vertical-align: middle; }
+.icon-btn:hover { background: #f3f4f6; color: var(--accent); }
+.icon-btn :deep(svg) { width: 14px; height: 14px; }
 .action-bar { display: flex; align-items: center; gap: 10px; padding: 12px 18px; border-top: 1px solid var(--line); background: #fff; box-shadow: 0 -6px 16px rgba(15, 23, 42, .06); }
 .action-bar .count { font-size: 14px; }
 .action-bar .count b { color: var(--accent); font-size: 16px; }

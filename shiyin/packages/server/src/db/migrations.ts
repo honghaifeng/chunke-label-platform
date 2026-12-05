@@ -289,6 +289,18 @@ create table sy_label_tasks (
 create index sy_label_tasks_project on sy_label_tasks(project_id);
 `,
   },
+  {
+    id: 'sy_002_package_name_publish_ref',
+    sql: `
+-- 任务包可以改名（空 = 显示“第 N 包”）；可以只发布部分任务包：兼职只看得到批次已发布、且任务包已发布的包
+alter table sy_packages add column name text;
+alter table sy_packages add column published integer not null default 0;
+-- 已发布 / 已结束批次里的包原来都对兼职可见，保持不变
+update sy_packages set published = 1 where batch_id in (select id from sy_batches where status <> 'draft');
+-- 参考时长（秒）：甲方需求包 xlsx 里每句的预估时长
+alter table sy_sentences add column ref_duration_sec real;
+`,
+  },
 ];
 
 export async function migrate(db: Db): Promise<string[]> {

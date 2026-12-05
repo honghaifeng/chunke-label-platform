@@ -13,7 +13,7 @@ interface Preview {
   token: string; suggestedName: string; errors: string[]; ignored: number;
   counties: Array<{
     file: string; province: string; city: string; county: string; language: string; dir: string; sentences: number; duplicates: number; sample: string;
-    existing: number; existingBatches: string[]; area: string;
+    existing: number; existingBatches: string[]; area: string; withRef: number;
   }>;
 }
 
@@ -58,8 +58,8 @@ async function pick(e: Event) {
   busy.value = true;
   try {
     const f = new FormData();
-    // 只传需要的：jsonl 和 zip（文件夹里的 xlsx 用不上，省流量）
-    const useful = files.filter((x) => /\.(jsonl|zip|7z|rar)$/i.test(x.name));
+    // 只传需要的：jsonl、zip，以及区县目录里的 xlsx（读每句的参考时长）
+    const useful = files.filter((x) => /\.(jsonl|xlsx|zip|7z|rar)$/i.test(x.name));
     for (const x of useful) f.append('files', x, x.name);
     f.append('paths', JSON.stringify(useful.map((x) => (x as File & { webkitRelativePath?: string }).webkitRelativePath || x.name)));
     if (!useful.length) throw new Error('所选内容里没有 *_metadata.jsonl，请选甲方需求包的文件夹');
@@ -161,7 +161,7 @@ const pct = (a: number, b: number) => (b ? Math.round((a / b) * 100) : 0);
           </p>
           <div class="row">
             <label class="btn"><Icon name="upload" /> 选择文件夹<input type="file" webkitdirectory multiple hidden @change="pick" /></label>
-            <label class="btn">选择 zip / jsonl<input type="file" accept=".zip,.jsonl" multiple hidden @change="pick" /></label>
+            <label class="btn">选择 zip / jsonl<input type="file" accept=".zip,.jsonl,.xlsx" multiple hidden @change="pick" /></label>
             <span v-if="busy" class="small muted">读取中…</span>
           </div>
 
@@ -173,7 +173,7 @@ const pct = (a: number, b: number) => (b ? Math.round((a / b) * 100) : 0);
             </div>
             <div class="table-wrap">
               <table class="grid">
-                <thead><tr><th>区县</th><th>片区</th><th>方言</th><th>目录（甲方）</th><th>句子</th><th>以前导入过</th><th>切成任务包</th></tr></thead>
+                <thead><tr><th>区县</th><th>片区</th><th>方言</th><th>目录（甲方）</th><th>句子</th><th>参考时长</th><th>以前导入过</th><th>切成任务包</th></tr></thead>
                 <tbody>
                   <tr v-for="c in pre.counties" :key="c.file">
                     <td><b>{{ c.province }}{{ c.city }}{{ c.county }}</b><div class="small muted">{{ c.sample }}</div></td>
@@ -181,6 +181,7 @@ const pct = (a: number, b: number) => (b ? Math.round((a / b) * 100) : 0);
                     <td>{{ c.language }}</td>
                     <td class="mono small">{{ c.dir }}</td>
                     <td>{{ c.sentences }}<span v-if="c.duplicates" class="warn small">（包内去重 {{ c.duplicates }}）</span></td>
+                    <td :class="c.withRef === c.sentences ? 'ok' : c.withRef ? 'warn' : 'muted'" :title="c.withRef ? '来自区县目录里的 xlsx（预估时长）' : '没有找到 xlsx，或 xlsx 里对不上这些句子'">{{ c.withRef === c.sentences ? '全部有' : c.withRef ? `${c.withRef} 句有` : '无' }}</td>
                     <td :class="c.existing ? 'warn' : 'muted'">{{ c.existing ? `${c.existing} 句，跳过` : '—' }}</td>
                     <td>
                       <template v-if="fresh(c)">{{ pkgCount(fresh(c)) }} 个<div class="small muted">{{ splitText(fresh(c)) }}</div></template>

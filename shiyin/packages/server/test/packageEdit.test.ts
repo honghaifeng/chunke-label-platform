@@ -97,3 +97,17 @@ describe('管理员手动调整任务包', () => {
     await s.db.query(`update sy_packages set status = 'open' where id = $1`, [p1]);
   });
 });
+
+describe('拆分 / 新建出来的包的发布状态', () => {
+  it('已发布的包拆分出来的新包也已发布；用未分包的句子新建的包默认未发布', async () => {
+    let d = await detail();
+    const p1 = d.packages[0];
+    await admin.post(`/api/batches/${batchId}/packages/publish`, { ids: [p1.id] });
+    await admin.post(`/api/batches/packages/${p1.id}/split`, { size: 10 });
+    d = await detail();
+    expect(d.packages.filter((p: any) => p.county === '竹溪县').map((p: any) => [p.size, p.published])).toEqual([[10, true], [3, true]]);
+    const r = await admin.post(`/api/batches/${batchId}/sentences/move`, { sentenceIds: d.unassigned.map((x: any) => x.id), to: 'new' });
+    d = await detail();
+    expect(d.packages.find((p: any) => p.id === r.body.packageId).published).toBe(false);
+  });
+});

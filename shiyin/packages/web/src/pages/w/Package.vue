@@ -5,15 +5,15 @@ import { NOISE_SCENES } from '@shiyin/shared';
 import { get, post } from '../../lib/api';
 import { enqueueRecording, pendingBySentence, recQueue } from '../../lib/recordingQueue';
 import { useTake } from '../../lib/useTake';
-import { CATEGORY_LABEL, fmtLeft, leftUrgent } from '../../lib/types';
+import { CATEGORY_LABEL, fmtLeft, leftUrgent, pkgName } from '../../lib/types';
 import { useNow } from '../../lib/now';
 import Icon from '../../components/Icon.vue';
 import QueueBar from '../../components/QueueBar.vue';
 import QueueNotices from '../../components/QueueNotices.vue';
 
-interface Item { sentenceId: number; seq: number; textDialect: string; textMandarin: string; category: string; status: string; recordingId: string | null; forced: boolean | null }
+interface Item { sentenceId: number; seq: number; textDialect: string; textMandarin: string; category: string; status: string; recordingId: string | null; forced: boolean | null; refSec: number | null }
 interface Pkg {
-  id: number; seq: number; size: number; status: string; batchName: string; province: string; city: string; county: string; dialect: string;
+  id: number; seq: number; name: string | null; size: number; status: string; batchName: string; province: string; city: string; county: string; dialect: string;
   deadlineAt: string | null; reviewNote: string | null; returnedCount: number;
 }
 
@@ -95,7 +95,7 @@ async function submitTake(forced: boolean) {
     {
       id: crypto.randomUUID(), sentenceId: it.sentenceId, speakerId: 0, transcript: it.textDialect, noiseScene: noiseScene.value,
       clientCreatedAt: new Date().toISOString(), clientAnalysis: r.final, device: take.deviceInfo(), forced,
-      label: `第 ${pkg.value?.seq} 包第 ${cur.value + 1} 句`,
+      label: `${pkg.value ? pkgName(pkg.value) : ''}第 ${cur.value + 1} 句`,
     },
     r.wav,
   );
@@ -156,7 +156,7 @@ onMounted(load);
     <template v-if="pkg">
       <div class="card">
         <div class="row between">
-          <b>{{ pkg.city || pkg.province }} · {{ pkg.county }} · 第 {{ pkg.seq }} 包</b>
+          <b>{{ pkg.city || pkg.province }} · {{ pkg.county }} · {{ pkgName(pkg) }}</b>
           <span class="small">{{ counts.done + counts.pending }}/{{ items.length }}</span>
         </div>
         <div class="row between small" style="margin-top: 4px">
@@ -175,7 +175,7 @@ onMounted(load);
       <template v-if="item && pkg.status === 'claimed'">
         <div class="card sentence">
           <div class="row between small muted">
-            <span>第 {{ cur + 1 }} 句 <span v-if="item.category !== 'normal'" class="tag blue">{{ CATEGORY_LABEL[item.category] }}</span></span>
+            <span>第 {{ cur + 1 }} 句 <span v-if="item.category !== 'normal'" class="tag blue">{{ CATEGORY_LABEL[item.category] }}</span><span v-if="item.refSec" class="ref" title="甲方给的预估时长，正常语速读完大约这么久"><Icon name="clock" /> 参考 {{ item.refSec }} 秒</span></span>
             <span v-if="stateOf(item) !== 'todo'" class="tag" :class="stateOf(item) === 'forced' ? 'warn' : 'ok'">{{ { done: '已录', forced: '已强制提交', pending: '待上传', todo: '' }[stateOf(item)] }}，可重录</span>
           </div>
           <p class="dialect">{{ item.textDialect }}</p>
@@ -232,6 +232,8 @@ onMounted(load);
 </template>
 
 <style scoped>
+.ref { display: inline-flex; align-items: center; gap: 3px; margin-left: 8px; color: var(--accent); }
+.ref :deep(svg) { width: 13px; height: 13px; }
 .chips { display: grid; grid-template-columns: repeat(10, 1fr); gap: 4px; max-height: 128px; overflow-y: auto; }
 .chip { height: 26px; border-radius: 4px; border: 1px solid var(--line); background: #fff; font-size: 12px; color: var(--muted); padding: 0; }
 .chip.done { background: var(--green-weak); border-color: #bbf7d0; color: var(--green); }

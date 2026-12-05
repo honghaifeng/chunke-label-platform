@@ -4,13 +4,13 @@ import { useRouter } from 'vue-router';
 import { get, post } from '../../lib/api';
 import { auth, logout } from '../../lib/auth';
 import { useNow } from '../../lib/now';
-import { CLAIM_OUTCOME, fmtDateTime, fmtHours, fmtLeft, fmtLimit, leftUrgent } from '../../lib/types';
+import { CLAIM_OUTCOME, fmtDateTime, fmtHours, fmtLeft, fmtLimit, leftUrgent, pkgName } from '../../lib/types';
 import Icon from '../../components/Icon.vue';
 import QueueBar from '../../components/QueueBar.vue';
 import QueueNotices from '../../components/QueueNotices.vue';
 
 interface Pkg {
-  id: number; seq: number; size: number; status: 'open' | 'claimed' | 'submitted' | 'approved'; batchName: string; phase: string;
+  id: number; seq: number; name: string | null; size: number; status: 'open' | 'claimed' | 'submitted' | 'approved'; batchName: string; phase: string;
   province: string; city: string; county: string; dialect: string; recorded: number; durationSec: number;
   claimedAt: string | null; deadlineAt: string | null; reviewedAt: string | null; reviewNote: string | null; returnedCount: number;
 }
@@ -100,7 +100,7 @@ const place = (p: { city?: string; province?: string; county: string }) => `${p.
       <h2 class="section">进行中的任务包</h2>
       <RouterLink v-for="p in active" :key="p.id" :to="`/w/p/${p.id}`" class="card pkg">
         <div class="row between">
-          <b>{{ place(p) }} · 第 {{ p.seq }} 包</b>
+          <b>{{ place(p) }} · {{ pkgName(p) }}</b>
           <span class="tag" :class="p.returnedCount ? 'warn' : 'blue'">{{ p.returnedCount ? '退回修改' : '进行中' }}</span>
         </div>
         <div class="muted small">{{ p.batchName }} · {{ p.dialect }}</div>
@@ -125,7 +125,7 @@ const place = (p: { city?: string; province?: string; county: string }) => `${p.
     <template v-else-if="data">
       <p class="muted small">共 {{ data.available.length }} 个，领哪个都可以。领取后需在 {{ fmtLimit(data.packageHours) }}内录完提交。</p>
       <div v-for="p in availableShown" :key="p.id" class="card pkg">
-        <div class="row between"><b>{{ place(p) }} · 第 {{ p.seq }} 包</b><span class="tag">{{ p.size }} 句</span></div>
+        <div class="row between"><b>{{ place(p) }} · {{ pkgName(p) }}</b><span class="tag">{{ p.size }} 句</span></div>
         <div class="muted small">{{ p.batchName }} · {{ p.dialect }} · {{ p.phase }}</div>
         <button class="btn primary block" style="margin-top: 10px" :disabled="claiming !== null || full" @click="claim(p)">
           {{ claiming === p.id ? '抢单中…' : '抢单' }}
@@ -141,7 +141,7 @@ const place = (p: { city?: string; province?: string; county: string }) => `${p.
       <div class="card list">
         <div v-for="p in historyShown" :key="p.id" class="li">
           <div>
-            <div>{{ place(p) }} · 第 {{ p.seq }} 包</div>
+            <div>{{ place(p) }} · {{ pkgName(p) }}</div>
             <div class="muted small">{{ p.size }} 句 · {{ fmtHours(p.durationSec) }}</div>
           </div>
           <span class="tag" :class="p.status === 'approved' ? 'ok' : 'warn'">{{ p.status === 'approved' ? '已通过' : '待审核' }}</span>

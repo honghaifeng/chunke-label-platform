@@ -3,13 +3,13 @@
 import { computed, onMounted, ref, watch } from 'vue';
 import { get, post } from '../../lib/api';
 import { useNow } from '../../lib/now';
-import { fmtDateTime, fmtHours, fmtLeft, leftUrgent } from '../../lib/types';
+import { fmtDateTime, fmtHours, fmtLeft, leftUrgent, pkgName } from '../../lib/types';
 import Icon from '../../components/Icon.vue';
 import PackageDrawer from '../../components/PackageDrawer.vue';
 import Pager from '../../components/Pager.vue';
 
 interface Pkg {
-  id: number; seq: number; size: number; status: string; claimedAt: string | null; submittedAt: string | null; deadlineAt: string | null;
+  id: number; seq: number; name: string | null; size: number; status: string; claimedAt: string | null; submittedAt: string | null; deadlineAt: string | null;
   reviewedAt: string | null; returnedCount: number; batchId: number; batchName: string; province: string; city: string; county: string;
   workerId: number | null; workerName: string | null; orgName: string | null; recorded: number; forced: number; durationSec: number;
 }
@@ -106,7 +106,7 @@ async function approvePicked() {
             <tr v-for="p in items" :key="p.id" class="clickable" @click="drawerId = p.id">
               <td v-if="tab === 'submitted'" @click.stop><input type="checkbox" :checked="picked.has(p.id)" @change="pick(p.id)" /></td>
               <td class="small">{{ p.batchName }}</td>
-              <td>{{ p.city || p.province }} · <b>{{ p.county }}</b> · 第 {{ p.seq }} 包<span v-if="p.returnedCount" class="tag warn" style="margin-left: 6px">退回过 {{ p.returnedCount }} 次</span></td>
+              <td>{{ p.city || p.province }} · <b>{{ p.county }}</b> · {{ pkgName(p) }}<span v-if="p.returnedCount" class="tag warn" style="margin-left: 6px">退回过 {{ p.returnedCount }} 次</span></td>
               <td>{{ p.workerName }}<div v-if="p.orgName" class="small muted">{{ p.orgName }}</div></td>
               <td>{{ p.recorded }}/{{ p.size }}</td>
               <td>{{ fmtHours(p.durationSec) }}</td>

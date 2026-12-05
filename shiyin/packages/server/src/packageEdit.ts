@@ -4,6 +4,7 @@
  * - 可以用选中的句子新建任务包，或把一个包按每包 N 句拆开；
  * - 包里的句子都移走后，这个包如果从没有过录音就自动删掉；有过录音（被领过又释放）的保留为 0 句，兼职看不到。
  * 已被领取、待审核、已通过的包不能动。
+ * 新建的包默认未发布（兼职看不到，管理员勾选后发布）；拆分出来的包沿用原包的发布状态。
  */
 import type { Queryable } from './db';
 
@@ -42,18 +43,18 @@ async function refresh(q: Queryable, packageIds: number[]) {
   );
 }
 
-async function newPackage(q: Queryable, batchId: number, regionId: number): Promise<number> {
+async function newPackage(q: Queryable, batchId: number, regionId: number, published = false): Promise<number> {
   const seq = (await q.query<{ n: number }>('select coalesce(max(seq), 0) + 1 as n from sy_packages where batch_id = $1 and region_id = $2', [batchId, regionId])).rows[0].n;
-  return (await q.query<{ id: number }>('insert into sy_packages(batch_id, region_id, seq, size) values ($1, $2, $3, 0) returning id', [batchId, regionId, seq])).rows[0].id;
+  return (await q.query<{ id: number }>('insert into sy_packages(batch_id, region_id, seq, size, published) values ($1, $2, $3, 0, $4) returning id', [batchId, regionId, seq, published ? 1 : 0])).rows[0].id;
 }
 
 /**
  * 把句子移到 target：已有任务包 id、'new'（新建一个包）或 null（移出到未分包）。返回目标包 id（未分包为 null）。
  */
-export async function moveSentences(q: Queryable, batchId: number, sentenceIds: number[], target: number | 'new' | null): Promise<number | null> {
+export async function moveSentences(q: Queryable, batchId: number, sentenceIds: number[], target: number | 'new' | null, publishNew = false): Promise<number | null> {
   const s = await pickSentences(q, batchId, sentenceIds);
   let to: number | null = null;
-  if (target === 'new') to = await newPackage(q, batchId, s.regionId);
+  if (target === 'new') to = await newPackage(q, batchId, s.regionId, publishNew);
   else if (target !== null) {
     const p = (await q.query<{ batch_id: number; region_id: number; status: string }>('select batch_id, region_id, status from sy_packages where id = $1', [target])).rows[0];
     if (!p || p.batch_id !== batchId) throw new EditError('目标任务包不存在', 404);
@@ -69,14 +70,14 @@ export async function moveSentences(q: Queryable, batchId: number, sentenceIds: 
 /** 按每包 size 句拆开：前 size 句留在原包，其余依次放进新建的包。返回新建的包数 */
 export async function splitPackage(q: Queryable, packageId: number, size: number): Promise<number> {
   if (!Number.isInteger(size) || size < 1) throw new EditError('每包句数至少 1 句', 400);
-  const p = (await q.query<{ batch_id: number; status: string }>('select batch_id, status from sy_packages where id = $1', [packageId])).rows[0];
+  const p = (await q.query<{ batch_id: number; status: string; published: boolean }>('select batch_id, status, published from sy_packages where id = $1', [packageId])).rows[0];
   if (!p) throw new EditError('任务包不存在', 404);
   if (p.status !== 'open') throw new EditError('已被领取或已提交的任务包不能拆分');
   const ids = (await q.query<{ id: number }>('select id from sy_sentences where package_id = $1 order by seq', [packageId])).rows.map((r) => r.id);
   if (ids.length <= size) throw new EditError(`这个包只有 ${ids.length} 句，不用拆`, 400);
   let made = 0;
   for (let i = size; i < ids.length; i += size) {
-    await moveSentences(q, p.batch_id, ids.slice(i, i + size), 'new');
+    await moveSentences(q, p.batch_id, ids.slice(i, i + size), 'new', !!p.published);
     made++;
   }
   return made;

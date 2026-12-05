@@ -109,7 +109,7 @@ describe('导入需求包 → 切任务包 → 发布 → 抢单', () => {
       ['竹溪县', 230, 'xinanguanhua/hubei/shiyan/zhuxixian'],
       ['宜都市', 20, 'xinanguanhua/hubei/yichang/yidushi'],
     ]);
-    expect(pre.body.ignored).toBe(1);
+    expect(pre.body.ignored).toBe(0); // xlsx 用来读参考时长，不算忽略
     const done = await admin.post('/api/batches/import/commit', { token: pre.body.token, name: '试录-春客11-16', phase: '试录', packageSize: 100 });
     expect(done.body).toMatchObject({ sentences: 250, packages: 4, skipped: 0 });
     batchId = done.body.id;
@@ -127,6 +127,26 @@ describe('导入需求包 → 切任务包 → 发布 → 抢单', () => {
     const pre = await admin.post('/api/batches/import/preview', undefined, { form: f });
     expect(pre.body.counties).toHaveLength(1);
     expect(pre.body.counties[0]).toMatchObject({ county: '房县', sentences: 3 });
+  });
+
+  it('只发布选中的包：批次跟着发布，兼职只看得到选中的；包可以改名；取消发布后又看不到', async () => {
+    const pkgs = (await admin.get(`/api/batches/${batchId}`)).body.packages;
+    expect(pkgs.every((p: any) => !p.published)).toBe(true);
+    const p2 = pkgs[1].id;
+    expect((await admin.post(`/api/batches/${batchId}/packages/publish`, { ids: [] })).status).toBe(400);
+    expect((await admin.post(`/api/batches/${batchId}/packages/publish`, { ids: [p2] })).body).toEqual({ changed: 1, batchPublished: true });
+    const d = (await admin.get(`/api/batches/${batchId}`)).body;
+    expect(d.batch.status).toBe('published');
+    expect(d.packages.map((p: any) => p.published)).toEqual([false, true, false, false]);
+    expect((await admin.patch(`/api/batches/packages/${p2}`, { name: '竹溪 · 试录第一轮' })).body).toEqual({ ok: true, name: '竹溪 · 试录第一轮' });
+    expect((await admin.patch(`/api/batches/packages/${p2}`, { name: 'x'.repeat(51) })).status).toBe(400);
+    const a = (await workerA.get('/api/w/packages')).body.available;
+    expect(a.map((p: any) => [p.seq, p.name])).toEqual([[2, '竹溪 · 试录第一轮']]);
+    expect((await workerA.post(`/api/w/packages/${pkgs[0].id}/claim`)).status).toBe(409);
+    expect((await admin.post(`/api/batches/${batchId}/packages/publish`, { ids: [p2], published: false })).body).toEqual({ changed: 1, batchPublished: false });
+    expect((await workerA.get('/api/w/packages')).body.available).toEqual([]);
+    await admin.patch(`/api/batches/packages/${p2}`, { name: '' });
+    expect((await admin.get(`/api/batches/packages/${p2}`)).body.package.name).toBeNull();
   });
 
   it('未发布的批次兼职看不到；发布后只看到自己区县的包', async () => {
