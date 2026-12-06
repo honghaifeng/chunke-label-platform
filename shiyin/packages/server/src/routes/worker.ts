@@ -11,6 +11,7 @@ import { requireUser } from '../auth/session';
 import type { Queryable } from '../db';
 import { CURRENT } from './batches';
 import { expireOverdue, reopenPackage } from '../packageLife';
+import { intParams } from '../params';
 
 interface Home {
   home_province: string | null;
@@ -57,6 +58,7 @@ const PKG_COLS = `p.id, p.seq, p.name, p.size, p.status, p.claimed_at as "claime
 export function workerRouter(ctx: AppCtx) {
   const r = Router();
   r.use(requireUser('recorder'));
+  intParams(r, 'id');
 
   r.get('/me', async (req, res) => {
     const u = (await ctx.db.query(
@@ -186,8 +188,10 @@ export function workerRouter(ctx: AppCtx) {
   /** 放弃任务包：退回池子别人可以再领；已录的作废（不计时长，后台仍可查看） */
   r.post('/packages/:id/release', async (req, res) => {
     const id = Number(req.params.id);
-    const owned = (await ctx.db.query('select 1 from sy_packages where id = $1 and claimed_by = $2', [id, req.user!.id])).rows.length;
-    if (!owned || !(await ctx.db.tx((q) => reopenPackage(q, id, 'released', ['claimed'])))) return res.status(404).json({ error: '任务包不存在或不能放弃' });
+    // 归属检查放在事务里、写进 update 条件：只放弃仍在自己名下、录制中的包
+    if (!(await ctx.db.tx((q) => reopenPackage(q, id, 'released', ['claimed'], false, req.user!.id)))) {
+      return res.status(409).json({ error: '任务包不存在、已不在你名下，或不能放弃' });
+    }
     await audit(ctx.db, req.user!.id, 'package_release', String(id));
     res.json({ ok: true });
   });

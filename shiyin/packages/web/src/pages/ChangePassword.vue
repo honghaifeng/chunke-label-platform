@@ -28,7 +28,7 @@ async function submit() {
 }
 
 async function out() {
-  await logout();
+  if (!(await logout())) return;
   await router.replace('/login');
 }
 </script>

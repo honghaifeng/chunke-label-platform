@@ -4,7 +4,7 @@
  */
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue';
 import type { QcIssue } from '@shiyin/shared';
-import { MicSession, preloadWorklet, type ProcessingFlags } from './recorder';
+import { MicResumeTimeoutError, MicSession, preloadWorklet, type ProcessingFlags } from './recorder';
 import { processInBackground, warmUpProcessor, type ProcessedRecording } from './process';
 
 export type TakePhase = 'idle' | 'opening' | 'arming' | 'speaking' | 'finishing' | 'processing' | 'review';
@@ -13,6 +13,8 @@ const PRE_ROLL_MS = 600;
 const POST_ROLL_MS = 500;
 const WARMUP_MS = 800;
 const MAX_SPEAK_SEC = 61;
+/** 机检出这些问题，多半是麦克风会话坏了（被系统收回 / 静音），下次录音前整个重建 */
+const REBUILD_ON = new Set(['digital_silence', 'no_voice', 'interrupted']);
 
 export function useTake() {
   const mic = new MicSession();
@@ -30,6 +32,9 @@ export function useTake() {
   mic.onLevel = (l) => (level.value = l);
   mic.onInterrupt = (r) => liveInterrupts.value.push(r);
   let timer: number | undefined;
+  /** 停止录音时记下麦克风信息：之后会话可能被拆掉重建，提交时就读不到了 */
+  let capSettings: Record<string, unknown> = {};
+  let capLabel = '';
 
   const issues = computed<QcIssue[]>(() => {
     const list = [...(result.value?.final.issues ?? [])];
@@ -58,7 +63,8 @@ export function useTake() {
       phase.value = 'idle';
       const e = err as DOMException;
       error.value =
-        e?.name === 'NotAllowedError' ? '麦克风权限被拒绝。请在浏览器设置里允许本网站使用麦克风后刷新页面。'
+        err instanceof MicResumeTimeoutError ? err.message
+        : e?.name === 'NotAllowedError' ? '麦克风权限被拒绝。请在浏览器设置里允许本网站使用麦克风后刷新页面。'
         : e?.name === 'NotFoundError' ? '没有找到麦克风。'
         : `打开麦克风失败：${e?.message ?? err}`;
       return;
@@ -85,6 +91,8 @@ export function useTake() {
     phase.value = 'finishing';
     await new Promise((r) => setTimeout(r, POST_ROLL_MS));
     const cap = await mic.stop();
+    capSettings = mic.settingsRaw();
+    capLabel = mic.track?.label ?? '';
     // 被打断过：麦克风可能已被系统收回，下次整个重建
     if (cap.interruptions.length) mic.teardown();
     interruptions.value = cap.interruptions;
@@ -93,6 +101,8 @@ export function useTake() {
     try {
       const r = await processInBackground(cap.samples, cap.sampleRate);
       result.value = r;
+      // 麦克风没有声音 / 完全无声 / 被中断：复用旧会话重录还是没声音，下次开始前重建
+      if (r.final.issues.some((i) => REBUILD_ON.has(i.code))) mic.teardown();
       audioSrc.value = URL.createObjectURL(new Blob([r.wav as BlobPart], { type: 'audio/wav' }));
       phase.value = 'review';
     } catch (err) {
@@ -107,8 +117,8 @@ export function useTake() {
       userAgent: navigator.userAgent,
       contextSampleRate: nativeRate.value,
       applied: applied.value,
-      settings: mic.settingsRaw(),
-      trackLabel: mic.track?.label ?? '',
+      settings: capSettings,
+      trackLabel: capLabel,
       warmupCutSec: result.value?.warmupCutSec ?? 0,
       startArtifactSec: result.value?.startArtifactSec ?? null,
       inWorker: result.value?.inWorker ?? null,

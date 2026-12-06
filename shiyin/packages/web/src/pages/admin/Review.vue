@@ -3,8 +3,13 @@
 import { computed, onMounted, ref, watch } from 'vue';
 import { get, post } from '../../lib/api';
 import { useNow } from '../../lib/now';
+import { toast } from '../../lib/toast';
+import { useAsk } from '../../lib/admin/ask';
+import { clampPage } from '../../lib/admin/page';
+import { errMsg } from '../../lib/admin/run';
 import { fmtDateTime, fmtHours, fmtLeft, leftUrgent, pkgName } from '../../lib/types';
 import Icon from '../../components/Icon.vue';
+import ConfirmDialog from '../../components/ConfirmDialog.vue';
 import PackageDrawer from '../../components/PackageDrawer.vue';
 import Pager from '../../components/Pager.vue';
 
@@ -34,16 +39,30 @@ async function load() {
       get<{ total: number }>(`/api/batches/packages?status=submitted&${q}`),
       get<{ total: number }>(`/api/batches/packages?status=claimed&${q}`),
     ]);
-    list.value = l;
     counts.value = { submitted: s.total, claimed: c.total };
+    // 数据变少（审完、批量通过）后当前页越界：夹回最后一页，watch(page) 会重新加载
+    const p = clampPage(page.value, l.total, l.size || 1);
+    if (p !== page.value) {
+      page.value = p;
+      return;
+    }
+    list.value = l;
     picked.value = new Set();
   } catch (err) {
-    error.value = (err as Error).message;
+    error.value = errMsg(err);
   }
 }
-onMounted(async () => {
-  batches.value = await get('/api/batches');
-  await load();
+async function loadBatches() {
+  try {
+    batches.value = await get('/api/batches');
+  } catch (err) {
+    // 批次下拉加载失败不影响列表，只是不能按批次筛
+    toast(`批次列表加载失败：${errMsg(err)}`, 'bad');
+  }
+}
+onMounted(() => {
+  void loadBatches();
+  void load();
 });
 watch([tab, batchId], () => {
   page.value = 1;
@@ -65,14 +84,17 @@ function pick(id: number) {
   else s.add(id);
   picked.value = s;
 }
-async function approvePicked() {
-  if (!confirm(`批量通过选中的 ${picked.value.size} 个任务包？建议先抽查试听。`)) return;
-  try {
-    await post('/api/batches/packages/approve', { ids: [...picked.value] });
-    await load();
-  } catch (err) {
-    error.value = (err as Error).message;
-  }
+const { ask, busy: askBusy, open: openAsk, confirm: runAsk, cancel: cancelAsk } = useAsk();
+function approvePicked() {
+  const ids = [...picked.value];
+  openAsk({
+    title: `批量通过选中的 ${ids.length} 个任务包？`, message: '建议先抽查试听几句再批量通过。', okText: '全部通过',
+    run: async () => {
+      await post('/api/batches/packages/approve', { ids });
+      toast(`已通过 ${ids.length} 个任务包`);
+      await load();
+    },
+  });
 }
 </script>
 
@@ -125,6 +147,7 @@ async function approvePicked() {
     </div>
 
     <PackageDrawer v-if="drawerId" :key="drawerId" :pkg-id="drawerId" :next-id="nextOf(drawerId)" @close="drawerId = null" @changed="load" @open="drawerId = $event" />
+    <ConfirmDialog v-if="ask" :title="ask.title" :message="ask.message" :ok-text="ask.okText" :danger="ask.danger" :busy="askBusy" @confirm="runAsk" @cancel="cancelAsk" />
   </div>
 </template>
 

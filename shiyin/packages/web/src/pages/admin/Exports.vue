@@ -1,8 +1,12 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue';
+import { onMounted, ref } from 'vue';
 import { get, post } from '../../lib/api';
 import { fmtHours } from '../../lib/types';
+import { toast } from '../../lib/toast';
+import { useAsk } from '../../lib/admin/ask';
+import { usePoller } from '../../lib/admin/poll';
 import Icon from '../../components/Icon.vue';
+import ConfirmDialog from '../../components/ConfirmDialog.vue';
 
 interface ExportRow {
   id: number; kind: string; status: 'running' | 'done' | 'failed' | 'voided'; createdAt: string; audioCount: number; voiceSec: number;
@@ -10,32 +14,30 @@ interface ExportRow {
 }
 
 const rows = ref<ExportRow[]>([]);
-let timer: number | undefined;
-async function load() {
+/** 有导出在生成时每 1.5 秒刷新一次；出错后退避重试并显示错误，卸载后不再续定时器 */
+const { run: load, error } = usePoller(async () => {
   rows.value = await get<ExportRow[]>('/api/exports');
-  window.clearTimeout(timer);
-  if (rows.value.some((e) => e.status === 'running')) timer = window.setTimeout(load, 1500);
-}
+  return rows.value.some((e) => e.status === 'running');
+});
 onMounted(load);
-onBeforeUnmount(() => window.clearTimeout(timer));
 
-const msg = ref('');
-const error = ref('');
+const { ask, busy: askBusy, open: openAsk, confirm: runAsk, cancel: cancelAsk } = useAsk();
+const reason = ref('');
 /** 作废一次导出：这批录音回到“未导出”，下次“只导出新增的”会重新带上（编号、文件名不变）。用于甲方退回、文件损坏等 */
-async function voidExport(e: ExportRow) {
-  const reason = prompt(`作废导出 #${e.id}（${e.audioCount} 条）？\n作废后不能再下载，这些录音回到“未导出”，下次导出新增时会重新包含。\n\n可以写一下原因（选填）：`, '');
-  if (reason === null) return;
-  msg.value = '';
-  error.value = '';
-  try {
-    const r = await post<{ restored?: number }>(`/api/exports/${e.id}/void`, { reason });
-    msg.value = r.restored
-      ? `导出 #${e.id} 已作废，${r.restored} 条录音回到“未导出”，可以在批次详情里按“只导出新增”重新导出`
-      : `导出 #${e.id} 已作废（其中的录音还在别的有效导出里，仍算已导出）`;
-    await load();
-  } catch (err) {
-    error.value = (err as Error).message;
-  }
+function voidExport(e: ExportRow) {
+  reason.value = '';
+  openAsk({
+    title: `作废导出 #${e.id}（${e.audioCount} 条）？`,
+    message: '作废后不能再下载，这些录音回到“未导出”，下次导出新增时会重新包含。',
+    okText: '作废', danger: true,
+    run: async () => {
+      const r = await post<{ restored?: number }>(`/api/exports/${e.id}/void`, { reason: reason.value.trim() });
+      toast(r.restored
+        ? `导出 #${e.id} 已作废，${r.restored} 条录音回到“未导出”，可以在批次详情里按“只导出新增”重新导出`
+        : `导出 #${e.id} 已作废（其中的录音还在别的有效导出里，仍算已导出）`, 'ok', 5000);
+      await load();
+    },
+  });
 }
 
 const mb = (b: number) => (b > 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${(b / 1e6).toFixed(1)} MB`);
@@ -48,8 +50,7 @@ const STATUS = { running: ['生成中', 'blue'], done: ['已完成', 'ok'], fail
       <div><h1>导出记录</h1><div class="sub">各批次导出的语音包。在“需求批次”详情页底部发起导出</div></div>
       <button class="btn sm" @click="load"><Icon name="refresh" /> 刷新</button>
     </div>
-    <p v-if="error" class="banner bad">{{ error }}</p>
-    <p v-if="msg" class="banner ok">{{ msg }}</p>
+    <p v-if="error" class="banner bad">加载失败：{{ error }}</p>
     <div class="panel">
       <div class="table-wrap">
         <table class="grid">
@@ -77,5 +78,8 @@ const STATUS = { running: ['生成中', 'blue'], done: ['已完成', 'ok'], fail
         </table>
       </div>
     </div>
+    <ConfirmDialog v-if="ask" :title="ask.title" :message="ask.message" :ok-text="ask.okText" :danger="ask.danger" :busy="askBusy" @confirm="runAsk" @cancel="cancelAsk">
+      <input v-model="reason" class="input" maxlength="200" placeholder="作废原因（选填），如：甲方退回、文件损坏" autofocus />
+    </ConfirmDialog>
   </div>
 </template>

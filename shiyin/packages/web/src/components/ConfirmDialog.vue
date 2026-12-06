@@ -11,8 +11,14 @@ const props = withDefaults(defineProps<{ title: string; message?: string; okText
 });
 const emit = defineEmits<{ confirm: []; cancel: [] }>();
 const onKey = (e: KeyboardEvent) => {
-  if (e.key === 'Escape') emit('cancel');
-  else if (e.key === 'Enter' && !props.busy && !props.okDisabled && (e.target as HTMLElement)?.tagName !== 'TEXTAREA') emit('confirm');
+  // 中文输入法选词 / 上屏时也会触发 Enter、Esc，这时不处理，免得误触确定或关掉弹窗
+  if (e.isComposing || e.keyCode === 229) return;
+  if (e.key === 'Escape') return emit('cancel');
+  if (e.key !== 'Enter') return;
+  const tag = (e.target as HTMLElement)?.tagName;
+  // 多行输入框里 Enter 是换行；焦点在按钮 / 链接上时交给它自己（比如延期的“6 小时”快捷按钮）
+  if (tag === 'TEXTAREA' || tag === 'BUTTON' || tag === 'A') return;
+  if (!props.busy && !props.okDisabled) emit('confirm');
 };
 onMounted(() => window.addEventListener('keydown', onKey));
 onUnmounted(() => window.removeEventListener('keydown', onKey));

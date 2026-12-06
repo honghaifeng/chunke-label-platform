@@ -14,13 +14,14 @@ const rows = (r: { rows: unknown[]; rowCount?: number | null }) => r.rows.length
 
 /**
  * 把任务包放回池子。已录的录音保留在库里（后台可查），状态改为 released（作废重发时为 rejected），
- * 句子恢复成未录，领取记录结束。from 限定只处理这些状态的包；onlyOverdue 只处理已超时的（防止并发时误放）。
+ * 句子恢复成未录，领取记录结束。from 限定只处理这些状态的包；onlyOverdue 只处理已超时的（防止并发时误放）；
+ * claimedBy 只处理这个人领着的包（兼职自己放弃时用，防止检查之后包已换了主人）。
  */
-export async function reopenPackage(q: Queryable, id: number, outcome: ClaimOutcome, from: string[], onlyOverdue = false): Promise<boolean> {
+export async function reopenPackage(q: Queryable, id: number, outcome: ClaimOutcome, from: string[], onlyOverdue = false, claimedBy?: number): Promise<boolean> {
   const u = await q.query(
     `update sy_packages set status = 'open', claimed_by = null, claimed_at = null, deadline_at = null, submitted_at = null, review_note = null
-      where id = $1 and status in (select value from json_each($2)) and (not $3 or deadline_at < now()) returning id`,
-    [id, from, onlyOverdue],
+      where id = $1 and status in (select value from json_each($2)) and (not $3 or deadline_at < now()) and ($4 is null or claimed_by = $4) returning id`,
+    [id, from, onlyOverdue, claimedBy ?? null],
   );
   if (!rows(u)) return false;
   await q.query(`update sy_recordings set status = $2 where package_id = $1 and status in ('pending_review', 'approved')`, [id, outcome === 'voided' ? 'rejected' : 'released']);
@@ -62,10 +63,11 @@ export async function returnPackage(q: Queryable, id: number, reviewer: number, 
   if (!rows(u)) return null;
   if (!sentenceIds.length) return 0;
   const hit = await q.query<{ recording_id: string }>(
-    `select recording_id from sy_sentences where package_id = $1 and id in (select value from json_each($2)) and recording_id is not null`, [id, sentenceIds],
+    `select recording_id from sy_sentences where package_id = $1 and id in (select value from json_each($2)) and status = 'done' and recording_id is not null`, [id, sentenceIds],
   );
   const recIds = hit.rows.map((r) => r.recording_id);
   await q.query(`update sy_recordings set status = 'rejected' where id in (select value from json_each($1))`, [recIds]);
-  await q.query(`update sy_sentences set status = 'available', recording_id = null where package_id = $1 and id in (select value from json_each($2))`, [id, sentenceIds]);
+  // 只退回真正录完的句子：已停用的句子不能被这里重新启用
+  await q.query(`update sy_sentences set status = 'available', recording_id = null where package_id = $1 and id in (select value from json_each($2)) and status = 'done'`, [id, sentenceIds]);
   return recIds.length;
 }

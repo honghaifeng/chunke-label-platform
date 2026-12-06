@@ -21,7 +21,7 @@ onMounted(async () => {
 });
 watch(() => route.fullPath, loadPending);
 async function out() {
-  await logout();
+  if (!(await logout())) return;
   await router.replace('/login');
 }
 

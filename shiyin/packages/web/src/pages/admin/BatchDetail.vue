@@ -1,10 +1,13 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { del, get, patch, post } from '../../lib/api';
 import { useNow } from '../../lib/now';
 import { toast } from '../../lib/toast';
 import { BATCH_STATUS, fmtDateTime, fmtHours, fmtLeft, leftUrgent, PACKAGE_STATUS, pkgName, UNPUBLISHED } from '../../lib/types';
+import { useClientPage } from '../../lib/admin/page';
+import { usePoller } from '../../lib/admin/poll';
+import { errMsg, run } from '../../lib/admin/run';
 import Icon from '../../components/Icon.vue';
 import ConfirmDialog from '../../components/ConfirmDialog.vue';
 import PackageDrawer from '../../components/PackageDrawer.vue';
@@ -31,19 +34,25 @@ const pkgs = ref<Pkg[]>([]);
 /** 未分包的句子（从任务包里移出来的） */
 const loose = ref<Loose[]>([]);
 const error = ref('');
+/** 正在加载批次（首次加载时显示“加载中”） */
+const loading = ref(false);
 const countyFilter = ref('');
 const statusFilter = ref('');
 
 
 async function load() {
+  loading.value = true;
   try {
     const d = await get<{ batch: Batch; packages: Pkg[]; unassigned: Loose[] }>(`/api/batches/${id}`);
     batch.value = d.batch;
     pkgs.value = d.packages;
     loose.value = d.unassigned ?? [];
     loosePicked.value = new Set([...loosePicked.value].filter((x) => loose.value.some((l) => l.id === x)));
+    error.value = '';
   } catch (err) {
-    error.value = (err as Error).message;
+    error.value = errMsg(err);
+  } finally {
+    loading.value = false;
   }
   await loadLabel();
 }
@@ -70,10 +79,9 @@ const counties = computed(() => [...new Map(pkgs.value.map((p) => [p.regionId, `
 /** 状态筛选：“unpublished” = 还没发布的包；“open” 只算已发布、等人领的 */
 const statusOk = (p: Pkg, f: string) => !f || (f === 'unpublished' ? p.status === 'open' && !p.published : f === 'open' ? p.status === 'open' && p.published : p.status === f);
 const shown = computed(() => pkgs.value.filter((p) => (!countyFilter.value || p.regionId === Number(countyFilter.value)) && statusOk(p, statusFilter.value)));
-const page = ref(1);
 const PAGE = 50;
+const { page, paged } = useClientPage(() => shown.value, PAGE);
 watch([countyFilter, statusFilter], () => (page.value = 1));
-const paged = computed(() => shown.value.slice((page.value - 1) * PAGE, page.value * PAGE));
 const stats = computed(() => {
   const s = { sentences: 0, recorded: 0, forced: 0, duration: 0, open: 0, claimed: 0, submitted: 0, approved: 0, workers: new Set<number>() };
   for (const p of pkgs.value) {
@@ -272,33 +280,49 @@ async function placeLoose() {
 const exp = reactive({ onlyNew: true, includeForced: true, reviewedOnly: true, timing: 'voice' as 'voice' | 'file' });
 const expPreview = ref<ExportPreview | null>(null);
 const exportsList = ref<ExportRow[]>([]);
-const expMsg = ref('');
-let timer: number | undefined;
+const expBusy = ref(false);
 
+/** 导出预估：勾选项连着改时可能乱序返回，只认最后一次请求的结果；失败弹 toast，不再静默 */
+let previewSeq = 0;
 async function loadExportPreview() {
-  expPreview.value = await get<ExportPreview>(`/api/batches/${id}/export/preview?onlyNew=${exp.onlyNew}&includeForced=${exp.includeForced}&reviewedOnly=${exp.reviewedOnly}&timing=${exp.timing}`);
-}
-async function loadExports() {
-  exportsList.value = (await get<ExportRow[]>('/api/exports?kind=batch')).filter((e) => e.batchId === id);
-  window.clearTimeout(timer);
-  if (exportsList.value.some((e) => e.status === 'running')) timer = window.setTimeout(async () => { await loadExports(); await loadExportPreview(); }, 1500);
-}
-watch(exp, loadExportPreview);
-async function doExport() {
-  expMsg.value = '';
+  const my = ++previewSeq;
   try {
-    await post(`/api/batches/${id}/export`, { ...exp });
-    await loadExports();
+    const r = await get<ExportPreview>(`/api/batches/${id}/export/preview?onlyNew=${exp.onlyNew}&includeForced=${exp.includeForced}&reviewedOnly=${exp.reviewedOnly}&timing=${exp.timing}`);
+    if (my === previewSeq) expPreview.value = r;
   } catch (err) {
-    expMsg.value = (err as Error).message;
+    if (my === previewSeq) toast(`导出预估加载失败：${errMsg(err)}`, 'bad');
+  }
+}
+/** 导出进度轮询：有生成中的导出就每 1.5 秒刷新；出错退避重试并显示错误；卸载后不再续定时器 */
+let wasRunning = false;
+const { run: loadExports, error: exportsError } = usePoller(async () => {
+  exportsList.value = (await get<ExportRow[]>('/api/exports?kind=batch')).filter((e) => e.batchId === id);
+  const running = exportsList.value.some((e) => e.status === 'running');
+  // 上一轮还在生成（这一轮可能刚生成完）：顺便刷新预估（“只导出新增”的条数会变）
+  if (wasRunning) void loadExportPreview();
+  wasRunning = running;
+  return running;
+});
+watch(exp, () => void loadExportPreview());
+async function doExport() {
+  if (expBusy.value) return;
+  expBusy.value = true;
+  try {
+    if (await run(() => post(`/api/batches/${id}/export`, { ...exp }), '已开始生成语音包')) {
+      wasRunning = true;
+      await loadExports();
+    }
+  } finally {
+    expBusy.value = false;
   }
 }
 
-onMounted(async () => {
+/** 加载批次；成功后再加载导出相关的数据（首次失败时可点“重试”再来一次） */
+async function init() {
   await load();
-  await Promise.all([loadExportPreview(), loadExports()]);
-});
-onBeforeUnmount(() => window.clearTimeout(timer));
+  if (batch.value) await Promise.all([loadExportPreview(), loadExports()]);
+}
+onMounted(init);
 
 const fmtTime = fmtDateTime;
 const toExport = () => document.getElementById('export')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -306,8 +330,15 @@ const mb = (b: number) => (b > 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${(b / 1e6)
 </script>
 
 <template>
-  <div v-if="batch">
+  <div>
     <RouterLink class="back small" to="/admin/batches"><Icon name="back" /> 需求批次</RouterLink>
+    <!-- 错误横幅放在 v-if="batch" 外面：首次加载失败也能看到原因并重试 -->
+    <p v-if="error" class="banner bad row between">
+      <span>{{ batch ? '刷新失败：' : '加载失败：' }}{{ error }}</span>
+      <button class="btn sm" :disabled="loading" @click="batch ? load() : init()">{{ loading ? '加载中…' : '重试' }}</button>
+    </p>
+    <div v-if="!batch && !error" class="panel empty">加载中…</div>
+    <template v-if="batch">
     <div class="page-head">
       <div>
         <h1>{{ batch.name }} <button class="btn sm" title="改名" @click="rename">改名</button> <span class="tag" :class="BATCH_STATUS[batch.status].tone">{{ BATCH_STATUS[batch.status].label }}</span></h1>
@@ -322,7 +353,6 @@ const mb = (b: number) => (b > 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${(b / 1e6)
         <button v-if="stats.recorded === 0" class="btn danger" title="还没有录音的批次才能删除" @click="remove">删除</button>
       </div>
     </div>
-    <p v-if="error" class="banner bad">{{ error }}</p>
 
     <div class="stat-row">
       <div class="stat"><div class="label">任务包 待领 / 录制中</div><div class="value">{{ stats.open }} / {{ stats.claimed }}</div></div>
@@ -467,8 +497,8 @@ const mb = (b: number) => (b > 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${(b / 1e6)
           {{ expPreview.counties.filter((c) => !c.area).map((c) => c.name).join('、') }} 还没配置片区，导出的 area 会是空的。
           <RouterLink to="/admin/regions">去配置片区</RouterLink>（配置后重新生成即可）
         </p>
-        <button class="btn primary" :disabled="!expPreview?.totals.audio" @click="doExport"><Icon name="download" /> 生成语音包</button>
-        <span v-if="expMsg" class="error small" style="margin-left: 8px">{{ expMsg }}</span>
+        <button class="btn primary" :disabled="!expPreview?.totals.audio || expBusy" @click="doExport"><Icon name="download" /> {{ expBusy ? '提交中…' : '生成语音包' }}</button>
+        <p v-if="exportsError" class="banner bad small" style="margin: 12px 0 0">导出记录刷新失败：{{ exportsError }}</p>
         <table v-if="exportsList.length" class="grid" style="margin-top: 12px">
           <thead><tr><th>编号</th><th>时间</th><th>范围</th><th>条数</th><th>大小</th><th>状态</th><th>操作人</th><th></th></tr></thead>
           <tbody>
@@ -492,6 +522,7 @@ const mb = (b: number) => (b > 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${(b / 1e6)
     <ConfirmDialog v-if="ask" :title="ask.title" :message="ask.message" :ok-text="ask.okText" :danger="ask.danger" :busy="askBusy" @confirm="runAsk" @cancel="ask = null">
       <input v-if="ask.input" v-model="askInput" class="input" :placeholder="ask.input" autofocus />
     </ConfirmDialog>
+    </template>
   </div>
 </template>
 

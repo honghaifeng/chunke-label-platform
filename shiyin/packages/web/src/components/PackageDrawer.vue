@@ -45,9 +45,11 @@ async function load() {
   try {
     d = await get<{ package: Pkg; items: Item[]; claims: Claim[] }>(`/api/batches/packages/${props.pkgId}`);
   } catch (err) {
-    // 句子全部移走后包被自动删除了
-    if (pkg.value) return emit('close');
-    throw err;
+    // 已经打开过：多半是句子全部移走后包被自动删除了，直接关掉
+    // 首次加载就失败：提示原因再关掉，免得抽屉一直空白
+    if (!pkg.value) toast(`任务包加载失败：${(err as Error).message}`, 'bad');
+    emit('close');
+    return;
   }
   pkg.value = d.package;
   items.value = d.items;
@@ -57,14 +59,16 @@ async function load() {
 }
 onMounted(load);
 
-async function act(fn: () => Promise<unknown>, ok?: string): Promise<boolean> {
+/** ok 可以是函数：操作成功、重新加载后才计算提示文字（比如用接口返回的新截止时间） */
+async function act(fn: () => Promise<unknown>, ok?: string | (() => string)): Promise<boolean> {
   busy.value = true;
   showNext.value = false;
   try {
     await fn();
     emit('changed');
     await load();
-    if (ok) toast(ok);
+    const m = typeof ok === 'function' ? ok() : ok;
+    if (m) toast(m);
     return true;
   } catch (err) {
     toast((err as Error).message, 'bad');
@@ -189,11 +193,21 @@ function voidPkg() {
     run: () => act(() => post(`/api/batches/packages/${props.pkgId}/void`), '已作废，任务包重新开放'),
   };
 }
+/** 后端把延期限制在 0.01～72 小时，超出会被悄悄截断，所以前端先拦住 */
+const MAX_EXTEND_HOURS = 72;
+const hoursOk = computed(() => typeof hours.value === 'number' && hours.value > 0 && hours.value <= MAX_EXTEND_HOURS);
 function extend() {
   hours.value = 12;
   ask.value = {
     title: '延长截止时间', message: `${pkg.value?.workerName} 的截止时间：${fmtDateTime(pkg.value?.deadlineAt ?? null)}`, okText: '延期', hours: true,
-    run: () => act(() => post(`/api/batches/packages/${props.pkgId}/extend`, { hours: hours.value }), `已延期 ${hours.value} 小时`),
+    run: () => {
+      const h = hours.value;
+      let deadlineAt: string | null = null;
+      return act(async () => {
+        // 接口返回 { deadlineAt }：用它显示新的截止时间
+        deadlineAt = (await post<{ deadlineAt: string }>(`/api/batches/packages/${props.pkgId}/extend`, { hours: h })).deadlineAt ?? null;
+      }, () => `已延期 ${h} 小时，新的截止时间 ${fmtDateTime(deadlineAt ?? pkg.value?.deadlineAt ?? null)}`);
+    },
   };
 }
 function reclaim() {
@@ -340,12 +354,13 @@ const cols = computed(() => (editable.value ? 4 : reviewing.value ? 8 : 7));
   </div>
 
   <SplitDialog v-if="splitting && pkg" :pkg="{ ...pkg, size: items.length }" @close="splitting = false" @done="emit('changed'); load()" />
-  <ConfirmDialog v-if="ask" :title="ask.title" :message="ask.message" :ok-text="ask.okText" :danger="ask.danger" :busy="busy" :ok-disabled="ask.hours && !(hours > 0)" @confirm="runAsk" @cancel="ask = null">
+  <ConfirmDialog v-if="ask" :title="ask.title" :message="ask.message" :ok-text="ask.okText" :danger="ask.danger" :busy="busy" :ok-disabled="ask.hours && !hoursOk" @confirm="runAsk" @cancel="ask = null">
     <input v-if="ask.rename" v-model="nameInput" class="input" maxlength="50" :placeholder="`第 ${pkg?.seq} 包`" autofocus />
     <div v-if="ask.hours" class="row hours">
       <button v-for="h in [6, 12, 24, 48]" :key="h" class="btn sm" :class="{ primary: hours === h }" @click="hours = h">{{ h }} 小时</button>
-      <input v-model.number="hours" type="number" min="1" class="input" />
+      <input v-model.number="hours" type="number" min="0.01" :max="MAX_EXTEND_HOURS" step="any" class="input" :class="{ invalid: !hoursOk }" />
     </div>
+    <p v-if="ask.hours && !hoursOk" class="small bad" style="margin: 6px 0 0">{{ hours > MAX_EXTEND_HOURS ? `一次最多延期 ${MAX_EXTEND_HOURS} 小时` : '请输入大于 0 的小时数' }}</p>
   </ConfirmDialog>
 </template>
 

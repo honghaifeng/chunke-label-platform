@@ -9,10 +9,12 @@ import { audit } from '../audit';
 import { requireUser } from '../auth/session';
 import { expireOverdue } from '../packageLife';
 import { CURRENT } from './batches';
+import { intParams } from '../params';
 
 export function workersRouter(ctx: AppCtx) {
   const r = Router();
   r.use(requireUser('admin'));
+  intParams(r, 'id');
 
   r.get('/', async (req, res) => {
     await expireOverdue(ctx.db);

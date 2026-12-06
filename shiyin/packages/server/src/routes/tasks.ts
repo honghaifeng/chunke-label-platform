@@ -68,9 +68,11 @@ export function tasksRouter(ctx: AppCtx) {
       )).rows;
       const need = count - mine.length;
       if (need <= 0) return mine;
+      // 只派旧句子池里的句子：任务包 / 需求批次里的句子（包括移出到未分包的）走兼职抢单，不能被这里领走
       const fresh = (await q.query<Row>(
         `update sy_sentences set status = 'assigned', assigned_speaker_id = $2, assigned_user_id = $3, lease_until = ts_add(now(), ${LEASE_MINUTES * 60})
           where id in (select id from sy_sentences where region_id = $1 and status = 'available'
+                         and package_id is null and batch_id is null
                          and last_skip_speaker_id is not $2
                        order by skips, seq limit $4)
           returning id, seq, text_dialect, text_mandarin, category, lease_until`,

@@ -5,6 +5,7 @@ import { capabilityCheck, MicSession, preloadWorklet, type ProcessingFlags } fro
 import { processInBackground, warmUpProcessor, type ProcessedRecording } from '../lib/process';
 import { enqueue, drain, queueState, startQueue } from '../lib/uploadQueue';
 import { getAccessCode, setAccessCode } from '../lib/api';
+import { uuid } from '../lib/uuid';
 
 type Phase = 'idle' | 'opening' | 'arming' | 'speaking' | 'finishing' | 'processing' | 'review';
 
@@ -152,7 +153,7 @@ async function save() {
   const r = result.value;
   if (!r) return;
   const report: M0Report = {
-    id: crypto.randomUUID(),
+    id: uuid(),
     clientCreatedAt: new Date().toISOString(),
     tester: setup.tester.trim(),
     deviceLabel: setup.deviceLabel.trim(),

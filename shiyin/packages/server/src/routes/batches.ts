@@ -17,6 +17,8 @@ import { labelStatus, syncPackageToLabel } from '../labelBridge';
 import { deletePackage, EditError, moveSentences, splitPackage } from '../packageEdit';
 import { LocalStore } from '../storage';
 import { loadRegions, matchRegions } from '../regionMatch';
+import { intParams } from '../params';
+import { lastExportId, registerExport } from '../export/register';
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -30,6 +32,8 @@ export const CURRENT = `('pending_review', 'approved')`;
 export function batchesRouter(ctx: AppCtx) {
   const r = Router();
   r.use(requireUser('admin'));
+  // :id、:pid 都必须是整数，否则回 400（不让非数字传进 SQL 报 500）
+  intParams(r, 'id', 'pid');
 
   /** 第一步：上传整个文件夹（多个文件 + paths）或 zip，解析出各区县的句子 */
   r.post('/import/preview', upload.array('files'), async (req, res) => {
@@ -92,13 +96,33 @@ export function batchesRouter(ctx: AppCtx) {
 
     const result = await ctx.db.tx(async (q) => {
       // 先算一遍去重后还剩多少句：一句新的都没有就不建批次（避免建出空批次）
+      // 找区县的规则必须和下面实际写入完全一致（matchRegions 宽松匹配），否则两边算出的“新句子数”对不上。
+      // 这里在内存里模拟写入过程：匹配到的区县改成需求包里的名称，匹配不到的当作新建（用负数临时 id），
+      // 本次前面区县要写入的句子也算进“已有”，后面同一区县重复的不再算新句子
       let freshTotal = 0;
+      const sim = await loadRegions(q);
+      const texts = new Map<number, Set<string>>();
+      let fakeId = 0;
       for (const c of staged.data.counties) {
-        const existing = new Set((await q.query<{ t: string }>(
-          `select s.text_dialect as t from sy_sentences s join sy_regions g on g.id = s.region_id where g.province = $1 and g.city = $2 and g.county = $3`,
-          [c.province, c.city, c.county],
-        )).rows.map((x) => x.t));
-        freshTotal += c.lines.filter((l) => !existing.has(l.rawTranscript)).length;
+        const known = matchRegions(sim, c);
+        let regionId: number;
+        if (known.length === 1) {
+          regionId = known[0].id;
+          Object.assign(known[0], { province: c.province, city: c.city, county: c.county });
+        } else {
+          regionId = --fakeId;
+          sim.push({ id: regionId, province: c.province, city: c.city, county: c.county, area: '', dialect: c.language });
+        }
+        let existing = texts.get(regionId);
+        if (!existing) {
+          existing = regionId > 0
+            ? new Set((await q.query<{ t: string }>('select text_dialect as t from sy_sentences where region_id = $1', [regionId])).rows.map((x) => x.t))
+            : new Set<string>();
+          texts.set(regionId, existing);
+        }
+        const fresh = c.lines.filter((l) => !existing.has(l.rawTranscript));
+        freshTotal += fresh.length;
+        for (const l of fresh) existing.add(l.rawTranscript);
       }
       if (!freshTotal) return null;
       const batch = (await q.query<{ id: number }>(
@@ -179,10 +203,34 @@ export function batchesRouter(ctx: AppCtx) {
     res.json(rows.rows);
   });
 
+  /** 跨批次的任务包列表（审核队列）：默认列出待审核的，先提交的在前。要注册在 /:id 前面，否则 /packages 会被当成批次 id */
+  r.get('/packages', async (req, res) => {
+    await expireOverdue(ctx.db);
+    const qs = req.query as Record<string, string | undefined>;
+    const status = ['open', 'claimed', 'submitted', 'approved'].includes(qs.status ?? '') ? qs.status! : 'submitted';
+    const batchId = qs.batchId && /^[0-9]+$/.test(qs.batchId) ? Number(qs.batchId) : null;
+    const page = Math.max(1, Number(qs.page) || 1);
+    const size = 50;
+    const where = `p.status = $1 and ($2 is null or p.batch_id = $2)`;
+    const rows = await ctx.db.query(
+      `select p.id, p.seq, p.name, p.size, p.status, p.claimed_at as "claimedAt", p.submitted_at as "submittedAt", p.deadline_at as "deadlineAt",
+              p.reviewed_at as "reviewedAt", p.returned_count as "returnedCount", b.id as "batchId", b.name as "batchName",
+              g.id as "regionId", g.province, g.city, g.county, u.id as "workerId", u.display_name as "workerName", o.name as "orgName",
+              (select count(*) from sy_sentences s where s.package_id = p.id and s.status = 'done') as recorded,
+              (select count(*) from sy_recordings c where c.package_id = p.id and c.status in ${CURRENT} and c.forced) as forced,
+              (select coalesce(sum(c.duration_sec), 0) from sy_recordings c where c.package_id = p.id and c.status in ${CURRENT}) as "durationSec"
+         from sy_packages p join sy_batches b on b.id = p.batch_id join sy_regions g on g.id = p.region_id
+         left join sy_users u on u.id = p.claimed_by left join sy_organizations o on o.id = u.org_id
+        where ${where} order by ${status === 'approved' ? 'p.reviewed_at desc' : 'p.submitted_at nulls last, p.id'} limit ${size} offset ${(page - 1) * size}`,
+      [status, batchId],
+    );
+    const total = (await ctx.db.query<{ n: number }>(`select count(*) as n from sy_packages p where ${where}`, [status, batchId])).rows[0].n;
+    res.json({ items: rows.rows, total, page, size });
+  });
+
   /** 批次详情：每个区县的任务包及进度 */
-  r.get('/:id', async (req, res, next) => {
-    // /packages/:pid 注册在后面，非数字的交给后面的路由
-    if (!/^[0-9]+$/.test(String(req.params.id))) return next();
+  r.get('/:id', async (req, res) => {
+    // :id 已由 intParams 校验为整数；/packages 列表注册在前面
     const id = Number(req.params.id);
     await expireOverdue(ctx.db);
     const batch = (await ctx.db.query('select id, name, phase, status, package_size as "packageSize", created_at as "createdAt" from sy_batches where id = $1', [id])).rows[0];
@@ -349,31 +397,6 @@ export function batchesRouter(ctx: AppCtx) {
     res.json({ package: pkg, items: items.rows, claims: claims.rows });
   });
 
-  /** 跨批次的任务包列表（审核队列）：默认列出待审核的，先提交的在前 */
-  r.get('/packages', async (req, res) => {
-    await expireOverdue(ctx.db);
-    const qs = req.query as Record<string, string | undefined>;
-    const status = ['open', 'claimed', 'submitted', 'approved'].includes(qs.status ?? '') ? qs.status! : 'submitted';
-    const batchId = qs.batchId && /^[0-9]+$/.test(qs.batchId) ? Number(qs.batchId) : null;
-    const page = Math.max(1, Number(qs.page) || 1);
-    const size = 50;
-    const where = `p.status = $1 and ($2 is null or p.batch_id = $2)`;
-    const rows = await ctx.db.query(
-      `select p.id, p.seq, p.name, p.size, p.status, p.claimed_at as "claimedAt", p.submitted_at as "submittedAt", p.deadline_at as "deadlineAt",
-              p.reviewed_at as "reviewedAt", p.returned_count as "returnedCount", b.id as "batchId", b.name as "batchName",
-              g.id as "regionId", g.province, g.city, g.county, u.id as "workerId", u.display_name as "workerName", o.name as "orgName",
-              (select count(*) from sy_sentences s where s.package_id = p.id and s.status = 'done') as recorded,
-              (select count(*) from sy_recordings c where c.package_id = p.id and c.status in ${CURRENT} and c.forced) as forced,
-              (select coalesce(sum(c.duration_sec), 0) from sy_recordings c where c.package_id = p.id and c.status in ${CURRENT}) as "durationSec"
-         from sy_packages p join sy_batches b on b.id = p.batch_id join sy_regions g on g.id = p.region_id
-         left join sy_users u on u.id = p.claimed_by left join sy_organizations o on o.id = u.org_id
-        where ${where} order by ${status === 'approved' ? 'p.reviewed_at desc' : 'p.submitted_at nulls last, p.id'} limit ${size} offset ${(page - 1) * size}`,
-      [status, batchId],
-    );
-    const total = (await ctx.db.query<{ n: number }>(`select count(*) as n from sy_packages p where ${where}`, [status, batchId])).rows[0].n;
-    res.json({ items: rows.rows, total, page, size });
-  });
-
   /** 录音文件所在目录（推到标注平台时写绝对路径） */
   const filesDir = ctx.store instanceof LocalStore ? ctx.store.root : path.join(ctx.config.dataDir, 'files');
 
@@ -471,10 +494,12 @@ export function batchesRouter(ctx: AppCtx) {
     if (!batch) return res.status(404).json({ error: '批次不存在' });
     if ((await ctx.db.query(`select 1 from sy_exports where status = 'running'`)).rowCount) return res.status(409).json({ error: '已有导出任务在进行，请等它完成' });
     const o = exportOpts(req.body);
+    const seenId = await lastExportId(ctx.db);
     const plan = await planBatchExport(ctx.db, id, batch.name, o);
     if (!plan.items.length) return res.status(400).json({ error: o.onlyNew ? '没有可导出的新语音（上次导出之后）' : o.reviewedOnly ? '这个批次还没有审核通过的任务包' : '这个批次还没有录音' });
     const regionIds = (await ctx.db.query<{ region_id: number }>('select distinct region_id from sy_packages where batch_id = $1', [id])).rows.map((x) => x.region_id);
-    const exportId = await ctx.db.tx(async (q) => {
+    // 登记在写事务里重新核对“没有在跑的导出”，sample 号不会重复分配，见 export/register.ts
+    const reg = await registerExport(ctx.db, seenId, async (q) => {
       const row = (await q.query<{ id: number }>(
         `insert into sy_exports(status, kind, batch_id, options, region_ids, created_by, audio_count, voice_sec, report)
          values ('running', 'batch', $1, $2, $3, $4, $5, $6, $7) returning id`,
@@ -484,7 +509,10 @@ export function batchesRouter(ctx: AppCtx) {
       for (const it of plan.items) if (it.newSampleNo) await q.query('update sy_recordings set sample_no = $2 where id = $1', [it.recordingId, it.sampleNo]);
       return row.id;
     });
+    if ('busy' in reg) return res.status(409).json({ error: reg.busy });
+    const exportId = reg.ok;
     await audit(ctx.db, req.user!.id, 'batch_export', String(exportId), { batch: id, audio: plan.totals.audio, ...o });
+    // 后台打包。最外层兜住所有错误：后台任务出错不能让进程退出
     void (async () => {
       let last = 0;
       try {
@@ -506,7 +534,7 @@ export function batchesRouter(ctx: AppCtx) {
         console.error('[batch export] failed', err);
         await ctx.db.query(`update sy_exports set status = 'failed', error = $2, finished_at = now() where id = $1`, [exportId, String((err as Error).message).slice(0, 500)]);
       }
-    })();
+    })().catch((err) => console.error('[batch export] 后台任务异常', err));
     res.json({ id: exportId });
   });
 

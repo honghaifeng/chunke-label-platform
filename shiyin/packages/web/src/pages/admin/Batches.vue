@@ -62,7 +62,7 @@ async function pick(e: Event) {
     for (const x of useful) f.append('files', x, x.name);
     f.append('paths', JSON.stringify(useful.map((x) => (x as File & { webkitRelativePath?: string }).webkitRelativePath || x.name)));
     if (!useful.length) throw new Error('所选内容里没有 *_metadata.jsonl，请选甲方需求包的文件夹');
-    pre.value = await postForm<Preview>('/api/batches/import/preview', f);
+    pre.value = await postForm<Preview>('/api/batches/import/preview', f, { timeoutMs: 10 * 60_000 });
     name.value = pre.value.suggestedName;
     phase.value = /正式/.test(name.value) ? '正式' : '试录';
   } catch (err) {
@@ -93,7 +93,7 @@ async function commit() {
   busy.value = true;
   importError.value = '';
   try {
-    const r = await post<{ id: number }>('/api/batches/import/commit', { token: pre.value.token, name: name.value, phase: phase.value, packageSize: size.value });
+    const r = await post<{ id: number }>('/api/batches/import/commit', { token: pre.value.token, name: name.value, phase: phase.value, packageSize: size.value }, { timeoutMs: 10 * 60_000 });
     showImport.value = false;
     await router.push(`/admin/batches/${r.id}`);
   } catch (err) {

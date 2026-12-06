@@ -2,7 +2,12 @@
 import { computed, onMounted, ref, watch } from 'vue';
 import { get, patch, post } from '../../lib/api';
 import { durParts, fmtDateTime, fmtHours, GENDER_LABEL } from '../../lib/types';
+import { toast } from '../../lib/toast';
+import { useAsk } from '../../lib/admin/ask';
+import { useClientPage } from '../../lib/admin/page';
+import { errMsg, run } from '../../lib/admin/run';
 import Icon from '../../components/Icon.vue';
+import ConfirmDialog from '../../components/ConfirmDialog.vue';
 import Pager from '../../components/Pager.vue';
 import RegionPicker, { type Place } from '../../components/RegionPicker.vue';
 
@@ -18,19 +23,20 @@ const workers = ref<Worker[]>([]);
 const orgs = ref<Org[]>([]);
 const orgFilter = ref('');
 const q = ref('');
+/** 只放列表加载失败；写操作的结果都用 toast */
 const error = ref('');
-const msg = ref('');
 const secret = ref<{ name: string; password: string } | null>(null);
 const picked = ref(new Set<number>());
 const moveTo = ref('');
-const page = ref(1);
 const PAGE = 50;
+const { ask, busy: askBusy, open: openAsk, confirm: runAsk, cancel: cancelAsk } = useAsk();
 
 async function load() {
   try {
     [workers.value, orgs.value] = await Promise.all([get<Worker[]>('/api/workers'), get<Org[]>('/api/orgs')]);
+    error.value = '';
   } catch (err) {
-    error.value = (err as Error).message;
+    error.value = errMsg(err);
   }
 }
 onMounted(load);
@@ -41,8 +47,8 @@ const shown = computed(() => {
     (!orgFilter.value || (orgFilter.value === 'none' ? w.orgId === null : String(w.orgId) === orgFilter.value))
     && (!k || `${w.displayName}${w.phone}${w.homeCounty}`.includes(k)));
 });
+const { page, paged } = useClientPage(() => shown.value, PAGE);
 watch([orgFilter, q], () => (page.value = 1));
-const paged = computed(() => shown.value.slice((page.value - 1) * PAGE, page.value * PAGE));
 /** 每个组织的汇总（不受搜索影响） */
 const orgSummary = computed(() => {
   const m = new Map<string, { id: string; name: string; people: number; settled: number; review: number }>();
@@ -81,33 +87,50 @@ function pickAll(on: boolean) {
   picked.value = s;
 }
 
-async function move(ids: number[], orgId: string) {
-  if (!ids.length || orgId === '') return;
-  if (orgId === 'none' && !confirm(`把 ${ids.length} 人移出组织？他们会变成“未分组”，不影响已录的时长。`)) return false;
-  msg.value = '';
-  try {
-    const r = await post<{ moved: number }>('/api/workers/move', { ids, orgId: orgId === 'none' ? null : Number(orgId) });
-    msg.value = `已调整 ${r.moved} 人的分组`;
-    picked.value = new Set();
-    moveTo.value = '';
-    await load();
-  } catch (err) {
-    error.value = (err as Error).message;
-  }
-}
-/** 行内改组织：取消了就把下拉框恢复成原来的组织 */
-async function moveOne(w: Worker, el: HTMLSelectElement) {
-  if ((await move([w.id], el.value)) === false) el.value = w.orgId === null ? 'none' : String(w.orgId);
-}
-async function toggle(w: Worker) {
-  if (w.active && !confirm(`停用 ${w.displayName}？停用后无法登录和录音。`)) return;
-  await patch(`/api/users/${w.id}`, { active: !w.active });
+/** 真正调接口调整分组；失败抛错，由调用方决定怎么提示 */
+async function doMove(ids: number[], orgId: string) {
+  const r = await post<{ moved: number }>('/api/workers/move', { ids, orgId: orgId === 'none' ? null : Number(orgId) });
+  toast(`已调整 ${r.moved} 人的分组`);
+  picked.value = new Set();
+  moveTo.value = '';
   await load();
 }
-async function resetPw(w: Worker) {
-  if (!confirm(`重置 ${w.displayName} 的密码？`)) return;
-  const r = await post<{ tempPassword: string }>(`/api/users/${w.id}/reset-password`);
-  secret.value = { name: `${w.displayName}（${w.phone}）`, password: r.tempPassword };
+/**
+ * 调整分组。onFail：失败或取消时调用（行内下拉框用它回滚）。
+ * 移出组织要先确认；确认框里失败会弹 toast 并保持打开，用户点取消时再回滚。
+ */
+function move(ids: number[], orgId: string, onFail?: () => void) {
+  if (!ids.length || orgId === '') return onFail?.();
+  if (orgId === 'none') {
+    openAsk({
+      title: `把 ${ids.length} 人移出组织？`, message: '他们会变成“未分组”，不影响已录的时长。', okText: '移出', danger: true,
+      run: () => doMove(ids, orgId), onCancel: onFail,
+    });
+    return;
+  }
+  void run(() => doMove(ids, orgId)).then((ok) => { if (!ok) onFail?.(); });
+}
+/** 行内改组织：取消或失败都把下拉框恢复成原来的组织 */
+function moveOne(w: Worker, el: HTMLSelectElement) {
+  move([w.id], el.value, () => (el.value = w.orgId === null ? 'none' : String(w.orgId)));
+}
+function toggle(w: Worker) {
+  const go = async () => {
+    await patch(`/api/users/${w.id}`, { active: !w.active });
+    toast(w.active ? `已停用 ${w.displayName}` : `已启用 ${w.displayName}`);
+    await load();
+  };
+  if (!w.active) return void run(go);
+  openAsk({ title: `停用 ${w.displayName}？`, message: '停用后无法登录和录音。', okText: '停用', danger: true, run: go });
+}
+function resetPw(w: Worker) {
+  openAsk({
+    title: `重置 ${w.displayName} 的密码？`, message: '旧密码立即失效，新密码只显示一次。', okText: '重置密码', danger: true,
+    run: async () => {
+      const r = await post<{ tempPassword: string }>(`/api/users/${w.id}/reset-password`);
+      secret.value = { name: `${w.displayName}（${w.phone}）`, password: r.tempPassword };
+    },
+  });
 }
 /** 替兼职改家乡 */
 const homeEdit = ref<{ w: Worker; place: Place; error: string; busy: boolean } | null>(null);
@@ -125,7 +148,7 @@ async function saveHome() {
   e.error = '';
   try {
     await patch(`/api/workers/${e.w.id}/home`, { homeProvince: e.place.province, homeCity: e.place.city, homeCounty: e.place.county });
-    msg.value = `已把 ${e.w.displayName} 的家乡改为 ${e.place.province}${e.place.city !== e.place.province ? e.place.city : ''}${e.place.county}`;
+    toast(`已把 ${e.w.displayName} 的家乡改为 ${e.place.province}${e.place.city !== e.place.province ? e.place.city : ''}${e.place.county}`);
     homeEdit.value = null;
     await load();
   } catch (err) {
@@ -166,7 +189,6 @@ const who = (w: Worker) => [w.gender ? GENDER_LABEL[w.gender] : '', w.age ? `${w
       <button class="btn primary" @click="settle = { from: '', to: '' }"><Icon name="download" /> 导出结算表</button>
     </div>
     <p v-if="error" class="banner bad">{{ error }}</p>
-    <p v-if="msg" class="banner ok">{{ msg }}</p>
     <div v-if="secret" class="banner ok row between">
       <span><b>{{ secret.name }}</b> 的新密码：<code class="mono">{{ secret.password }}</code>（只显示这一次，登录后须修改）</span>
       <button class="btn sm" @click="secret = null">知道了</button>
@@ -286,6 +308,8 @@ const who = (w: Worker) => [w.gender ? GENDER_LABEL[w.gender] : '', w.age ? `${w
         </div>
       </div>
     </div>
+
+    <ConfirmDialog v-if="ask" :title="ask.title" :message="ask.message" :ok-text="ask.okText" :danger="ask.danger" :busy="askBusy" @confirm="runAsk" @cancel="cancelAsk" />
   </div>
 </template>
 

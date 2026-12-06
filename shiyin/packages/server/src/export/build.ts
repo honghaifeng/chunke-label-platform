@@ -2,7 +2,7 @@
  * 按规划打 zip：WAV 不压缩（压缩率很低还费时间），文本压缩。archiver 自动处理 >4GB 的 ZIP64。
  */
 import { createWriteStream } from 'node:fs';
-import { mkdir, rename, stat } from 'node:fs/promises';
+import { mkdir, rename, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { ZipArchive } from 'archiver';
 import ExcelJS from 'exceljs';
@@ -32,38 +32,69 @@ export async function buildZip(
     zip.on('error', reject);
     zip.on('warning', (err) => reject(err));
   });
-  zip.pipe(out);
+  // 马上挂一个空处理器：archiver 中途出错时 done 可能还没人 await，不挂会触发 unhandledRejection 让进程退出。
+  // 真正的错误由下面 guard 抛出，走 catch 清理
+  done.catch(() => {});
 
-  const totalIn = plan.items.reduce((s, i) => s + i.bytes, 0) || 1;
-  zip.on('progress', (p) => onProgress(Math.min(0.99, p.fs.processedBytes / totalIn)));
+  // 任何一个源文件读出错都让整个打包失败（archiver 不一定会把源文件的错误转成自己的 error 事件，不单独盯着会一直卡住）
+  let failSource: (err: Error) => void = () => {};
+  const sourceFailed = new Promise<never>((_resolve, reject) => {
+    failSource = reject;
+  });
+  sourceFailed.catch(() => {});
+  /** 等 p 完成；中途 zip 出错或源文件出错就立即抛出 */
+  const guard = <T>(p: Promise<T>) => Promise.race([p, done.then(() => p), sourceFailed]);
 
-  for (const t of plan.texts) zip.append(encode(t.path, t.content), { name: t.path });
+  try {
+    zip.pipe(out);
 
-  if (opts.speakerSheet && plan.speakerSheet.length) {
-    const wb = new ExcelJS.Workbook();
-    const ws = wb.addWorksheet('发音人信息');
-    const headers = Object.keys(plan.speakerSheet[0]);
-    ws.addRow(headers);
-    for (const r of plan.speakerSheet) ws.addRow(headers.map((h) => r[h]));
-    ws.columns.forEach((c) => (c.width = 14));
-    zip.append(Buffer.from(await wb.xlsx.writeBuffer()), { name: `${plan.root}/其它文件/发音人信息.xlsx` });
-  }
+    const totalIn = plan.items.reduce((s, i) => s + i.bytes, 0) || 1;
+    zip.on('progress', (p) => onProgress(Math.min(0.99, p.fs.processedBytes / totalIn)));
 
-  // 一个一个来：等上一条写进 zip 再打开下一个文件。一个县几万条录音，一次全打开会耗尽文件句柄
-  for (const item of plan.items) {
-    const f = await store.get(item.storageKey);
-    if (!f) throw new Error(`录音文件丢失：${item.storageKey}`);
-    const written = new Promise<void>((resolve, reject) => {
-      zip.once('entry', () => resolve());
-      f.stream.once('error', reject);
+    for (const t of plan.texts) zip.append(encode(t.path, t.content), { name: t.path });
+
+    if (opts.speakerSheet && plan.speakerSheet.length) {
+      const wb = new ExcelJS.Workbook();
+      const ws = wb.addWorksheet('发音人信息');
+      const headers = Object.keys(plan.speakerSheet[0]);
+      ws.addRow(headers);
+      for (const r of plan.speakerSheet) ws.addRow(headers.map((h) => r[h]));
+      ws.columns.forEach((c) => (c.width = 14));
+      zip.append(Buffer.from(await wb.xlsx.writeBuffer()), { name: `${plan.root}/其它文件/发音人信息.xlsx` });
+    }
+
+    // 一个一个来：等上一条写进 zip 再打开下一个文件。一个县几万条录音，一次全打开会耗尽文件句柄
+    for (const item of plan.items) {
+      const f = await store.get(item.storageKey);
+      if (!f) throw new Error(`录音文件丢失：${item.storageKey}`);
+      f.stream.once('error', (err) => failSource(err));
+      // 按文件名认 entry 事件：前面文本文件的 entry 可能晚到，不能当成这一条写完了
+      const written = new Promise<void>((resolve) => {
+        const onEntry = (e: { name: string }) => {
+          if (e.name !== item.path) return;
+          zip.off('entry', onEntry);
+          resolve();
+        };
+        zip.on('entry', onEntry);
+      });
+      zip.append(f.stream, { name: item.path, store: true });
+      await guard(written);
+    }
+
+    await guard(zip.finalize());
+    await guard(done);
+    await rename(tmp, outFile);
+  } catch (err) {
+    // 中途失败：停掉打包、关掉文件，删掉写了一半的 .part
+    zip.abort();
+    // 等文件句柄真正关掉再删（Windows 上句柄没关时删不掉）
+    if (!out.closed) await new Promise<void>((resolve) => {
+      out.once('close', () => resolve());
+      out.destroy();
     });
-    zip.append(f.stream, { name: item.path, store: true });
-    await written;
+    await rm(tmp, { force: true }).catch(() => {});
+    throw err;
   }
-
-  await zip.finalize();
-  await done;
-  await rename(tmp, outFile);
   onProgress(1);
   return { bytes: (await stat(outFile)).size };
 }

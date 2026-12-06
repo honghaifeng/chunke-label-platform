@@ -4,7 +4,7 @@
  */
 import { reactive } from 'vue';
 import type { M0Report } from '@shiyin/shared';
-import { ApiError, api } from './api';
+import { ApiError, api, uploadTimeoutMs } from './api';
 
 interface QueueItem {
   id: string;
@@ -88,13 +88,14 @@ export async function drain(force = false) {
         const form = new FormData();
         form.append('report', JSON.stringify(item.report));
         form.append('wav', item.wav, `${item.id}.wav`);
-        await api('/api/m0/reports', { method: 'POST', body: form });
+        // 上传超时按录音体积算（默认 15 秒对长录音不够）
+        await api('/api/m0/reports', { method: 'POST', body: form }, { timeoutMs: uploadTimeoutMs(item.wav.size) });
         await del(item.id);
         queueState.uploadedThisSession++;
         queueState.lastError = '';
       } catch (err) {
         item.attempts++;
-        item.lastError = err instanceof ApiError ? `服务器拒收：${err.message}` : `网络错误：${(err as Error).message}`;
+        item.lastError = err instanceof ApiError ? `服务器拒收：${err.message}` : (err as Error).message;
         item.nextTryAt = Date.now() + RETRY_DELAYS[Math.min(item.attempts - 1, RETRY_DELAYS.length - 1)];
         await put(item);
         queueState.lastError = item.lastError;

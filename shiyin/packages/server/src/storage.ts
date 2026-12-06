@@ -3,7 +3,8 @@
  * key 形如 recordings/{regionId}/{uuid}.wav，只允许安全字符，防止路径穿越。
  */
 import { createReadStream } from 'node:fs';
-import { mkdir, rename, stat, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { mkdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { Readable } from 'node:stream';
 
@@ -12,6 +13,8 @@ export interface BlobStore {
   /** 读文件；不存在返回 null */
   get(key: string): Promise<{ stream: Readable; size: number } | null>;
   exists(key: string): Promise<boolean>;
+  /** 删文件；不存在不报错 */
+  delete(key: string): Promise<void>;
 }
 
 const KEY_RE = /^[a-z0-9][a-z0-9/_.-]*$/i;
@@ -31,8 +34,8 @@ export class LocalStore implements BlobStore {
   async put(key: string, bytes: Uint8Array) {
     const f = this.file(key);
     await mkdir(path.dirname(f), { recursive: true });
-    // 先写临时文件再改名，避免写到一半被读到
-    const tmp = `${f}.${process.pid}.tmp`;
+    // 先写临时文件再改名，避免写到一半被读到；临时文件名带随机串，同一 key 并发写入时互不干扰
+    const tmp = `${f}.${process.pid}.${randomUUID()}.tmp`;
     await writeFile(tmp, bytes);
     await rename(tmp, f);
   }
@@ -54,5 +57,9 @@ export class LocalStore implements BlobStore {
     } catch {
       return false;
     }
+  }
+
+  async delete(key: string) {
+    await rm(this.file(key), { force: true });
   }
 }

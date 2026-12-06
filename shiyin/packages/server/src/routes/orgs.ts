@@ -6,6 +6,7 @@ import { Router } from 'express';
 import type { AppCtx } from '../app';
 import { audit } from '../audit';
 import { requireUser } from '../auth/session';
+import { intParams } from '../params';
 
 /** 邀请码：8 位，去掉易混字符 */
 export function newInviteCode(): string {
@@ -16,6 +17,7 @@ export function newInviteCode(): string {
 export function orgsRouter(ctx: AppCtx) {
   const r = Router();
   r.use(requireUser('admin'));
+  intParams(r, 'id');
 
   r.get('/', async (_req, res) => {
     const rows = await ctx.db.query(

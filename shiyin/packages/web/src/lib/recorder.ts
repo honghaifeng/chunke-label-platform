@@ -33,6 +33,28 @@ export async function preloadWorklet(): Promise<boolean> {
   }
 }
 
+/** 恢复 AudioContext 超时：部分安卓 / 微信里 resume() 会一直挂着不返回 */
+const RESUME_TIMEOUT_MS = 2_500;
+
+/** 恢复音频超时：会话已拆掉，用户再点一次就会整个重建 */
+export class MicResumeTimeoutError extends Error {
+  constructor() {
+    super('麦克风没有响应，已重新准备，请再点一次“开始录音”');
+    this.name = 'MicResumeTimeoutError';
+  }
+}
+
+/** 等待 promise，超时返回 false（不抛错） */
+async function within(p: Promise<unknown>, ms: number): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const t = new Promise<boolean>((r) => (timer = setTimeout(() => r(false), ms)));
+  try {
+    return await Promise.race([p.then(() => true, () => true), t]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export class MicSession {
   private stream: MediaStream | null = null;
   private ctx: AudioContext | null = null;
@@ -66,7 +88,7 @@ export class MicSession {
   /** 返回 true 表示这次是新打开的麦克风（需要预热），false 表示复用已打开的会话 */
   async open(): Promise<boolean> {
     if (this.isAlive()) {
-      if (this.ctx!.state !== 'running') await this.ctx!.resume();
+      if (this.ctx!.state !== 'running') await this.resumeOrReset();
       return false;
     }
     // 会话已失效（例如小米锁屏后系统收回麦克风，track 变成 ended），整个重建。
@@ -86,7 +108,8 @@ export class MicSession {
       this.ctx = null;
       throw err;
     }
-    await resumed.catch(() => {});
+    // 这里不判超时，最后统一检查一次状态
+    await within(resumed, RESUME_TIMEOUT_MS);
     await this.ctx.audioWorklet.addModule(workletUrl ?? '/capture-worklet.js');
     const src = this.ctx.createMediaStreamSource(this.stream);
     this.node = new AudioWorkletNode(this.ctx, 'capture-processor', { numberOfInputs: 1, numberOfOutputs: 1, channelCount: 1 });
@@ -118,13 +141,24 @@ export class MicSession {
       if (this.ctx && this.ctx.state !== 'running') this.interrupt(`音频被挂起（AudioContext ${this.ctx.state}）`);
     });
     document.addEventListener('visibilitychange', this.onVisibility);
-    if (this.ctx.state !== 'running') await this.ctx.resume();
+    if (this.ctx.state !== 'running') await this.resumeOrReset();
     return true;
   }
 
-  /** 麦克风轨道还活着、AudioContext 没被关闭 */
+  /** 恢复 AudioContext，最多等 RESUME_TIMEOUT_MS；超时就拆掉会话（下次整个重建）并提示用户再点一次 */
+  private async resumeOrReset() {
+    const ctx = this.ctx!;
+    const ok = await within(ctx.resume(), RESUME_TIMEOUT_MS);
+    if (!ok || (ctx.state as AudioContextState) !== 'running') {
+      this.teardown();
+      throw new MicResumeTimeoutError();
+    }
+  }
+
+  /** 麦克风轨道还活着、没有被系统静音（muted）、AudioContext 没被关闭 */
   isAlive(): boolean {
-    return !!(this.stream && this.ctx && this.node && this.track?.readyState === 'live' && this.ctx.state !== 'closed');
+    const t = this.track;
+    return !!(this.stream && this.ctx && this.node && t?.readyState === 'live' && t.muted === false && this.ctx.state !== 'closed');
   }
 
   /** 同步拆除当前会话（不等待关闭完成），下次 open() 会重新申请麦克风 */

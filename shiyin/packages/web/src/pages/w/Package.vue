@@ -1,9 +1,12 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue';
-import { useRoute, useRouter } from 'vue-router';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router';
 import { NOISE_SCENES } from '@shiyin/shared';
-import { get, post } from '../../lib/api';
-import { enqueueRecording, pendingBySentence, recQueue } from '../../lib/recordingQueue';
+import { ApiError, get, post } from '../../lib/api';
+import { auth, homeFor, login } from '../../lib/auth';
+import { drainRecordings, enqueueRecording, pendingBySentence, recQueue, removeByPackage } from '../../lib/recordingQueue';
+import { toast } from '../../lib/toast';
+import { uuid } from '../../lib/uuid';
 import { useTake } from '../../lib/useTake';
 import { CATEGORY_LABEL, fmtLeft, leftUrgent, pkgName } from '../../lib/types';
 import { useNow } from '../../lib/now';
@@ -27,6 +30,13 @@ const pending = ref(new Map<number, { forced: boolean; failed: boolean }>());
 const cur = ref(0);
 const loadError = ref('');
 const msg = ref('');
+/** 非空：任务包已不在本人名下（超时释放 / 被收回），录音按钮锁住 */
+const lost = ref('');
+/** 后台刷新任务包失败（非网络原因）的提示 */
+const refreshError = ref('');
+/** 本条录音写入本地队列失败的提示（录音保留在页面上，不丢） */
+const saveError = ref('');
+const saving = ref(false);
 
 const noiseKey = `shiyin.noise.p${pid}`;
 const noiseScene = ref<string>((NOISE_SCENES as readonly string[]).includes(localStorage.getItem(noiseKey) ?? '') ? localStorage.getItem(noiseKey)! : '无');
@@ -57,23 +67,57 @@ async function refreshPending() {
   pending.value = await pendingBySentence();
 }
 
-async function load() {
-  loadError.value = '';
+/**
+ * 拉取任务包。401 不跳登录页（页面上可能有还没提交的录音），改为在当前页弹出登录；
+ * 404 说明任务包已不在本人名下，锁住录音。返回是否成功。
+ */
+async function fetchPkg(): Promise<boolean> {
   try {
-    const d = await get<{ package: Pkg; items: Item[] }>(`/api/w/packages/${pid}`);
+    const d = await get<{ package: Pkg; items: Item[] }>(`/api/w/packages/${pid}`, { noAuthRedirect: true });
     pkg.value = d.package;
     items.value = d.items;
-    await refreshPending();
-    const next = items.value.findIndex((it) => stateOf(it) === 'todo');
-    go(next >= 0 ? next : 0);
+    lost.value = '';
+    refreshError.value = '';
+    loadError.value = '';
+    return true;
   } catch (err) {
-    loadError.value = (err as Error).message;
+    if (err instanceof ApiError && err.status === 401) recQueue.needLogin = true;
+    else if (err instanceof ApiError && err.status === 404) lost.value = err.message || '这个任务包已不在你名下（可能超时被释放或被管理员收回）';
+    else if (!pkg.value) loadError.value = (err as Error).message;
+    else if (err instanceof ApiError) refreshError.value = `刷新任务包失败：${err.message}`;
+    // 已有数据时网络不通不打扰，下次再刷
+    return false;
   }
 }
 
+async function load() {
+  loadError.value = '';
+  if (!(await fetchPkg())) return;
+  await refreshPending();
+  const next = items.value.findIndex((it) => stateOf(it) === 'todo');
+  go(next >= 0 ? next : 0);
+}
+
+/** 刷新任务包和待上传标记。任务包拉取失败时不动待上传标记，免得已传完的句子被误显示成“未录” */
+async function sync(): Promise<boolean> {
+  const ok = await fetchPkg();
+  if (ok) await refreshPending().catch(() => {});
+  return ok;
+}
+
+/** 任务包超时或被收回后锁住录音 */
+const locked = computed(() => !!lost.value);
+/** 本地时间已过截止时间：去服务端确认一次（服务端会释放超时的任务包并返回 404） */
+const pastDeadline = computed(() => !!pkg.value?.deadlineAt && pkg.value.status === 'claimed' && new Date(pkg.value.deadlineAt).getTime() <= now.value);
+watch(pastDeadline, (v) => {
+  if (v) void sync();
+});
+
 function go(i: number) {
   if (take.busy.value) return;
+  if (saveError.value && take.result.value && !confirm('刚才这条录音没有保存成功，切换句子会丢弃它。确定切换吗？')) return;
   take.reset();
+  saveError.value = '';
   cur.value = i;
 }
 
@@ -89,22 +133,46 @@ function nextTodo() {
 async function submitTake(forced: boolean) {
   const r = take.result.value;
   const it = item.value;
-  if (!r || !it) return;
+  if (!r || !it || saving.value || locked.value) return;
   if (forced && !confirm('这条没通过机检。强制提交会被标记出来，质检时可能被判无效。\n\n确定强制提交吗？（建议先重录）')) return;
-  await enqueueRecording(
-    {
-      id: crypto.randomUUID(), sentenceId: it.sentenceId, speakerId: 0, transcript: it.textDialect, noiseScene: noiseScene.value,
-      clientCreatedAt: new Date().toISOString(), clientAnalysis: r.final, device: take.deviceInfo(), forced,
-      label: `${pkg.value ? pkgName(pkg.value) : ''}第 ${cur.value + 1} 句`,
-    },
-    r.wav,
-  );
-  await refreshPending();
+  const uid = auth.user?.id;
+  saveError.value = '';
+  saving.value = true;
+  try {
+    if (uid == null) throw new Error('未登录');
+    await enqueueRecording(
+      {
+        id: uuid(), sentenceId: it.sentenceId, speakerId: 0, transcript: it.textDialect, noiseScene: noiseScene.value,
+        clientCreatedAt: new Date().toISOString(), clientAnalysis: r.final, device: take.deviceInfo(), forced,
+        label: `${pkg.value ? pkgName(pkg.value) : ''}第 ${cur.value + 1} 句`,
+      },
+      r.wav,
+      { userId: uid, packageId: pid },
+    );
+  } catch (err) {
+    // 写入本地队列失败（存储满、无痕模式等）：保留这条录音，让兼职再点一次
+    console.error('录音写入本地队列失败', err);
+    saveError.value = '保存失败，请不要离开页面。可以再点一次提交重试，多次失败请联系管理员。';
+    return;
+  } finally {
+    saving.value = false;
+  }
+  await refreshPending().catch(() => {});
   nextTodo();
 }
 
+// 录音保存失败时，离开页面前确认（这条录音只在页面内存里）
+onBeforeRouteLeave(() => {
+  if (saveError.value && take.result.value) return confirm('刚才这条录音没有保存成功，离开页面会丢失。确定离开吗？');
+  return true;
+});
+
 function onMain() {
-  if (take.phase.value === 'idle' || take.phase.value === 'review') void take.start();
+  if (locked.value && take.phase.value !== 'speaking') return;
+  if (take.phase.value === 'idle' || take.phase.value === 'review') {
+    saveError.value = ''; // 主动重录，上一条不要了
+    void take.start();
+  }
   else if (take.phase.value === 'speaking') void take.stop();
 }
 const buttonText = computed(() => ({
@@ -113,34 +181,119 @@ const buttonText = computed(() => ({
 /** 没有说话声、录音被中断、麦克风被收回（纯数字静音）的录音没有用，不能强制提交，只能重录 */
 const unforceable = computed(() => take.issues.value.find((i) => i.code === 'interrupted' || i.code === 'digital_silence' || i.code === 'no_voice') ?? null);
 
+/** 页面内的写操作遇到 401：不跳走，弹出登录 */
+function handleActionError(err: unknown) {
+  if (err instanceof ApiError && err.status === 401) {
+    recQueue.needLogin = true;
+    openLogin();
+    return;
+  }
+  msg.value = (err as Error).message;
+  if (err instanceof ApiError && err.status === 404) void sync();
+}
+
 async function submitPackage() {
   msg.value = '';
   try {
-    await post(`/api/w/packages/${pid}/submit`);
+    await post(`/api/w/packages/${pid}/submit`, undefined, { noAuthRedirect: true });
     await router.replace('/w');
   } catch (err) {
-    msg.value = (err as Error).message;
+    handleActionError(err);
   }
 }
 async function release() {
   const n = counts.value.done + counts.value.pending;
   if (!confirm(n ? `放弃这个任务包？已录的 ${n} 句会作废、不计时长，别人可以重新领走。` : '放弃这个任务包？放弃后别人可以领走。')) return;
+  msg.value = '';
   try {
-    await post(`/api/w/packages/${pid}/release`);
-    await router.replace('/w');
+    await post(`/api/w/packages/${pid}/release`, undefined, { noAuthRedirect: true });
   } catch (err) {
-    msg.value = (err as Error).message;
+    handleActionError(err);
+    return;
   }
+  // 服务端已作废这个包：清掉队列里这个包还没传的录音，免得反复上传被拒
+  await removeByPackage(pid, items.value.map((it) => it.sentenceId)).catch(() => {});
+  await router.replace('/w');
 }
 
-// 上传完成（或被拒收移出队列）后刷新服务端状态，不然被拒收的句子会一直卡在“待上传”
-watch(() => [recQueue.uploaded, recQueue.dropped], async () => {
-  await refreshPending();
-  const d = await get<{ package: Pkg; items: Item[] }>(`/api/w/packages/${pid}`).catch(() => null);
-  if (d) items.value = d.items;
+// 上传成功 / 被拒收后刷新服务端状态（不然被拒收的句子会一直卡在“待上传”）。
+// 不再每传一条就重拉整个任务包：先记下，等这一轮上传结束（队列空闲）再刷新一次。
+let pkgDirty = false;
+watch(() => [recQueue.uploaded, recQueue.dropped], () => {
+  pkgDirty = true;
+  if (!recQueue.uploading) void syncAfterUpload();
+});
+watch(() => recQueue.uploading, (u) => {
+  if (!u && pkgDirty) void syncAfterUpload();
+});
+async function syncAfterUpload() {
+  pkgDirty = false;
+  if (!(await sync())) pkgDirty = true; // 没刷成功，下一轮上传结束时再试
+}
+// 删除被拒收的录音后，这句恢复成“未录”
+watch(() => recQueue.failed.length, () => void refreshPending().catch(() => {}));
+// 队列发现任务包已不在名下 / 已提交：立即刷新
+watch(() => recQueue.packageAlert, () => {
+  if (recQueue.lostPackageId === null || recQueue.lostPackageId === pid) void sync();
 });
 
-onMounted(load);
+// 从后台切回前台：任务包可能在这期间超时或被收回，重新拉一次
+function onVisible() {
+  if (document.visibilityState === 'visible') void sync();
+}
+
+// ---- 登录过期：在当前页重新登录，不离开页面，页面上的录音不丢 ----
+const loginOpen = ref(false);
+const loginName = ref('');
+const loginPwd = ref('');
+const loginError = ref('');
+const loginBusy = ref(false);
+function openLogin() {
+  loginName.value = auth.user?.username ?? localStorage.getItem('shiyin.lastUser') ?? '';
+  loginPwd.value = '';
+  loginError.value = '';
+  loginOpen.value = true;
+}
+async function doLogin() {
+  const prevId = auth.user?.id ?? null;
+  loginError.value = '';
+  loginBusy.value = true;
+  try {
+    const u = await login(loginName.value.trim(), loginPwd.value);
+    localStorage.setItem('shiyin.lastUser', loginName.value.trim());
+    loginOpen.value = false;
+    loginPwd.value = '';
+    recQueue.needLogin = false;
+    if (prevId !== null && u.id !== prevId) {
+      // 换了账号：这个任务包不属于新账号
+      toast('你登录的是另一个账号，这个任务包不属于它，已回到首页', 'bad');
+      await router.replace(homeFor(u));
+      return;
+    }
+    if (u.mustChangePassword) {
+      await router.replace('/change-password');
+      return;
+    }
+    toast('已重新登录，录音继续上传');
+    void drainRecordings(true);
+    await sync();
+  } catch (err) {
+    loginError.value = (err as Error).message;
+  } finally {
+    loginBusy.value = false;
+  }
+}
+// 登录过期时自动弹一次登录框（关掉后横幅上还有入口）
+watch(() => recQueue.needLogin, (v) => {
+  if (v && !loginOpen.value) openLogin();
+});
+
+onMounted(() => {
+  void load();
+  document.addEventListener('visibilitychange', onVisible);
+  if (recQueue.needLogin) openLogin();
+});
+onBeforeUnmount(() => document.removeEventListener('visibilitychange', onVisible));
 </script>
 
 <template>
@@ -149,8 +302,18 @@ onMounted(load);
       <RouterLink class="back" to="/w"><Icon name="back" /> 任务</RouterLink>
       <QueueBar />
     </div>
-    <QueueNotices />
-    <p v-if="loadError" class="banner bad">{{ loadError }}</p>
+    <div v-if="recQueue.needLogin" class="banner bad alert">
+      <b>登录已过期</b>，已录的录音都还在手机里，不会丢。重新登录后自动继续上传。
+      <button class="btn primary sm" style="margin-top: 6px" @click="openLogin">在本页重新登录</button>
+    </div>
+    <QueueNotices hide-login />
+    <div v-if="lost" class="banner bad alert">
+      <b>{{ lost }}</b>
+      <div class="small" style="margin: 4px 0 8px">这个任务包已不能再录音和上传。</div>
+      <button class="btn primary block" @click="router.replace('/w')">返回首页</button>
+    </div>
+    <p v-else-if="loadError" class="banner bad">{{ loadError }} <button class="link" @click="load">重试</button></p>
+    <p v-if="refreshError && !lost" class="banner warn small">{{ refreshError }}</p>
     <p v-if="take.offlineReady.value === false" class="banner warn small">离线处理模块没加载成功，断网时可能录不了，请在有网时刷新页面。</p>
 
     <template v-if="pkg">
@@ -196,7 +359,7 @@ onMounted(load);
             <template v-else-if="take.phase.value === 'opening'">麦克风准备中…</template>
           </div>
           <p v-for="(r, i) in take.liveInterrupts.value" :key="i" class="warn small">⚠ {{ r }}</p>
-          <button class="main-btn" :class="{ stop: take.phase.value === 'speaking', small: take.phase.value === 'review' }" :disabled="take.busy.value" @click="onMain">{{ buttonText }}</button>
+          <button class="main-btn" :class="{ stop: take.phase.value === 'speaking', small: take.phase.value === 'review' }" :disabled="take.busy.value || (locked && take.phase.value !== 'speaking')" @click="onMain">{{ buttonText }}</button>
           <p v-if="take.error.value" class="error">{{ take.error.value }}</p>
         </section>
 
@@ -209,16 +372,17 @@ onMounted(load);
             <li v-for="i in take.issues.value" :key="i.code" :class="i.level === 'block' ? 'bad' : 'warn'">{{ i.message }}</li>
           </ul>
           <audio :src="take.audioSrc.value" controls preload="auto" />
-          <button v-if="take.passed.value" class="btn primary block lg" style="margin-top: 10px" @click="submitTake(false)">提交，下一句</button>
+          <p v-if="saveError" class="banner bad" style="margin: 10px 0 0">{{ saveError }}</p>
+          <button v-if="take.passed.value" class="btn primary block lg" style="margin-top: 10px" :disabled="saving || locked" @click="submitTake(false)">{{ saving ? '保存中…' : '提交，下一句' }}</button>
           <p v-else-if="unforceable" class="small bad" style="margin: 10px 0 0">这条{{ unforceable.code === 'interrupted' ? '录音被中断' : '没有录到有效声音' }}，不能提交，请点上面的“重录”。</p>
           <template v-else>
             <p class="small muted" style="margin: 10px 0 6px">建议点上面的“重录”。确实没法录得更好时，可以强制提交：</p>
-            <button class="btn warn-btn block" @click="submitTake(true)">强制提交（会被标记）</button>
+            <button class="btn warn-btn block" :disabled="saving || locked" @click="submitTake(true)">强制提交（会被标记）</button>
           </template>
         </div>
       </template>
 
-      <div v-if="pkg.status === 'claimed'" class="card">
+      <div v-if="pkg.status === 'claimed' && !locked" class="card">
         <template v-if="counts.todo === 0">
           <p v-if="counts.pending" class="warn small">全部录完了，还有 {{ counts.pending }} 条在上传，传完才能提交任务包。</p>
           <button class="btn primary block lg" :disabled="counts.pending > 0" @click="submitPackage">提交任务包</button>
@@ -228,6 +392,22 @@ onMounted(load);
         <p v-if="msg" class="error small">{{ msg }}</p>
       </div>
     </template>
+
+    <div v-if="loginOpen" class="modal-mask">
+      <form class="modal login-dlg" @submit.prevent="doLogin">
+        <div class="modal-head">登录已过期，请重新登录</div>
+        <div class="modal-body">
+          <p class="small muted" style="margin: 0 0 10px">在本页登录，不会离开录音页面，录音不会丢。请用原来的账号登录。</p>
+          <label class="field">用户名<input v-model="loginName" autocomplete="username" autocapitalize="off" required /></label>
+          <label class="field">密码<input v-model="loginPwd" type="password" autocomplete="current-password" required /></label>
+          <p v-if="loginError" class="error small">{{ loginError }}</p>
+        </div>
+        <div class="modal-foot">
+          <button type="button" class="btn" @click="loginOpen = false">稍后</button>
+          <button class="btn primary" :disabled="loginBusy">{{ loginBusy ? '登录中…' : '登录' }}</button>
+        </div>
+      </form>
+    </div>
   </div>
 </template>
 
@@ -266,4 +446,7 @@ onMounted(load);
 .issues { list-style: none; padding: 0; margin: 0 0 8px; font-size: 14px; }
 audio { width: 100%; margin: 4px 0; }
 .back { display: inline-flex; align-items: center; gap: 2px; }
+.alert { font-size: 14px; border: 1px solid #fca5a5; }
+.link { background: none; border: 0; color: var(--accent); padding: 0; font-size: 13px; }
+.login-dlg { width: min(380px, 100%); }
 </style>

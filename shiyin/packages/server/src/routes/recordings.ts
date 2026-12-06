@@ -17,8 +17,28 @@ import { regionForUser } from '../access';
 import { audit } from '../audit';
 import { requireUser } from '../auth/session';
 import { CURRENT } from './batches';
+import { isUniqueViolation } from '../db';
+import { isIntId } from '../params';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+const AUDIO_DUPLICATE = { error: '这段录音已经上传过（音频重复）', code: 'audio_duplicate' } as const;
+
+interface PkgState {
+  status: string;
+  claimed_by: number | null;
+  overdue: boolean;
+}
+type PkgReject = { error: string; code: 'package_lost' | 'package_submitted' };
+const PKG_STATE_SQL = 'select status, claimed_by, coalesce(deadline_at < now(), false) as overdue from sy_packages where id = $1';
+
+/** 任务包模式能不能往这个包里交录音：必须是本人领取、录制中、没超时；不行返回 409 的内容 */
+function packageReject(pkg: PkgState | undefined, userId: number): PkgReject | null {
+  if (!pkg || pkg.claimed_by !== userId) return { error: '这个任务包已不在你名下（超时释放或被管理员收回）', code: 'package_lost' };
+  if (pkg.status === 'claimed' && pkg.overdue) return { error: '任务包已超时，不能再上传', code: 'package_lost' };
+  if (pkg.status !== 'claimed') return { error: '任务包已提交，不能再改', code: 'package_submitted' };
+  return null;
+}
 
 export interface UploadMeta {
   id: string;
@@ -46,6 +66,7 @@ export function recordingsRouter(ctx: AppCtx) {
       return res.status(400).json({ error: 'meta 不是合法 JSON' });
     }
     if (!UUID_RE.test(String(meta?.id))) return res.status(400).json({ error: 'id 必须是 UUID' });
+    if (!isIntId(meta.sentenceId)) return res.status(400).json({ error: 'sentenceId 不正确' });
 
     // 幂等：已经收过就直接返回之前的结果
     const prev = (await ctx.db.query<{ status: string }>('select status from sy_recordings where id = $1', [meta.id])).rows[0];
@@ -63,12 +84,10 @@ export function recordingsRouter(ctx: AppCtx) {
     const isPackage = sentence.package_id !== null;
     if (isPackage) {
       // 众包模式：只有领了这个任务包的兼职能交；发音人就是他本人在这个区县的编号
-      const pkg = (await ctx.db.query<{ status: string; claimed_by: number | null; overdue: boolean }>(
-        'select status, claimed_by, coalesce(deadline_at < now(), false) as overdue from sy_packages where id = $1', [sentence.package_id],
-      )).rows[0];
-      if (!pkg || pkg.claimed_by !== req.user!.id) return res.status(409).json({ error: '这个任务包已不在你名下（超时释放或被管理员收回）', code: 'package_lost' });
-      if (pkg.status === 'claimed' && pkg.overdue) return res.status(409).json({ error: '任务包已超时，不能再上传', code: 'package_lost' });
-      if (pkg.status !== 'claimed') return res.status(409).json({ error: '任务包已提交，不能再改', code: 'package_submitted' });
+      // 这里先查一遍，不行就早点拒收（不用写文件）；事务里还会再核对一次
+      const pkg = (await ctx.db.query<PkgState>(PKG_STATE_SQL, [sentence.package_id])).rows[0];
+      const bad = packageReject(pkg, req.user!.id);
+      if (bad) return res.status(409).json(bad);
       const sp = (await ctx.db.query<{ id: number }>('select id from sy_speakers where user_id = $1 and region_id = $2', [req.user!.id, sentence.region_id])).rows[0];
       if (!sp) return res.status(409).json({ error: '找不到你的发音人档案，请重新领取任务包', code: 'no_speaker' });
       speakerId = sp.id;
@@ -76,7 +95,8 @@ export function recordingsRouter(ctx: AppCtx) {
     } else {
       const region = await regionForUser(ctx.db, req, sentence.region_id);
       if (!region) return res.status(404).json({ error: '区县不存在或不在你的负责范围' });
-      const speaker = (await ctx.db.query<{ id: number }>('select id from sy_speakers where id = $1 and region_id = $2', [Number(meta.speakerId), region.id])).rows[0];
+      const speaker = !isIntId(meta.speakerId) ? undefined
+        : (await ctx.db.query<{ id: number }>('select id from sy_speakers where id = $1 and region_id = $2', [Number(meta.speakerId), region.id])).rows[0];
       if (!speaker) return res.status(400).json({ error: '发音人不属于这个区县' });
       if (sentence.status === 'done') return res.status(409).json({ error: '这句已经有人录过了，这条不再上传', code: 'sentence_done' });
       speakerId = speaker.id;
@@ -92,8 +112,11 @@ export function recordingsRouter(ctx: AppCtx) {
     const sha256 = createHash('sha256').update(bytes).digest('hex');
     // 测试环境可关掉音频重复拒收（假麦克风会录出完全相同的音频）；库里 sha256 唯一，所以加上录音 id 区分
     const shaKey = ctx.config.skipAudioDedup ? `${sha256}:${meta.id}` : sha256;
-    if (!ctx.config.skipAudioDedup && (await ctx.db.query('select 1 from sy_recordings where sha256 = $1', [sha256])).rowCount) {
-      return res.status(409).json({ error: '这段录音已经上传过（音频重复）', code: 'audio_duplicate' });
+    if (!ctx.config.skipAudioDedup) {
+      const same = (await ctx.db.query<{ id: string; status: string }>('select id, status from sy_recordings where sha256 = $1', [sha256])).rows[0];
+      // 查到的就是这条录音自己（并发重传、前面的幂等检查之后刚落库），按重传处理，不算音频重复
+      if (same?.id === meta.id) return res.json({ id: meta.id, status: same.status, duplicate: true });
+      if (same) return res.status(409).json(AUDIO_DUPLICATE);
     }
 
     let analysis: Analysis;
@@ -116,31 +139,66 @@ export function recordingsRouter(ctx: AppCtx) {
     const accepted = passed || forced;
     const status = accepted ? 'pending_review' : 'machine_failed';
     const key = `recordings/${regionId}/${meta.id}.wav`;
+    // 客户端时间非法（解析不出、离谱的年份）就用服务器当前时间，不能让 toISOString 抛错变成 500
+    const created = new Date(meta.clientCreatedAt || Date.now());
+    const year = created.getUTCFullYear();
+    const clientCreatedAt = Number.isNaN(created.getTime()) || year < 2000 || year > 2100 ? new Date().toISOString() : created.toISOString();
+    // 先写文件再入库：入库成功就一定有文件。事务被拒或出错时把这次写的文件删掉，免得留下孤儿文件
     await ctx.store.put(key, bytes);
+    // 只有库里没有这个 id 的录音时才删：同一 id 并发重传时，文件属于已经入库的那一条
+    const dropFile = async () => {
+      const kept = (await ctx.db.query('select 1 from sy_recordings where id = $1', [meta.id]).catch(() => ({ rowCount: 1 }))).rowCount;
+      if (!kept) await ctx.store.delete(key).catch((err) => console.error('[recordings] 删除孤儿文件失败', key, err));
+    };
 
-    const result = await ctx.db.tx(async (q) => {
-      // 锁住句子，防止两条录音同时把同一句标成完成
-      const s = (await q.query<{ status: string; recording_id: string | null }>('select status, recording_id from sy_sentences where id = $1', [sentence.id])).rows[0];
-      if (accepted && s.status === 'done' && !isPackage) return 'sentence_done' as const;
-      await q.query(
-        `insert into sy_recordings(id, sentence_id, speaker_id, region_id, recorder_id, storage_key, sha256, bytes, duration_sec, voice_sec,
-                                transcript, noise_scene, status, client_analysis, server_analysis, device, client_created_at, forced, package_id)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)`,
-        [meta.id, sentence.id, speakerId, regionId, req.user!.id, key, shaKey, bytes.byteLength, analysis.durationSec, analysis.voiceSec,
-          transcript, meta.noiseScene, status, JSON.stringify(meta.clientAnalysis ?? null), JSON.stringify(analysis),
-          JSON.stringify(meta.device ?? {}), new Date(meta.clientCreatedAt || Date.now()).toISOString(), forced, sentence.package_id],
-      );
-      if (accepted) {
-        // 重录：旧的那条作废，以新录的为准
-        if (s.recording_id) await q.query(`update sy_recordings set status = 'superseded' where id = $1 and status in ('pending_review', 'approved')`, [s.recording_id]);
-        await q.query(`update sy_sentences set status = 'done', recording_id = $2, lease_until = null where id = $1`, [sentence.id, meta.id]);
-      } else if (!isPackage && s.status === 'assigned') {
-        // 旧的句子池模式：机检没过，句子放回池子
-        await q.query(`update sy_sentences set status = 'available', assigned_speaker_id = null, assigned_user_id = null, lease_until = null where id = $1`, [sentence.id]);
+    type TxResult = 'ok' | 'sentence_done' | 'sentence_disabled' | { reject: PkgReject };
+    let result: TxResult;
+    try {
+      // SQLite 没有 for update：db.tx 是 BEGIN IMMEDIATE 写事务，进程内又只有一个连接、事务排队执行，
+      // 事务里读到的状态到提交前不会被别人改，直接在事务里复核即可
+      result = await ctx.db.tx(async (q): Promise<TxResult> => {
+        if (isPackage) {
+          // 再核对一次任务包：领取人、状态、是否超时。防止检查之后包被释放 / 收回 / 提交了还写进来
+          const pkg = (await q.query<PkgState>(PKG_STATE_SQL, [sentence.package_id])).rows[0];
+          const bad = packageReject(pkg, req.user!.id);
+          if (bad) return { reject: bad };
+        }
+        // 防止两条录音同时把同一句标成完成（事务串行执行，这里读到的就是最新状态）
+        const s = (await q.query<{ status: string; recording_id: string | null }>('select status, recording_id from sy_sentences where id = $1', [sentence.id])).rows[0];
+        if (s.status === 'disabled') return 'sentence_disabled';
+        if (accepted && s.status === 'done' && !isPackage) return 'sentence_done';
+        await q.query(
+          `insert into sy_recordings(id, sentence_id, speaker_id, region_id, recorder_id, storage_key, sha256, bytes, duration_sec, voice_sec,
+                                  transcript, noise_scene, status, client_analysis, server_analysis, device, client_created_at, forced, package_id)
+           values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)`,
+          [meta.id, sentence.id, speakerId, regionId, req.user!.id, key, shaKey, bytes.byteLength, analysis.durationSec, analysis.voiceSec,
+            transcript, meta.noiseScene, status, JSON.stringify(meta.clientAnalysis ?? null), JSON.stringify(analysis),
+            JSON.stringify(meta.device ?? {}), clientCreatedAt, forced, sentence.package_id],
+        );
+        if (accepted) {
+          // 重录：旧的那条作废，以新录的为准
+          if (s.recording_id) await q.query(`update sy_recordings set status = 'superseded' where id = $1 and status in ('pending_review', 'approved')`, [s.recording_id]);
+          await q.query(`update sy_sentences set status = 'done', recording_id = $2, lease_until = null where id = $1`, [sentence.id, meta.id]);
+        } else if (!isPackage && s.status === 'assigned') {
+          // 旧的句子池模式：机检没过，句子放回池子
+          await q.query(`update sy_sentences set status = 'available', assigned_speaker_id = null, assigned_user_id = null, lease_until = null where id = $1`, [sentence.id]);
+        }
+        return 'ok';
+      });
+    } catch (err) {
+      await dropFile();
+      // 撞唯一约束（SQLite 的主键 / UNIQUE 冲突）：同一 id 并发重传撞主键，或同一段音频并发提交撞 sha256
+      if (isUniqueViolation(err)) {
+        const same = (await ctx.db.query<{ status: string }>('select status from sy_recordings where id = $1', [meta.id])).rows[0];
+        if (same) return res.json({ id: meta.id, status: same.status, duplicate: true });
+        return res.status(409).json(AUDIO_DUPLICATE);
       }
-      return 'ok' as const;
-    });
+      throw err;
+    }
+    if (result !== 'ok') await dropFile();
+    if (result === 'sentence_disabled') return res.status(409).json({ error: '这句已被管理员停用', code: 'sentence_disabled' });
     if (result === 'sentence_done') return res.status(409).json({ error: '这句已经有人录过了，这条不再上传', code: 'sentence_done' });
+    if (typeof result === 'object') return res.status(409).json(result.reject);
     if (!passed) await audit(ctx.db, req.user!.id, forced ? 'recording_forced' : 'recording_machine_failed', meta.id, analysis.issues.map((i) => i.code));
     res.json({ id: meta.id, status, forced, issues: analysis.issues });
   });

@@ -17,10 +17,20 @@ const me = ref<Me | null>(null);
 const place = ref<Place>({ province: '', city: '', county: '', source: 'manual' });
 const editing = ref(false);
 const msg = ref('');
+const loadError = ref('');
+const loading = ref(false);
 
 async function load() {
-  me.value = await get<Me>('/api/w/me');
-  place.value = { province: me.value.homeProvince, city: me.value.homeCity, county: me.value.homeCounty, source: 'manual' };
+  loadError.value = '';
+  loading.value = true;
+  try {
+    me.value = await get<Me>('/api/w/me');
+    place.value = { province: me.value.homeProvince, city: me.value.homeCity, county: me.value.homeCounty, source: 'manual' };
+  } catch (err) {
+    loadError.value = (err as Error).message;
+  } finally {
+    loading.value = false;
+  }
 }
 onMounted(load);
 
@@ -36,7 +46,8 @@ async function saveHome() {
   }
 }
 async function out() {
-  await logout();
+  // 还有没传完的录音时 logout 会先确认，取消就不退出
+  if (!(await logout())) return;
   await router.replace('/login');
 }
 </script>
@@ -44,6 +55,12 @@ async function out() {
 <template>
   <div class="page">
     <div class="top"><RouterLink class="back" to="/w"><Icon name="back" /> 任务</RouterLink></div>
+    <div v-if="loadError && !me" class="card">
+      <p class="bad" style="margin: 0 0 10px">加载失败：{{ loadError }}</p>
+      <button class="btn primary block" :disabled="loading" @click="load">{{ loading ? '加载中…' : '重试' }}</button>
+      <button class="btn block" style="margin-top: 8px" @click="out">退出登录</button>
+    </div>
+    <p v-else-if="!me" class="muted small">加载中…</p>
     <template v-if="me">
       <div class="card">
         <div class="row between"><b style="font-size: 17px">{{ me.displayName }}</b><span v-if="me.orgName" class="tag blue">{{ me.orgName }}</span></div>

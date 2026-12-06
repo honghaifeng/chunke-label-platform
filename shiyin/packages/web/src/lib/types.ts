@@ -59,8 +59,11 @@ export function durParts(sec: number): [string, string] {
   return [v, u];
 }
 export function fmtHours(sec: number): string {
-  if (sec < 60) return `${Math.round(sec)} 秒`;
-  if (sec < 3600) return `${(sec / 60).toFixed(1)} 分钟`;
+  // 先按显示精度四舍五入再判断单位：59.6 秒显示“1.0 分钟”而不是“60 秒”，59.97 分钟显示“1.00 小时”而不是“60.0 分钟”
+  const s = Math.round(sec);
+  if (s < 60) return `${s} 秒`;
+  const min = Math.round(sec / 6) / 10;
+  if (min < 60) return `${min.toFixed(1)} 分钟`;
   return `${(sec / 3600).toFixed(2)} 小时`;
 }
 
@@ -99,10 +102,10 @@ export const CLAIM_OUTCOME: Record<string, string> = {
   approved: '审核通过', expired: '超时释放', released: '主动放弃', reclaimed: '管理员收回', voided: '作废重发',
 };
 
-/** 距截止还剩多久：“11 小时 23 分”；已过期返回“已超时” */
 /** 任务包时限：12 → “12 小时”；0.1 → “6 分钟” */
 export const fmtLimit = (h: number) => (h >= 1 ? `${Math.round(h * 10) / 10} 小时` : `${Math.max(1, Math.round(h * 60))} 分钟`);
 
+/** 距截止还剩多久：“11 小时 23 分”；已过期返回“已超时” */
 export function fmtLeft(deadline: string | null | undefined, now = Date.now()): string {
   if (!deadline) return '';
   const ms = new Date(deadline).getTime() - now;
@@ -112,8 +115,14 @@ export function fmtLeft(deadline: string | null | undefined, now = Date.now()): 
 }
 export const leftUrgent = (deadline: string | null | undefined, now = Date.now()) => !!deadline && new Date(deadline).getTime() - now < 2 * 3600_000;
 
-export const fmtDateTime = (s: string | null | undefined) =>
-  s ? new Date(s).toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—';
+/** 日期时间：今年的只显示“月/日 时:分”，不是今年的带上年份 */
+export const fmtDateTime = (s: string | null | undefined) => {
+  if (!s) return '—';
+  const d = new Date(s);
+  return d.toLocaleString('zh-CN', {
+    hour12: false, year: d.getFullYear() === new Date().getFullYear() ? undefined : 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
+  });
+};
 
 /** 任务包显示名：管理员改过名就用名字，否则“第 N 包” */
 export const pkgName = (p: { seq: number; name?: string | null }) => p.name || `第 ${p.seq} 包`;

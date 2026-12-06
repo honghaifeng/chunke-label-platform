@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
 import { get, patch, post, postForm } from '../../lib/api';
+import { useClientPage } from '../../lib/admin/page';
 import Icon from '../../components/Icon.vue';
 import Pager from '../../components/Pager.vue';
 
@@ -15,7 +16,6 @@ const error = ref('');
 const msg = ref('');
 const q = ref('');
 const onlyMissing = ref(false);
-const page = ref(1);
 const PAGE = 50;
 
 async function load() {
@@ -33,8 +33,8 @@ const shown = computed(() => {
     (!onlyMissing.value || !g.area)
     && (!k || `${g.province}${g.city}${g.county}${g.dialect}${g.area}${g.batches ?? ''}`.includes(k)));
 });
+const { page, paged } = useClientPage(() => shown.value, PAGE);
 watch([q, onlyMissing], () => (page.value = 1));
-const paged = computed(() => shown.value.slice((page.value - 1) * PAGE, page.value * PAGE));
 const missing = computed(() => regions.value.filter((g) => !g.area).length);
 /** 已经有句子（导入过需求包）但还没配片区的区县：导出时 area 会是空的 */
 const missingUsed = computed(() => regions.value.filter((g) => !g.area && g.sentences > 0).length);
@@ -45,6 +45,11 @@ const draft = ref('');
 function startEdit(g: Region) {
   editing.value = g.id;
   draft.value = g.area;
+}
+/** 行内编辑按回车保存：中文输入法选词上屏的那次回车（isComposing / keyCode 229）不算 */
+function onEditEnter(e: KeyboardEvent, g: Region) {
+  if (e.isComposing || e.keyCode === 229) return;
+  void saveEdit(g);
 }
 async function saveEdit(g: Region) {
   const v = draft.value.trim();
@@ -97,7 +102,7 @@ async function preview() {
     if (file.value) {
       const f = new FormData();
       f.append('file', file.value);
-      plan.value = await postForm('/api/regions/areas/preview', f);
+      plan.value = await postForm('/api/regions/areas/preview', f, { timeoutMs: 5 * 60_000 });
     } else {
       plan.value = await post('/api/regions/areas/preview', { text: text.value });
     }
@@ -164,7 +169,7 @@ async function apply() {
               <td>{{ g.dialect || '—' }}</td>
               <td>
                 <div v-if="editing === g.id" class="row" style="gap: 4px">
-                  <input v-model="draft" class="input inline" maxlength="30" placeholder="如：湖广片" autofocus @keydown.enter="saveEdit(g)" @keydown.esc="editing = null" />
+                  <input v-model="draft" class="input inline" maxlength="30" placeholder="如：湖广片" autofocus @keydown.enter="onEditEnter($event, g)" @keydown.esc="!$event.isComposing && (editing = null)" />
                   <button class="btn sm primary" @click="saveEdit(g)">保存</button>
                   <button class="btn sm" @click="editing = null">取消</button>
                 </div>

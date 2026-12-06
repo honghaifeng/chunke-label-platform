@@ -42,10 +42,13 @@ function fromQuery() {
 }
 /** 改筛选条件：写回网址（除翻页外都回到第 1 页） */
 function set(patch: Partial<Record<Key, string>>) {
-  const next: Record<string, string> = { ...Object.fromEntries(KEYS.map((k) => [k, f[k]])), ...patch };
+  const next: Record<string, string> = Object.fromEntries(KEYS.map((k) => [k, f[k]]));
+  // 先做级联清空（只在上级真的变了时清下级），再用 patch 覆盖：
+  // 这样“第 N 包”链接同时带 batchId 和 packageId 时，packageId 不会被清掉
+  if ('batchId' in patch && patch.batchId !== f.batchId) Object.assign(next, { regionId: '', packageId: '' });
+  if ('regionId' in patch && patch.regionId !== f.regionId) next.packageId = '';
+  Object.assign(next, patch);
   if (!('page' in patch)) next.page = '';
-  if ('batchId' in patch) Object.assign(next, { regionId: '', packageId: '' });
-  if ('regionId' in patch) next.packageId = '';
   const query: Record<string, string> = {};
   for (const [k, v] of Object.entries(next)) if (v && !(k === 'status' && v === 'current')) query[k] = v;
   if (name.value && next.recorderId) query.name = name.value;

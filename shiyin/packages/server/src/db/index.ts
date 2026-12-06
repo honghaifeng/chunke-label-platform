@@ -58,6 +58,21 @@ export function platformNow(d = new Date()): string {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 }
 
+/** SQLite 扩展错误码：主键冲突、唯一约束冲突 */
+const SQLITE_CONSTRAINT_PRIMARYKEY = 1555;
+const SQLITE_CONSTRAINT_UNIQUE = 2067;
+
+/**
+ * 是否为唯一约束冲突（相当于 PG 的 23505）。node:sqlite 抛的错误 code 统一是 ERR_SQLITE_ERROR，
+ * 具体原因在 errcode（扩展错误码）里；保险起见再看一下 message。
+ */
+export function isUniqueViolation(err: unknown): boolean {
+  const e = err as { errcode?: unknown; message?: unknown } | null;
+  if (!e || typeof e !== 'object') return false;
+  if (e.errcode === SQLITE_CONSTRAINT_PRIMARYKEY || e.errcode === SQLITE_CONSTRAINT_UNIQUE) return true;
+  return typeof e.message === 'string' && e.message.includes('UNIQUE constraint failed');
+}
+
 function toParam(v: unknown): unknown {
   if (v === undefined || v === null) return null;
   if (typeof v === 'boolean') return v ? 1 : 0;

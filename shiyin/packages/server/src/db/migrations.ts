@@ -314,6 +314,17 @@ alter table sy_sentences add column ref_duration_sec real;
       }
     },
   },
+  {
+    id: 'sy_004_hot_path_indexes',
+    sql: `
+-- 按句子查录音（任务包详情的重录次数、按批次统计时长）
+create index if not exists sy_recordings_sentence on sy_recordings(sentence_id);
+-- 按批次找未分包的句子、按批次统计
+create index if not exists sy_sentences_batch_package on sy_sentences(batch_id, package_id);
+-- 超时释放：每分钟扫一次录制中且已过期限的任务包
+create index if not exists sy_packages_claimed_deadline on sy_packages(deadline_at) where status = 'claimed';
+`,
+  },
 ];
 
 export async function migrate(db: Db): Promise<string[]> {

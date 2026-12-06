@@ -3,7 +3,7 @@
  * 一次只跑一个导出任务。作废一个包会把它的录音从交付台账移除，下次可以重新导出（文件名不变）。
  */
 import { createReadStream } from 'node:fs';
-import { stat } from 'node:fs/promises';
+import { readdir, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { Router } from 'express';
 import type { AppCtx } from '../app';
@@ -12,6 +12,8 @@ import { requireUser } from '../auth/session';
 import { buildZip } from '../export/build';
 import { defaultExportOptions, normalizeOptions, type ExportOptions } from '../export/options';
 import { planExport, type ExportPlan } from '../export/plan';
+import { lastExportId, registerExport } from '../export/register';
+import { intParams } from '../params';
 
 function summarize(plan: ExportPlan) {
   return {
@@ -28,6 +30,7 @@ function summarize(plan: ExportPlan) {
 export function exportsRouter(ctx: AppCtx) {
   const r = Router();
   r.use(requireUser('admin'));
+  intParams(r, 'id');
   const exportFile = (id: number) => path.join(ctx.config.dataDir, 'exports', `${id}.zip`);
 
   async function parse(body: { regionIds?: unknown; options?: Partial<ExportOptions> }) {
@@ -53,11 +56,13 @@ export function exportsRouter(ctx: AppCtx) {
     const running = (await ctx.db.query('select 1 from sy_exports where status = $1', ['running'])).rowCount;
     if (running) return res.status(409).json({ error: '已有导出任务在进行，请等它完成' });
 
+    const seenId = await lastExportId(ctx.db);
     const plan = await planExport(ctx.db, ctx.store, p.regionIds, p.options);
     if (!plan.items.length) return res.status(400).json({ error: '没有可导出的录音（已交付的不会重复导出）' });
 
     // 先登记：分配 sample 号、写交付台账。之后打包失败则回滚台账（sample 号保留，文件名稳定）
-    const id = await ctx.db.tx(async (q) => {
+    // 登记在写事务里重新核对“没有在跑的导出”，见 export/register.ts
+    const reg = await registerExport(ctx.db, seenId, async (q) => {
       const row = (await q.query<{ id: number }>(
         `insert into sy_exports(status, options, region_ids, created_by, audio_count, voice_sec, report) values ('running', $1, $2, $3, $4, $5, $6) returning id`,
         [JSON.stringify(p.options), p.regionIds, req.user!.id, plan.totals.audio, plan.totals.voiceSec, JSON.stringify(summarize(plan))],
@@ -68,9 +73,11 @@ export function exportsRouter(ctx: AppCtx) {
       }
       return row.id;
     });
+    if ('busy' in reg) return res.status(409).json({ error: reg.busy });
+    const id = reg.ok;
     await audit(ctx.db, req.user!.id, 'export_start', String(id), { regions: p.regionIds, audio: plan.totals.audio });
 
-    // 后台打包，页面轮询进度
+    // 后台打包，页面轮询进度。最外层兜住所有错误：后台任务出错不能让进程退出
     void (async () => {
       let lastWrite = 0;
       try {
@@ -87,7 +94,7 @@ export function exportsRouter(ctx: AppCtx) {
           await q.query(`update sy_exports set status = 'failed', error = $2, finished_at = now() where id = $1`, [id, String((err as Error).message).slice(0, 500)]);
         });
       }
-    })();
+    })().catch((err) => console.error('[export] 后台任务异常', err));
     res.json({ id });
   });
 
@@ -160,7 +167,7 @@ export function exportsRouter(ctx: AppCtx) {
   return r;
 }
 
-/** 服务重启时，上次没跑完的任务标记为失败并回滚台账 */
+/** 服务重启时，上次没跑完的任务标记为失败并回滚台账；顺手删掉打包到一半留下的 .zip.part */
 export async function recoverExports(ctx: AppCtx) {
   const stale = (await ctx.db.query<{ id: number }>(`select id from sy_exports where status = 'running'`)).rows;
   for (const { id } of stale) {
@@ -168,5 +175,10 @@ export async function recoverExports(ctx: AppCtx) {
       await q.query('delete from sy_export_items where export_id = $1', [id]);
       await q.query(`update sy_exports set status = 'failed', error = '服务重启，任务中断，请重新导出', finished_at = now() where id = $1`, [id]);
     });
+  }
+  const dir = path.join(ctx.config.dataDir, 'exports');
+  const names = await readdir(dir).catch(() => [] as string[]);
+  for (const name of names) {
+    if (name.endsWith('.zip.part')) await rm(path.join(dir, name), { force: true }).catch((err) => console.error('[export] 清理残留文件失败', name, err));
   }
 }

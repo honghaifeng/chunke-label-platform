@@ -8,6 +8,7 @@ import { audit } from '../audit';
 import { generatePassword, hashPassword } from '../auth/password';
 import { destroyUserSessions, requireUser, type Role } from '../auth/session';
 import type { Queryable } from '../db';
+import { intParams } from '../params';
 
 const ROLES: Role[] = ['admin', 'recorder', 'qc'];
 const USERNAME_RE = /^[a-zA-Z0-9_.-]{2,32}$/;
@@ -46,6 +47,7 @@ async function setRegions(q: Queryable, userId: number, regionIds: unknown) {
 export function usersRouter(ctx: AppCtx) {
   const r = Router();
   r.use(requireUser('admin'));
+  intParams(r, 'id');
 
   r.get('/', async (_req, res) => res.json(await listUsers(ctx.db)));
 

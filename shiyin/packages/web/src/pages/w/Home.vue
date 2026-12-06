@@ -63,7 +63,8 @@ async function claim(p: Pkg) {
 }
 
 async function out() {
-  await logout();
+  // 还有没传完的录音时 logout 会先确认，取消就不退出
+  if (!(await logout())) return;
   await router.replace('/login');
 }
 const place = (p: { city?: string; province?: string; county: string }) => `${p.city || p.province} · ${p.county}`;
