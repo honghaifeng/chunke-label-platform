@@ -224,6 +224,7 @@ docker run -d --name xr-payment-gateway -p 8000:8000 \
 
 - **导入**：上传拾音管理后台「按批次导出语音包」的 zip（`{批次}/{市|省}/{区县}/{base}_metadata.jsonl` + `audio/*.wav` + `拾音明细.csv`）。每条录音一条任务（`external_id` = `audio_id`，重复自动跳过），每次导入建一个交付批次；省市县拼音、方言拼音、发音人、性别年龄、噪音场景等千城交付要用的信息存在标注 payload（`source: "shiyin"`）。zip 里没有方言拼音，常见方言内置（西南官话 → `xinanguanhua`、吴语 → `wuyu`…），不认识的要在导入时手填。
 - **导出**：只打包状态为 `review_done`（质检通过）/ `done`（已验收）且未交付过的任务，文字与起止取标注后的最终结果（`annotation_segments`），按《千城方言数据交付格式》生成 `source_{供应商}/{试录|正式}/ds_{日期}/{方言}/{省}/{市}/{区县}/…`、metadata.jsonl、三级 dataset_info（直辖市无市级）和可选 `其它文件/发音人信息.xlsx`。自检剔除：有效时长不在 2～60s、起止异常、转写不规范（与拾音规则一致）、缺普通话文本、与本包或已交付重复、音频丢失、多段标注、非拾音导入的任务。交付台账 `qiancheng_exports` / `qiancheng_export_items` 保证一条任务只交付一次，作废后可重导；压缩包在 `data/exports/qiancheng/`，由作业中心后台生成（作业类型 `qiancheng_export`）。
+- **标注与质检**：拾音导入的任务在 mark 标注页走「千城 · 单句」布局，右侧实时显示千城检查（规则与导出剔除一致，前端 `src/utils/qiancheng.ts` 与后端 `annotation_checks` 两边同步改）；有红色错误时后端拒绝提交，整条不能用的「标记无效」（`payload.invalid`），导出时剔除为「标注判无效」。标注页停手 2 秒自动保存、离开前保存，提交后自动打开下一条（先做退回的，再从任务池按顺序领）；快捷键 Tab 只播本段、Alt(+Shift)+←/→ 微调起止、Ctrl+S 保存、Ctrl+Enter 提交并下一条。质检页千城任务每段须明确判定，打回原因用 `flow.QIANCHENG_QC_REASONS`，有「通过并下一条」；被退回的任务在标注页、返修工作台显示质检意见。
 - 回归：`.venv/bin/python scripts/test_shiyin_qiancheng.py`（临时库与媒体目录，不碰 `data/chunke.db`）。
 
 ---

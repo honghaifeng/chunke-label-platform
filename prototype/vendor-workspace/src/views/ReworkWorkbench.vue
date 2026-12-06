@@ -87,7 +87,12 @@ onMounted(refresh)
               <td><a class="rw-link" @click="open(r.taskId)">#{{ r.taskId }}</a></td>
               <td>{{ r.method }}</td>
               <td>{{ r.source }}</td>
-              <td>{{ r.reason }}</td>
+              <td>
+                <div>{{ r.reason }}</div>
+                <div v-if="r.comment && r.comment !== r.reason" class="rw-note">{{ r.comment }}</div>
+                <div v-for="n in r.segmentNotes || []" :key="n" class="rw-note">{{ n }}</div>
+                <div v-if="r.reviewer" class="rw-by">质检员 {{ r.reviewer }}</div>
+              </td>
               <td>{{ r.times }} 次 · {{ r.status }}</td>
               <td style="text-align: right">
                 <button class="btn sm ghost" @click="open(r.taskId)">去返修</button>
@@ -109,6 +114,8 @@ onMounted(refresh)
 </template>
 
 <style scoped>
+.rw-note { margin-top: 2px; color: #b42318; font-size: 12px; line-height: 1.6; }
+.rw-by { margin-top: 2px; color: #98a2b3; font-size: 12px; }
 .page-head { margin: -24px -24px 24px; border-bottom: none; position: sticky; top: -24px; z-index: 5; }
 .rw-card { background: #fff; border: 1px solid #e5e7eb; border-radius: 16px; padding: 40px 24px 36px; margin: 48px 0 0; }
 .rw-toolbar { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }

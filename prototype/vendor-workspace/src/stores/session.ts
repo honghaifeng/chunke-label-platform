@@ -5,6 +5,8 @@ export interface SessionUser {
   name: string
   account: string
   role: string
+  /** 后端 platform_role 原值，用于按角色显示入口 */
+  platformRole?: string
 }
 
 interface SessionState {
@@ -45,7 +47,8 @@ export const useSession = defineStore('session', {
       this.user = {
         name: resp.user.name,
         account: resp.user.username,
-        role: resp.user.role_label || resp.user.platform_role
+        role: resp.user.role_label || resp.user.platform_role,
+        platformRole: resp.user.platform_role
       }
       this.persist()
     },
@@ -57,7 +60,8 @@ export const useSession = defineStore('session', {
         this.user = {
           name: me.user.name,
           account: me.user.username,
-          role: me.role_label || me.user.platform_role
+          role: me.role_label || me.user.platform_role,
+          platformRole: me.user.platform_role
         }
         this.persist()
         return true

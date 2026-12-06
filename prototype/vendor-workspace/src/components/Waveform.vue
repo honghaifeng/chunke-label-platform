@@ -23,6 +23,8 @@ const emit = defineEmits<{
   (e: 'select', id: number): void
   (e: 'seek', time: number): void
   (e: 'create', payload: { start: number; end: number; speaker: string }): void
+  /** 拖动选中段的左右边界；拖动中持续触发，done=true 表示松手 */
+  (e: 'resize', payload: { id: number; start: number; end: number; done: boolean }): void
 }>()
 
 const rulerH = 22
@@ -30,6 +32,9 @@ const wrap = ref<HTMLDivElement | null>(null)
 const canvas = ref<HTMLCanvasElement | null>(null)
 const wrapWidth = ref(1000)
 const drag = ref<{ speaker: string; startTime: number; endTime: number } | null>(null)
+const resizing = ref<{ id: number; edge: 'start' | 'end'; start: number; end: number } | null>(null)
+const edgeHover = ref(false)
+const EDGE_PX = 7
 const rowH = computed(() => (props.variant === 'overview' ? 30 : 132))
 const canvasWidth = computed(() => Math.max(700, Math.round(wrapWidth.value * props.zoom)))
 const canvasHeight = computed(() => rulerH + props.speakers.length * rowH.value)
@@ -159,6 +164,11 @@ function draw() {
     ctx.lineWidth = selected ? 2 : 1
     ctx.strokeRect(x + 0.5, top + 0.5, w - 1, h - 1)
     ctx.lineWidth = 1
+    if (selected && props.editable && props.variant === 'detail') {
+      ctx.fillStyle = '#e1251b'
+      ctx.fillRect(x - 2, top + h / 2 - 12, 4, 24)
+      ctx.fillRect(x + w - 2, top + h / 2 - 12, 4, 24)
+    }
 
     if (w > 45 && props.variant === 'detail') {
       ctx.fillStyle = selected ? '#e1251b' : '#1d2939'
@@ -216,16 +226,42 @@ function hitSegment(e: PointerEvent | MouseEvent): Segment | null {
   return candidates[0] || null
 }
 
+/** 鼠标是否在选中段的左右边界上（可拖动调整） */
+function edgeAt(e: PointerEvent | MouseEvent): { seg: Segment; edge: 'start' | 'end' } | null {
+  if (!props.editable || props.variant === 'overview' || props.selectedId == null) return null
+  const seg = props.segments.find((s) => s.id === props.selectedId)
+  if (!seg || rowOf(e) !== seg.speaker) return null
+  const rect = wrap.value!.getBoundingClientRect()
+  const x = e.clientX - rect.left + wrap.value!.scrollLeft
+  if (Math.abs(x - timeToX(seg.start)) <= EDGE_PX) return { seg, edge: 'start' }
+  if (Math.abs(x - timeToX(seg.end)) <= EDGE_PX) return { seg, edge: 'end' }
+  return null
+}
+
+function onHover(e: PointerEvent) {
+  if (drag.value || resizing.value) return
+  edgeHover.value = !!edgeAt(e)
+}
+
 function onDown(e: PointerEvent) {
   const rect = wrap.value!.getBoundingClientRect()
   if (e.clientY - rect.top + wrap.value!.scrollTop < rulerH) {
     emit('seek', toTime(e))
     return
   }
+  const edge = edgeAt(e)
+  if (edge) {
+    resizing.value = { id: edge.seg.id, edge: edge.edge, start: edge.seg.start, end: edge.seg.end }
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+    return
+  }
   const hit = hitSegment(e)
   if (hit) {
+    // 点已选中的段：跳到点击位置；点别的段：选中并跳到段首
+    const already = hit.id === props.selectedId
     emit('select', hit.id)
-    emit('seek', hit.start)
+    emit('seek', already ? toTime(e) : hit.start)
     return
   }
   if (!props.editable || props.variant === 'overview') {
@@ -238,6 +274,14 @@ function onDown(e: PointerEvent) {
 }
 
 function onMove(e: PointerEvent) {
+  const r = resizing.value
+  if (r) {
+    const t = Number(toTime(e).toFixed(2))
+    if (r.edge === 'start') r.start = Math.min(t, r.end - 0.05)
+    else r.end = Math.max(t, r.start + 0.05)
+    emit('resize', { id: r.id, start: Number(r.start.toFixed(2)), end: Number(r.end.toFixed(2)), done: false })
+    return
+  }
   if (!drag.value) return
   drag.value.endTime = toTime(e)
   draw()
@@ -246,6 +290,12 @@ function onMove(e: PointerEvent) {
 function onUp() {
   window.removeEventListener('pointermove', onMove)
   window.removeEventListener('pointerup', onUp)
+  const r = resizing.value
+  if (r) {
+    resizing.value = null
+    emit('resize', { id: r.id, start: Number(r.start.toFixed(2)), end: Number(r.end.toFixed(2)), done: true })
+    return
+  }
   if (!drag.value) return
   const d = drag.value
   drag.value = null
@@ -288,7 +338,7 @@ defineExpose({ draw })
 </script>
 
 <template>
-  <div ref="wrap" class="wave-wrap" :class="variant" @pointerdown="onDown">
+  <div ref="wrap" class="wave-wrap" :class="[variant, { 'edge-hover': edgeHover || resizing }]" @pointerdown="onDown" @pointermove="onHover">
     <canvas ref="canvas" style="display: block"></canvas>
   </div>
 </template>
@@ -304,4 +354,5 @@ defineExpose({ draw })
   user-select: none;
 }
 .wave-wrap.overview { cursor: pointer; border-bottom: 0; }
+.wave-wrap.edge-hover { cursor: ew-resize; }
 </style>

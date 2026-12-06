@@ -11,6 +11,11 @@ import Icon from '@/components/Icon.vue'
 const route = useRoute()
 const router = useRouter()
 const session = useSession()
+/** 拾音采集后台只给管理员、项目经理看；标注员、质检员用不到 */
+const canShiyin = computed(() =>
+  ['platform_admin', 'tenant_admin', 'project_manager'].includes(session.user.platformRole || '') ||
+  ['平台管理员', '租户管理员', '项目经理'].includes(session.user.role)
+)
 const collapsed = ref(typeof window !== 'undefined' ? window.innerWidth < 1024 : false)
 const mistakeOpen = ref(true)
 const closedGroups = reactive(new Set<string>())
@@ -238,7 +243,7 @@ onBeforeUnmount(() => window.removeEventListener('resize', onResize))
 
     <div class="app-main">
       <header v-if="!route.meta.flush" class="app-top">
-        <a class="top-link" :href="SHIYIN_URL" target="_blank" rel="noopener" title="方言采集后台（拾音）">拾音采集</a>
+        <a v-if="canShiyin" class="top-link" :href="SHIYIN_URL" target="_blank" rel="noopener" title="方言采集后台（拾音）">拾音采集</a>
         <span class="top-icon" title="帮助中心" @click="router.push('/help-center')"><Icon name="help" :size="17" /></span>
         <span class="top-icon bell" title="通知"><Icon name="bell" :size="17" /><i class="badge">5</i></span>
         <span class="top-username">{{ session.user.name }}</span>

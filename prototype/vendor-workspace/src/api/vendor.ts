@@ -49,14 +49,20 @@ export const vendorApi = {
 
   claim: (tid: number) => http.post<{ ok: boolean; task: any }>(`/api/vendor/tasks/${tid}/claim`),
   annotation: (tid: number) =>
-    http.get<{ task: any; annotation: any; segments: any[]; reference?: { dialectText: string; standardText: string } }>(`/api/vendor/tasks/${tid}/annotation`),
-  saveAnnotation: (tid: number, segments: any[]) =>
-    http.put<{ ok: boolean; annotationId: number; savedAt: string; segments: any[] }>(
-      `/api/vendor/tasks/${tid}/annotation`, { segments }
+    http.get<{
+      task: any; annotation: any; segments: any[]
+      reference?: { dialectText: string; standardText: string }
+      checks?: QianchengChecks | null
+      qcNote?: QcNote | null
+    }>(`/api/vendor/tasks/${tid}/annotation`),
+  /** extra.invalid：{reason, note} 标记无效；null 取消；不传不改 */
+  saveAnnotation: (tid: number, segments: any[], extra: { invalid?: InvalidMark | null } = {}) =>
+    http.put<{ ok: boolean; annotationId: number; savedAt: string; segments: any[]; checks?: QianchengChecks | null }>(
+      `/api/vendor/tasks/${tid}/annotation`, { segments, ...extra }
     ),
-  submitAnnotation: (tid: number, segments: any[]) =>
+  submitAnnotation: (tid: number, segments: any[], extra: { invalid?: InvalidMark | null } = {}) =>
     http.post<{ ok: boolean; status: string; statusLabel: string }>(
-      `/api/vendor/tasks/${tid}/annotation/submit`, { segments }
+      `/api/vendor/tasks/${tid}/annotation/submit`, { segments, ...extra }
     ),
 
   qcQueue: (pid: number) => http.get<{ tasks: any[] }>(`/api/vendor/projects/${pid}/qc-queue`),
@@ -286,3 +292,16 @@ export const vendorApi = {
   job: (jid: number) =>
     http.get<{ id: number; status: string; progress: number; message: string; error: string | null }>(`/api/jobs/${jid}`)
 }
+
+/** 拾音导入（千城交付）任务的检查结果，规则与千城导出剔除一致 */
+export interface QianchengChecks {
+  mode: 'qiancheng'
+  errors: string[]
+  warnings: string[]
+  invalid: (InvalidMark & { by?: string; at?: string }) | null
+  fileSec: number
+  invalidReasons: string[]
+  qcReasons: string[]
+}
+export interface InvalidMark { reason: string; note?: string }
+export interface QcNote { reasons: string[]; comment: string; reviewer: string; at: string }

@@ -31,7 +31,7 @@ from xml.sax.saxutils import escape
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 
-from . import auth, db, vendor, workbench
+from . import auth, db, flow, vendor, workbench
 
 router = APIRouter()
 
@@ -151,6 +151,68 @@ def lint_transcript(text: str) -> list[str]:
             seen.add(e)
             out.append(e)
     return out
+
+
+# 千城首尾静音建议 100～500ms，只提示不拦截
+SIL_MIN, SIL_MAX = 0.1, 0.5
+# 标注员判定整条不能用的原因；质检打回千城任务时的原因
+INVALID_REASONS = ["录音与文本不符", "听不清/噪音过大", "录音残缺/截断", "多人说话", "非方言/口音不对", "其他"]
+QC_REASONS = flow.QIANCHENG_QC_REASONS
+
+
+def merged_payload(tid: int) -> dict:
+    """任务的拾音目录信息：最新标注优先，老标注页整体覆盖过 payload 时回到导入那条补齐。"""
+    rows = db.rows("SELECT payload FROM annotations WHERE task_id=? ORDER BY updated_at DESC, id DESC", (tid,))
+    payload = workbench._json(rows[0]["payload"], {}) if rows else {}
+    if not isinstance(payload, dict):
+        payload = {}
+    if payload.get("source") != "shiyin":
+        for a in rows[1:]:
+            old = workbench._json(a["payload"], {})
+            if isinstance(old, dict) and old.get("source") == "shiyin":
+                payload = {**old, **{k: v for k, v in payload.items() if v not in (None, "")}, "source": "shiyin"}
+                break
+    return payload
+
+
+def annotation_checks(payload: dict, segs: list[dict], file_sec: float) -> dict:
+    """千城交付检查，规则与导出剔除一致。errors 拦提交、导出剔除；warnings 只提示。"""
+    errors: list[str] = []
+    warnings: list[str] = []
+    if len(segs) != 1:
+        errors.append(f"千城要求一条音频一段，现在有 {len(segs)} 段")
+    if segs:
+        seg = segs[0]
+        start, end = r3(seg.get("start") or 0), r3(seg.get("end") or 0)
+        voice = r3(end - start)
+        if not (0 <= start < end and (not file_sec or end <= file_sec + 0.01)):
+            errors.append("起止时间异常")
+        elif not (MIN_VOICE <= voice <= MAX_VOICE):
+            errors.append(f"有效时长 {voice}s 不在 2～60s")
+        for e in lint_transcript(str(seg.get("text") or "")):
+            errors.append("转写：" + e)
+        if start < end:
+            if not (SIL_MIN - 0.005 <= start <= SIL_MAX + 0.005):
+                warnings.append(f"开头静音 {round(start * 1000)}ms，建议 100～500ms")
+            if file_sec:
+                tail = r3(file_sec - end)
+                if not (SIL_MIN - 0.005 <= tail <= SIL_MAX + 0.005):
+                    warnings.append(f"结尾静音 {round(tail * 1000)}ms，建议 100～500ms")
+    if not str(payload.get("standardizedText") or "").strip():
+        errors.append("缺少普通话文本")
+    return {"errors": errors, "warnings": warnings}
+
+
+def task_checks(task: dict, segs: list[dict]) -> dict | None:
+    """非拾音任务返回 None；拾音任务返回 {mode, errors, warnings, invalid, fileSec}。"""
+    payload = merged_payload(task["id"])
+    if payload.get("source") != "shiyin":
+        return None
+    src = db.media_abspath(task.get("media_path") or "")
+    file_sec = (_wav_seconds(src) if src and os.path.isfile(src) else 0.0) or float(task.get("duration") or 0)
+    res = annotation_checks(payload, segs, file_sec)
+    return {"mode": "qiancheng", **res, "invalid": payload.get("invalid") or None, "fileSec": r3(file_sec),
+            "invalidReasons": INVALID_REASONS, "qcReasons": QC_REASONS}
 
 
 # ---------------------------------------------------------------------------
@@ -414,14 +476,7 @@ def _load_candidates(pid: int) -> list[dict]:
     out = []
     for t in tasks:
         ann = vendor._latest_annotation(t["id"])
-        payload = workbench._json(ann["payload"], {}) if ann else {}
-        if payload.get("source") != "shiyin":
-            # 老标注页提交时会整体覆盖 payload：目录信息从导入时那条预标注里取，最新标注里有的键优先
-            for a in db.rows("SELECT payload FROM annotations WHERE task_id=? ORDER BY id DESC", (t["id"],)):
-                old = workbench._json(a["payload"], {})
-                if old.get("source") == "shiyin":
-                    payload = {**old, **{k: v for k, v in payload.items() if v not in (None, "")}, "source": "shiyin"}
-                    break
+        payload = merged_payload(t["id"])
         segs = vendor._segment_rows(ann["id"]) if ann else []
         if not segs:
             segs = [{"start": s.get("start", 0), "end": s.get("end", 0), "text": s.get("text", ""), "speaker": s.get("speaker") or s.get("spk") or ""}
@@ -441,6 +496,11 @@ def build_plan(pid: int, o: dict) -> dict:
     for c in _load_candidates(pid):
         t, p, segs = c["task"], c["payload"], c["segments"]
         reasons: list[str] = []
+        inv = p.get("invalid")
+        if isinstance(inv, dict) and inv.get("reason"):
+            excluded.append({"taskId": t["id"], "label": f"{p.get('region') or t['name']} {p.get('speakerCode') or ''}",
+                             "reasons": [f"标注判无效：{inv['reason']}" + (f"（{inv['note']}）" if inv.get("note") else "")]})
+            continue
         need = ("audioId", "dialectPy", "provincePy", "countyPy")
         if p.get("source") != "shiyin" or any(not p.get(k) for k in need):
             reasons.append("缺少千城目录信息（只支持从拾音语音包导入的任务）")

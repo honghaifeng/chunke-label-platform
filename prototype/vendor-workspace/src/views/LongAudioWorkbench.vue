@@ -20,7 +20,10 @@ async function refresh() {
       vendorApi.projectTasks(pid.value, 'mine'),
       vendorApi.projectTasks(pid.value, 'pool')
     ])
+    // 只列还在我手上要做的；退回返修的排前面
     mine.value = a.tasks.map(toTask)
+      .filter((t) => ['pending', 'annotating'].includes(t.statusKey || ''))
+      .sort((x, y) => Number(y.status === '已退回') - Number(x.status === '已退回'))
     pool.value = b.tasks.map(toTask)
   } catch (e) {
     toast((e as Error).message || '任务加载失败', 'err')
@@ -59,7 +62,7 @@ onMounted(refresh)
   <div class="page wb">
     <div class="page-head">
       <h1><Icon name="wave" :size="22" color="#3b82f6" />长音频拉框标注</h1>
-      <span class="sub">任务领取后归属于你，关闭页面不会释放；草稿实时保存，下次进入可继续。</span>
+      <span class="sub">任务领取后归属于你，关闭页面不会释放；编辑停手 2 秒自动保存，离开页面前也会保存，下次进入可继续。提交后自动打开下一条。</span>
       <div class="head-actions">
         <button class="btn" :disabled="loading" @click="refresh"><Icon name="refresh" :size="13" />刷新</button>
         <button class="btn primary" @click="claimFirst"><Icon name="download" :size="13" color="#fff" />领取任务</button>
@@ -72,7 +75,8 @@ onMounted(refresh)
       <div v-for="t in mine" :key="t.id" class="wb-row" @click="open(t.id)">
         <span class="mono">#{{ t.id }}</span>
         <span class="wb-name">{{ t.name || '未命名任务' }}</span>
-        <span class="tag blue">标注中</span>
+        <span v-if="t.status === '已退回'" class="tag red">已退回</span>
+        <span v-else class="tag blue">标注中</span>
         <span class="muted">{{ t.updatedAt || '' }}</span>
         <span class="wb-go">继续标注 →</span>
       </div>

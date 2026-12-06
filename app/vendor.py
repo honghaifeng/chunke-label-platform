@@ -214,8 +214,12 @@ def _normalize_segments(raw) -> list[dict]:
     return out
 
 
-def _save_segments(task: dict, user: dict, segs: list[dict]) -> int:
-    """同步写 payload.segments 与 annotation_segments，任务保持标注中。"""
+_UNSET = object()
+
+
+def _save_segments(task: dict, user: dict, segs: list[dict], invalid=_UNSET) -> int:
+    """同步写 payload.segments 与 annotation_segments，任务保持标注中。
+    invalid：传 None 清除无效标记，传 dict 设置；不传保持原样。"""
     tid = task["id"]
     ann = db.row(
         "SELECT * FROM annotations WHERE task_id=? AND status='draft' ORDER BY id DESC LIMIT 1",
@@ -228,7 +232,14 @@ def _save_segments(task: dict, user: dict, segs: list[dict]) -> int:
         except (TypeError, ValueError):
             payload = {}
     else:
-        payload = {}
+        # 退回重做等情况下新开草稿：沿用上一版 payload（拾音目录信息、无效标记等），只替换分段
+        prev = _latest_annotation(tid)
+        try:
+            payload = json.loads(prev["payload"] or "{}") if prev else {}
+        except (TypeError, ValueError):
+            payload = {}
+        if not isinstance(payload, dict):
+            payload = {}
         aid = db.execute(
             "INSERT INTO annotations(task_id,user_id,payload,prelabel,status,version,created_at,updated_at)"
             " VALUES(?,?,?,?,?,?,?,?)",
@@ -240,6 +251,10 @@ def _save_segments(task: dict, user: dict, segs: list[dict]) -> int:
          "spk": s["speaker"], "speaker": s["speaker"]}
         for s in segs
     ]
+    if invalid is None:
+        payload.pop("invalid", None)
+    elif invalid is not _UNSET:
+        payload["invalid"] = invalid
     db.execute(
         "UPDATE annotations SET payload=?, updated_at=? WHERE id=?",
         (json.dumps(payload, ensure_ascii=False), db.now(), aid),
@@ -267,7 +282,7 @@ def _apply_segment_qc(task: dict, user: dict, seg_id: int, result: str, reason: 
         raise HTTPException(400, "分段不属于该任务")
     if result not in ("passed", "rejected"):
         raise HTTPException(400, "质检结论必须为 passed 或 rejected")
-    if reason and reason not in flow.ERROR_TYPES:
+    if reason and reason not in flow.ALL_ERROR_TYPES:
         reason = "其他"
     if result == "rejected" and not reason:
         reason = "其他"
@@ -467,7 +482,9 @@ def vendor_tasks(pid: int, status: str = "", scope: str = "", user: dict = Depen
         conds.append("t.status=?")
         vals.append(status)
     items = db.rows(
-        TASK_SQL + " WHERE " + " AND ".join(conds) + " ORDER BY t.id DESC LIMIT 500",
+        # 任务池按导入顺序从前往后领；我的任务新的在前
+        TASK_SQL + " WHERE " + " AND ".join(conds)
+        + (" ORDER BY t.id ASC LIMIT 500" if scope == "pool" else " ORDER BY t.id DESC LIMIT 500"),
         tuple(vals),
     )
     return {"tasks": [_task_out(t) for t in items]}
@@ -566,7 +583,42 @@ def vendor_annotation(tid: int, user: dict = Depends(me)):
         "annotation": annotation,
         "segments": [_segment_out(s) for s in segments],
         "reference": _reference_texts(tid),
+        "checks": _qc_checks(task, segments),
+        "qcNote": _last_qc_note(tid) if task["status"] in flow.EDITABLE else None,
     }
+
+
+def _qc_checks(task: dict, segs: list[dict]) -> dict | None:
+    from . import shiyin_qiancheng  # 千城模块反向依赖本模块，延迟导入
+    return shiyin_qiancheng.task_checks(task, segs)
+
+
+def _last_qc_note(tid: int) -> dict | None:
+    """被退回的任务：最近一次质检打回的原因、意见、质检员。"""
+    r = db.row(
+        "SELECT r.*, u.name reviewer_name FROM qc_records r LEFT JOIN users u ON u.id=r.reviewer_id"
+        " WHERE r.task_id=? ORDER BY r.id DESC LIMIT 1", (tid,))
+    if not r or r.get("result") != "rejected":
+        return None
+    try:
+        types = json.loads(r.get("error_types") or "[]")
+    except (TypeError, ValueError):
+        types = []
+    return {"reasons": types, "comment": r.get("comment") or "", "reviewer": r.get("reviewer_name") or "",
+            "at": r.get("created_at")}
+
+
+def _parse_invalid(body: dict, user: dict):
+    """body.invalid：{reason, note} 设为无效；null 清除；缺省不改。"""
+    if "invalid" not in body:
+        return _UNSET
+    v = body.get("invalid")
+    if not v:
+        return None
+    if not isinstance(v, dict) or not str(v.get("reason") or "").strip():
+        raise HTTPException(400, "标记无效需要选择原因")
+    return {"reason": str(v["reason"]).strip()[:40], "note": str(v.get("note") or "").strip()[:200],
+            "by": user.get("name") or user.get("username") or "", "at": db.now()}
 
 
 @router.put("/api/vendor/tasks/{tid}/annotation")
@@ -577,15 +629,17 @@ def vendor_save_annotation(tid: int, body: dict, user: dict = Depends(me)):
     if task["status"] not in flow.EDITABLE:
         raise HTTPException(400, f"任务「{_task_status_label(task)}」，当前不可修改标注")
     segs = _normalize_segments(body.get("segments"))
-    aid = _save_segments(task, user, segs)
+    aid = _save_segments(task, user, segs, _parse_invalid(body, user))
     if task["status"] == "pending":
         flow.transition(tid, "annotating", frm=("pending",))
     db.log(user["id"], "save_annotation", f"task:{tid}", f"{len(segs)} 段")
+    rows = _segment_rows(aid)
     return {
         "ok": True,
         "annotationId": aid,
         "savedAt": db.now(),
-        "segments": [_segment_out(s) for s in _segment_rows(aid)],
+        "segments": [_segment_out(s) for s in rows],
+        "checks": _qc_checks(task, rows),
     }
 
 
@@ -596,14 +650,27 @@ def vendor_submit_annotation(tid: int, body: dict, user: dict = Depends(me)):
         raise HTTPException(403, "仅任务标注员可提交质检")
     if task["status"] not in flow.EDITABLE:
         raise HTTPException(400, f"任务「{_task_status_label(task)}」，当前不可重复提交")
-    if isinstance(body.get("segments"), list):
-        _save_segments(task, user, _normalize_segments(body.get("segments")))
+    invalid = _parse_invalid(body, user)
+    if isinstance(body.get("segments"), list) or invalid is not _UNSET:
+        if isinstance(body.get("segments"), list):
+            segs_in = _normalize_segments(body.get("segments"))
+        else:  # 只改无效标记：沿用现有分段
+            prev = _latest_annotation(tid)
+            segs_in = _normalize_segments([_segment_out(s) for s in _segment_rows(prev["id"])] if prev else [])
+        _save_segments(task, user, segs_in, invalid)
     ann = _latest_annotation(tid)
     segs = _segment_rows(ann["id"]) if ann else []
-    if not ann or not segs:
-        raise HTTPException(400, "至少需要一段标注结果才能提交")
-    if not any((s.get("text") or "").strip() for s in segs):
-        raise HTTPException(400, "至少需要填写一段转写文本才能提交")
+    checks = _qc_checks(task, segs)
+    marked_invalid = bool(checks and checks.get("invalid"))
+    if not marked_invalid:
+        if not ann or not segs:
+            raise HTTPException(400, "至少需要一段标注结果才能提交")
+        if not any((s.get("text") or "").strip() for s in segs):
+            raise HTTPException(400, "至少需要填写一段转写文本才能提交")
+        if checks and checks["errors"]:
+            raise HTTPException(400, "千城检查未通过：" + "；".join(checks["errors"]) + "。改好后再提交，或标记无效")
+    elif not ann:
+        raise HTTPException(400, "任务尚无标注结果")
     flow.transition(
         tid, "submitted",
         sets={"qc_required": 1, "qc_round": (task.get("qc_round") or 0) + 1, "progress": 90},
@@ -613,9 +680,10 @@ def vendor_submit_annotation(tid: int, body: dict, user: dict = Depends(me)):
         "UPDATE annotations SET status='submitted', version=version+1, updated_at=? WHERE id=?",
         (db.now(), ann["id"]),
     )
+    # 退回后重新提交：被拒的段也回到待质检，质检员重新看
     db.execute(
         "UPDATE annotation_segments SET status='done', updated_at=? WHERE annotation_id=?"
-        " AND status IN ('pending','draft')",
+        " AND status IN ('pending','draft','rejected')",
         (db.now(), ann["id"]),
     )
     db.log(user["id"], "submit", f"task:{tid}", f"annotation:{ann['id']} · {len(segs)} 段")
@@ -711,7 +779,7 @@ def vendor_qc_submit(tid: int, body: dict, user: dict = Depends(me)):
                 (rejected[0]["id"],),
             )
         reason = (body.get("reason") or (rec["reason"] if rec else "") or "其他").strip()
-        if reason not in flow.ERROR_TYPES:
+        if reason not in flow.ALL_ERROR_TYPES:
             reason = "其他"
         flow.apply_review(
             task, ann, user["id"], "rejected", score=score,
@@ -1074,6 +1142,21 @@ def _rework_item(task: dict, event: dict | None) -> dict:
         "source": "质检拒绝",
         "updatedAt": task.get("updated_at"),
         "submittedAt": (event or {}).get("created_at"),
+        # 最近一次打回的质检意见和质检员，返修时一眼看到要改什么
+        **_rework_note(task["id"]),
+    }
+
+
+def _rework_note(tid: int) -> dict:
+    note = _last_qc_note(tid) or {}
+    segs = db.rows(
+        "SELECT s.idx, s.qc_note FROM annotation_segments s WHERE s.task_id=? AND s.status='rejected'"
+        " AND s.annotation_id=(SELECT id FROM annotations WHERE task_id=? ORDER BY updated_at DESC, id DESC LIMIT 1)"
+        " ORDER BY s.idx LIMIT 5", (tid, tid))
+    return {
+        "comment": note.get("comment") or "",
+        "reviewer": note.get("reviewer") or "",
+        "segmentNotes": [f"#{s['idx']} {s['qc_note']}" for s in segs if s.get("qc_note")],
     }
 
 

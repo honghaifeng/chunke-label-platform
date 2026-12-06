@@ -127,6 +127,39 @@ with TestClient(app) as c:
     ref = c.get(f"/api/vendor/tasks/{tasks[3]['id']}/annotation").json().get("reference")
     check("payload 被覆盖仍有参考文本", ref == {"dialectText": "原文要得嘛。", "standardText": "普通话要得嘛。"}, ref)
     d.execute("DELETE FROM annotations WHERE task_id=? AND status='submitted'", (tasks[3]["id"],))
+
+    # ---- 标注页千城检查 / 提交拦截 / 标记无效 ----
+    j = c.get(f"/api/vendor/tasks/{tasks[1]['id']}/annotation").json()
+    ck = j.get("checks") or {}
+    check("千城模式", ck.get("mode") == "qiancheng" and ck.get("invalidReasons") and ck.get("qcReasons"), ck)
+    check("检查：句尾缺标点", any("句尾缺标点" in e for e in ck.get("errors", [])), ck)
+    check("检查：首尾静音提示", any("结尾静音" in w for w in ck.get("warnings", [])), ck)  # 2.9→3.5 = 600ms
+    r = c.post(f"/api/vendor/tasks/{tasks[1]['id']}/annotation/submit", json={})
+    check("有错误不能提交", r.status_code == 400 and "句尾缺标点" in r.json()["detail"], r.text)
+    r = c.put(f"/api/vendor/tasks/{tasks[1]['id']}/annotation", json={"segments": j["segments"], "invalid": {"reason": ""}})
+    check("无效要选原因", r.status_code == 400, r.text)
+    r = c.put(f"/api/vendor/tasks/{tasks[1]['id']}/annotation", json={"segments": j["segments"], "invalid": {"reason": "听不清/噪音过大", "note": "车声"}})
+    check("标记无效", r.status_code == 200 and r.json()["checks"]["invalid"]["reason"] == "听不清/噪音过大", r.text[:300])
+    r = c.put(f"/api/vendor/tasks/{tasks[1]['id']}/annotation", json={"segments": j["segments"], "invalid": None})
+    check("取消无效", r.status_code == 200 and not r.json()["checks"]["invalid"], r.text[:300])
+    pl = json.loads(d.row("SELECT payload FROM annotations WHERE task_id=? ORDER BY id DESC LIMIT 1", (tasks[1]["id"],))["payload"])
+    check("保存不丢目录信息", pl.get("source") == "shiyin" and pl.get("audioId"), pl)
+    r = c.post(f"/api/vendor/tasks/{tasks[1]['id']}/annotation/submit", json={"invalid": {"reason": "听不清/噪音过大"}})
+    check("无效可直接提交", r.status_code == 200, r.text)
+    st = d.row("SELECT status FROM tasks WHERE id=?", (tasks[1]["id"],))["status"]
+    check("提交后待质检", st == "submitted", st)
+    # 质检用千城原因打回，标注页能看到原因
+    seg_id = d.row("SELECT id FROM annotation_segments WHERE task_id=? ORDER BY id DESC LIMIT 1", (tasks[1]["id"],))["id"]
+    r = c.post(f"/api/vendor/tasks/{tasks[1]['id']}/qc/submit", json={"segments": [{"id": seg_id, "result": "rejected", "reason": "标点错误", "comment": "句尾要句号"}]})
+    check("千城原因打回", r.status_code == 200 and r.json()["result"] == "rejected", r.text)
+    j = c.get(f"/api/vendor/tasks/{tasks[1]['id']}/annotation").json()
+    check("标注页退回意见", (j.get("qcNote") or {}).get("reasons") == ["标点错误"], j.get("qcNote"))
+    check("段被拒+意见", j["segments"][0]["status"] == "rejected" and j["segments"][0]["qcNote"] == "句尾要句号", j["segments"])
+    check("退回仍保持无效标记", (j["checks"].get("invalid") or {}).get("reason") == "听不清/噪音过大", j["checks"])
+    pool = c.get(f"/api/vendor/projects/{pid}/tasks?scope=pool").json()["tasks"]
+    check("任务池正序", [t["id"] for t in pool] == sorted(t["id"] for t in pool), [t["id"] for t in pool])
+    # 恢复：去掉无效标记、清掉质检记录，后面的导出用例照旧
+    c.put(f"/api/vendor/tasks/{tasks[1]['id']}/annotation", json={"segments": j["segments"], "invalid": None})
     check("交付批次", d.row("SELECT COUNT(*) n FROM delivery_batches WHERE project_id=?", (pid,))["n"] == 1)
     check("项目语种", d.row("SELECT lang FROM projects WHERE id=?", (pid,))["lang"] == "西南官话")
 
@@ -242,6 +275,15 @@ with TestClient(app) as c:
     check("不带发音人表", not any("发音人信息" in n for n in names))
     meta = z.read(next(n for n in names if n.endswith(f"{B1}_metadata_v2.jsonl"))).decode()
     check("wav 前缀写进 audio_path", f"audio/xinanguanhua_{g1[0][0]}.wav" in meta)
+
+    # 标注判无效的不入包
+    t5 = d.execute("INSERT INTO tasks(project_id,name,status,media_path,duration,deleted,created_at,updated_at) VALUES(?,?,?,?,?,0,?,?)",
+                   (pid, "无效样例", "review_done", tasks[0]["media_path"], 3.5, d.now(), d.now()))
+    d.execute("INSERT INTO annotations(task_id,user_id,payload,prelabel,status,version,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)",
+              (t5, admin_id, json.dumps({**ann, "audioId": "x_inv", "invalid": {"reason": "多人说话"}}, ensure_ascii=False), "{}", "approved", 1, d.now(), d.now()))
+    pv = c.post(f"/api/vendor/projects/{pid}/qiancheng/preview", json=opts).json()
+    check("无效不入包", any(e["taskId"] == t5 and "标注判无效：多人说话" in e["reasons"][0] for e in pv["excluded"]), pv["excluded"])
+    d.execute("UPDATE tasks SET deleted=1 WHERE id=?", (t5,))
 
     # 没东西可导时作业失败，台账不残留
     r, job = run_export(opts)

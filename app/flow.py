@@ -46,6 +46,9 @@ ACTIVE = ("pending", "annotating", "submitted", "review", "review_done", "appeal
 EDITABLE = ("pending", "annotating")
 
 ERROR_TYPES = ["漏标", "错标", "框选偏差", "标签错误", "属性错误", "其他"]
+# 千城（拾音导入）任务的质检打回原因
+QIANCHENG_QC_REASONS = ["转写错误", "标点错误", "起止时间不准", "首尾静音不符", "漏字/多字", "应判无效", "其他"]
+ALL_ERROR_TYPES = ERROR_TYPES + [x for x in QIANCHENG_QC_REASONS if x not in ERROR_TYPES]
 
 
 def transition(tid: int, to: str, *, frm: tuple[str, ...] | None = None, sets: dict | None = None) -> None:
@@ -109,7 +112,7 @@ def ensure_reviewer(task: dict) -> int | None:
 def clean_error_types(raw) -> list[str]:
     if not isinstance(raw, list):
         return []
-    return [x for x in raw if isinstance(x, str) and x in ERROR_TYPES]
+    return [x for x in raw if isinstance(x, str) and x in ALL_ERROR_TYPES]
 
 
 def _managers(project_id: int) -> set[int]:
