@@ -7,6 +7,7 @@ import type { AppCtx } from '../app';
 import { regionOf, withRegion } from '../access';
 import { audit } from '../audit';
 import { requireUser } from '../auth/session';
+import { nextSpeakerCode } from '../speakerCode';
 
 export function speakersRouter(ctx: AppCtx) {
   const r = Router({ mergeParams: true });
@@ -55,9 +56,8 @@ export function speakersRouter(ctx: AppCtx) {
     const problems = speakerProblems(input, g);
     if (problems.length) return res.status(400).json({ error: problems[0], problems });
     const created = await ctx.db.tx(async (q) => {
-      // 区县内编号递增：spk001、spk002…（并发时靠唯一约束兜底）
-      const n = (await q.query<{ n: number }>(`select coalesce(max(cast(substr(code, 4) as integer)), 0) as n from sy_speakers where region_id = $1`, [g.id])).rows[0].n;
-      const code = `spk${String(n + 1).padStart(3, '0')}`;
+      // 全局编号：spk001、spk002…（不同区县也不重复）
+      const code = await nextSpeakerCode(q, null);
       const row = (await q.query<{ id: number }>(
         `insert into sy_speakers(region_id, code, name_abbr, gender, age, native_province, native_city, native_county, residence, long_term_local,
                               occupation, parents_local, preschool_dialect, other_dialects, literate, consent_version, consent_at, created_by)

@@ -537,13 +537,7 @@ const mb = (b: number) => (b > 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${(b / 1e6)
     <div class="panel">
       <div id="export" class="panel-head"><b>导出交付包（甲方交付格式）</b></div>
       <div class="panel-body">
-        <p class="small muted" style="margin-top: 0">按《交付格式》生成 <span class="mono">source_{供应商}/{阶段}/ds_{日期}/{方言}/{省}/{市}/{区县}/</span> 目录：音频、<span class="mono">*_metadata.jsonl</span> 和区县、市、省三级 <span class="mono">*_dataset_info.jsonl</span>，transcript 用审核后的正确方言文本。导出前按交付格式校验准则自检，下载后可直接交付。</p>
-        <div class="row">
-          <label class="row small"><input v-model="exp.reviewedOnly" type="checkbox" /> 只导出审核通过的任务包</label>
-          <label class="row small"><input v-model="exp.onlyNew" type="checkbox" /> 只导出上次之后新增的</label>
-          <label class="row small"><input v-model="exp.includeForced" type="checkbox" /> 包含强制提交的</label>
-          <label class="row small" title="其它文件/拾音明细.csv（兼职、任务包、强制提交、机检问题）和 其它文件/发音人信息.xlsx"><input v-model="exp.attachments" type="checkbox" /> 附带其它文件</label>
-        </div>
+        <p class="small muted" style="margin-top: 0">按甲方《交付格式》生成，下载后可直接交付；transcript 用审核后的正确方言文本，导出前自动按校验准则自检。</p>
         <div class="row exp-opts">
           <label class="row small">供应商拼音
             <input v-model="exp.supplier" class="input mono" style="width: 150px" placeholder="hangzhouchunke" />
@@ -557,34 +551,45 @@ const mb = (b: number) => (b > 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${(b / 1e6)
           <label class="row small">日期分区 ds_
             <input v-model="exp.dsDate" class="input mono" style="width: 100px" placeholder="YYYYMMDD" />
           </label>
-          <label class="row small">时间戳口径
-            <select v-model="exp.timing" class="input">
-              <option value="file">文件整段（与样例一致）</option>
-              <option value="voice">有效发声段</option>
-            </select>
-          </label>
-          <label class="row small">speaker_id
-            <select v-model="exp.speakerIdUpper" class="input">
-              <option :value="false">小写 spk001（与样例一致）</option>
-              <option :value="true">大写 SPK001</option>
-            </select>
-          </label>
-          <label class="row small" title="测试阶段对接人曾要求 _train，正式交付不加">metadata 后缀
-            <input v-model="exp.metaSuffix" class="input mono" style="width: 80px" placeholder="不加" />
-          </label>
         </div>
+        <div class="row">
+          <label class="row small"><input v-model="exp.reviewedOnly" type="checkbox" /> 只导出审核通过的任务包</label>
+          <label class="row small"><input v-model="exp.onlyNew" type="checkbox" /> 只导出上次之后新增的</label>
+          <label class="row small"><input v-model="exp.includeForced" type="checkbox" /> 包含强制提交的</label>
+        </div>
+        <details class="exp-adv">
+          <summary>高级选项（默认与测试通过的样例一致，一般不用改）</summary>
+          <div class="row exp-opts">
+            <label class="row small">时间戳口径
+              <select v-model="exp.timing" class="input">
+                <option value="file">文件整段</option>
+                <option value="voice">有效发声段</option>
+              </select>
+            </label>
+            <label class="row small">speaker_id
+              <select v-model="exp.speakerIdUpper" class="input">
+                <option :value="false">小写 spk001</option>
+                <option :value="true">大写 SPK001</option>
+              </select>
+            </label>
+            <label class="row small" title="测试阶段对接人曾要求 _train，正式交付不加">metadata 后缀
+              <input v-model="exp.metaSuffix" class="input mono" style="width: 80px" placeholder="不加" />
+            </label>
+            <label class="row small" title="其它文件/拾音明细.csv（兼职、任务包、强制提交、机检问题）和 其它文件/发音人信息.xlsx"><input v-model="exp.attachments" type="checkbox" /> 附带其它文件（明细表、发音人信息表）</label>
+          </div>
+          <p class="small muted" style="margin: 0 0 6px">
+            <template v-if="exp.timing === 'voice'">start_time / end_time 是有效发声段的起止，duration = end_time - start_time（不含首尾静音）。</template>
+            <template v-else>start_time = 0，end_time = duration = wav 文件长度。</template>
+          </p>
+          <div v-if="expTree.length" class="exp-tree mono small">
+            <div class="muted" style="margin-bottom: 4px">目录结构示例（第一条录音）：</div>
+            <div v-for="n in expTree" :key="n.key" :style="{ paddingLeft: `${n.depth * 16}px` }" :class="{ muted: n.dir }">{{ n.name }}{{ n.dir ? '/' : '' }}</div>
+          </div>
+        </details>
         <p v-if="expOptError" class="banner bad small">{{ expOptError }}</p>
         <p v-if="expPreview" class="small">
           将导出 <b>{{ expPreview.totals.audio }}</b> 条，音频文件总长 {{ fmtHours(expPreview.totals.durationSec) }}、有效发声 {{ fmtHours(expPreview.totals.voiceSec) }}，约 {{ mb(expPreview.totals.bytes) }}<template v-if="expPreview.totals.forced">，其中强制提交 {{ expPreview.totals.forced }} 条</template><template v-if="expPreview.totals.skippedForced">（未包含强制提交 {{ expPreview.totals.skippedForced }} 条）</template>
         </p>
-        <p class="small muted" style="margin-top: -4px">
-          <template v-if="exp.timing === 'voice'">jsonl 里 start_time / end_time 是文件中有效发声段的起止，duration = end_time - start_time（不含首尾约 0.1～0.5 秒静音），dataset_info 的 length 按此加总。</template>
-          <template v-else>jsonl 里 start_time = 0，end_time = duration = wav 文件长度（含首尾静音），与测试通过的样例一致。</template>
-        </p>
-        <div v-if="expTree.length" class="exp-tree mono small">
-          <div class="muted" style="margin-bottom: 4px">目录结构示例（第一条录音）：</div>
-          <div v-for="n in expTree" :key="n.key" :style="{ paddingLeft: `${n.depth * 16}px` }" :class="{ muted: n.dir }">{{ n.name }}{{ n.dir ? '/' : '' }}</div>
-        </div>
         <div v-if="expPreview?.check.errors.length" class="banner bad small">
           <b>自检未通过（{{ expPreview.check.errors.length }} 项），不能导出：</b>
           <ul class="exp-list"><li v-for="(e, i) in expPreview.check.errors" :key="i">{{ e }}</li></ul>
@@ -663,5 +668,8 @@ tr:hover .icon-btn { opacity: 1; }
 .exp-opts .input { height: 30px; padding: 0 8px; margin: 0; font-size: 13px; }
 .exp-opts select.input { width: auto; }
 .exp-tree { border: 1px solid var(--line); border-radius: 8px; background: #fafafa; padding: 8px 12px; margin-bottom: 10px; line-height: 1.6; overflow-x: auto; white-space: nowrap; }
+.exp-adv { margin: 4px 0 10px; }
+.exp-adv summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+.exp-adv[open] summary { margin-bottom: 6px; }
 .exp-list { margin: 4px 0 4px 18px; padding: 0; max-height: 220px; overflow-y: auto; }
 </style>

@@ -12,6 +12,7 @@ import type { Queryable } from '../db';
 import { CURRENT } from './batches';
 import { expireOverdue, reopenPackage } from '../packageLife';
 import { intParams } from '../params';
+import { nextSpeakerCode } from '../speakerCode';
 
 interface Home {
   home_province: string | null;
@@ -38,12 +39,13 @@ async function ensureSpeaker(q: Queryable, userId: number, regionId: number): Pr
     `select display_name, gender, age, occupation, home_province, home_city, home_county, long_term_local, parents_local,
             preschool_dialect, other_dialects, literate, consent_version, consent_at from sy_users where id = $1`, [userId],
   )).rows[0] as unknown as Record<string, string | number | boolean | Date>;
-  const n = (await q.query<{ n: number }>(`select coalesce(max(cast(substr(code, 4) as integer)), 0) as n from sy_speakers where region_id = $1`, [regionId])).rows[0].n;
+  // 发音人编号全局唯一、一人一号：这个兼职在别的区县已有编号就沿用
+  const code = await nextSpeakerCode(q, userId);
   return (await q.query<{ id: number }>(
     `insert into sy_speakers(region_id, code, name_abbr, gender, age, native_province, native_city, native_county, residence, long_term_local,
                           occupation, parents_local, preschool_dialect, other_dialects, literate, consent_version, consent_at, created_by, user_id)
      values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $18) returning id`,
-    [regionId, `spk${String(n + 1).padStart(3, '0')}`, u.display_name, u.gender, u.age, u.home_province, u.home_city ?? '', u.home_county,
+    [regionId, code, u.display_name, u.gender, u.age, u.home_province, u.home_city ?? '', u.home_county,
       u.home_county, u.long_term_local, u.occupation, u.parents_local, u.preschool_dialect, u.other_dialects, u.literate,
       u.consent_version, u.consent_at, userId],
   )).rows[0].id;

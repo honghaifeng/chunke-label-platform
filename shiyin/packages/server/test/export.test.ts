@@ -177,7 +177,8 @@ describe('按甲方交付格式导出', () => {
     expect(info(`${root}/wuyu/shanghai/qingpuqu/shanghai_qingpuqu_dataset_info.jsonl`)).toMatchObject({ area: 'shanghai_qingpuqu', language: 'wuyu', audio_number: 2 });
     expect(info(`${root}/wuyu/shanghai/shanghai_dataset_info.jsonl`)).toMatchObject({ area: 'shanghai', audio_number: 2 });
     const qpLine = JSON.parse(entries.get(`${root}/wuyu/shanghai/qingpuqu/shanghai_qingpuqu_metadata.jsonl`)!.getData().toString('utf8').split('\n')[0]);
-    expect(qpLine.audio_id).toBe('shanghai_qingpuqu_spk001_sample001');
+    // 发音人编号全局唯一：竹溪两人 spk001、spk002，青浦是第 3 个建档的 → spk003
+    expect(qpLine.audio_id).toBe('shanghai_qingpuqu_spk003_sample001');
     expect(qpLine.segments[0].extra_info).toMatchObject({ 省级: '上海市', 地级: '上海市', '区/县级': '青浦区' });
 
     // 发音人信息表
@@ -216,10 +217,10 @@ describe('按甲方交付格式导出', () => {
     // 青浦已交付过一次（第一次导出被作废，第二次只导了竹溪），所以还能导
     expect(pre.body.root).toMatch(/^source_hangzhouchunke\/正式\//);
     expect(pre.body.files.some((f: string) => f.endsWith('shanghai_qingpuqu_metadata_train.jsonl'))).toBe(true);
-    expect(pre.body.sampleWav[0].split('/').pop()).toBe('wuyu_shanghai_qingpuqu_spk001_sample001.wav');
+    expect(pre.body.sampleWav[0].split('/').pop()).toBe('wuyu_shanghai_qingpuqu_spk003_sample001.wav');
     const seg = pre.body.sampleMetadata.segments[0];
     expect(seg.start_time).toBe(0);
-    expect(seg.speaker_id).toBe('spk001');
+    expect(seg.speaker_id).toBe('spk003');
     expect(pre.body.sampleMetadata.duration).toBe(seg.end_time);
   });
 

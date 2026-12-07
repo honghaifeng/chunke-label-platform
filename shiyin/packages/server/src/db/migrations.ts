@@ -7,6 +7,7 @@
  * 时间列存 ISO 8601 UTC 文本，默认值 NOW 与 db/index.ts 的 now() 同一格式；布尔列存 0/1；JSON 列存文本。
  */
 import { estimateRefSec } from '../import/refDuration';
+import { formatSpeakerCode } from '../speakerCode';
 import type { Db, Queryable } from './index';
 
 const NOW = `(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))`;
@@ -360,6 +361,27 @@ create table if not exists sy_orthography (
 create index if not exists sy_orthography_dialect on sy_orthography(dialect);
 create index if not exists sy_orthography_dialect_mandarin on sy_orthography(dialect, mandarin);
 `,
+  },
+  {
+    id: 'sy_006_global_speaker_code',
+    // 发音人编号改为全局唯一、一人一号（原来每个区县从 spk001 起编，一县一人时人人都是 spk001）。
+    // 按建档顺序重编：同一兼职的多条发音人记录共用一个号；之后新号取全局最大号 + 1。sample_no 跟着发音人记录走，不受影响
+    sql: '',
+    run: async (q) => {
+      const rows = (await q.query<{ id: number; user_id: number | null }>('select id, user_id from sy_speakers order by created_at, id')).rows;
+      // 先改成临时值，避免区县内唯一约束（region_id, code）在重编过程中冲突
+      await q.query("update sy_speakers set code = 'tmp' || id");
+      const byUser = new Map<number, string>();
+      let n = 0;
+      for (const r of rows) {
+        let code = r.user_id ? byUser.get(r.user_id) : undefined;
+        if (!code) {
+          code = formatSpeakerCode(++n);
+          if (r.user_id) byUser.set(r.user_id, code);
+        }
+        await q.query('update sy_speakers set code = $2 where id = $1', [r.id, code]);
+      }
+    },
   },
 ];
 
