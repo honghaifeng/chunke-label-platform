@@ -8,12 +8,14 @@ import type { Segment, Task } from '@/api/types'
 import { vendorApi } from '@/api/vendor'
 import { toTask } from '@/api/sync'
 import { toast } from '@/composables/toast'
+import ReferenceTexts from '@/components/ReferenceTexts.vue'
 
 const route = useRoute()
 const router = useRouter()
 const pid = Number(route.params.pid)
 const tid = Number(route.params.tid)
 const task = ref<Task | null>(null)
+const reference = ref({ dialectText: '', standardText: '' })
 const audio = ref<HTMLAudioElement | null>(null)
 
 const selectedId = ref<number | null>(null)
@@ -39,6 +41,7 @@ let audioErrorNotified = false
 onMounted(async () => {
   try {
     const data = await vendorApi.annotation(tid)
+    reference.value = data.reference || { dialectText: '', standardText: '' }
     task.value = {
       ...toTask(data.task),
       segments: (data.segments || []).map((s: any) => ({
@@ -375,6 +378,8 @@ onBeforeUnmount(stop)
           <button class="speaker-add" @click="addSpeaker">＋ 新建说话人</button>
         </div>
 
+        <ReferenceTexts class="ref-block" :dialect="reference.dialectText" :standard="reference.standardText" />
+
         <div class="seg-edit" :class="{ none: !selected }">
           <template v-if="selected">
             <div class="segment-meta">
@@ -540,6 +545,7 @@ onBeforeUnmount(stop)
 .segment-meta input { width: 68px; }
 .segment-no { color: #e1251b; font-weight: 600; }
 .textarea { width: 100%; resize: vertical; min-height: 48px; }
+.ref-block { margin: 8px 0; }
 .segment-actions { display: flex; gap: 6px; flex-wrap: wrap; }
 .danger { color: var(--danger); }
 .ed-foot { flex: 1; min-height: 160px; background: #fff; }

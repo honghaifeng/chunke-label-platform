@@ -776,6 +776,7 @@ def publish_batch_to_vendor(batch_id: int, user: dict = Depends(collection.curre
             task_id = cur.lastrowid
             segment = {"start": 0, "end": recording["duration"], "text": text, "spk": speaker, "speaker": speaker}
             payload = {"segments": [segment], "standardizedText": recording["standardized_text"],
+                       "promptText": recording["prompt_text"],
                        "entity": recording["entity"], "referenceSeconds": recording["reference_seconds"],
                        "source": "miniapp_collection", "sourceRecordingId": recording["recording_id"]}
             cur = conn.execute(

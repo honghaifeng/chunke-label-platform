@@ -7,6 +7,7 @@ import { toast } from '@/composables/toast'
 import Icon from '@/components/Icon.vue'
 import { vendorApi } from '@/api/vendor'
 import Modal from '@/components/Modal.vue'
+import QianchengExportModal from '@/components/QianchengExportModal.vue'
 import { loadDeliveries } from '@/api/sync'
 
 const route = useRoute()
@@ -83,6 +84,7 @@ async function acceptBatch(b: any) {
 
 /* ---- G7：新建交付批次 ---- */
 const showBatch = ref(false)
+const showQiancheng = ref(false)
 const batchForm = ref({ name: '', tasks: 0, hours: 0 })
 const acceptors = ref<{ id: number; name: string; roleLabel: string }[]>([])
 const savingBatch = ref(false)
@@ -183,6 +185,9 @@ onMounted(async () => {
         </button>
         <button class="btn" @click="createNode">
           <Icon name="plus" :size="13" color="#404040" />创建验收节点
+        </button>
+        <button class="btn" @click="showQiancheng = true">
+          <Icon name="download" :size="13" color="#404040" />导出千城交付包
         </button>
       </div>
 
@@ -334,6 +339,7 @@ onMounted(async () => {
         <button class="btn primary" :disabled="savingBatch" @click="submitBatch">创建批次</button>
       </template>
     </Modal>
+    <QianchengExportModal v-if="showQiancheng" :pid="pid" @close="showQiancheng = false" />
   </div>
 </template>
 

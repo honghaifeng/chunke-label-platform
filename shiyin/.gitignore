@@ -1,0 +1,8 @@
+node_modules/
+dist/
+data/
+data-test*/
+testkit/private/
+*.log
+.env
+.DS_Store

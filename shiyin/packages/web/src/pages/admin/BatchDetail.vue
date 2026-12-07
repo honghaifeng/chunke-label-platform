@@ -1,0 +1,563 @@
+<script setup lang="ts">
+import { computed, onMounted, reactive, ref, watch } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
+import { del, get, patch, post } from '../../lib/api';
+import { useNow } from '../../lib/now';
+import { toast } from '../../lib/toast';
+import { BATCH_STATUS, fmtDateTime, fmtHours, fmtLeft, leftUrgent, PACKAGE_STATUS, pkgName, UNPUBLISHED } from '../../lib/types';
+import { useClientPage } from '../../lib/admin/page';
+import { usePoller } from '../../lib/admin/poll';
+import { errMsg, run } from '../../lib/admin/run';
+import Icon from '../../components/Icon.vue';
+import ConfirmDialog from '../../components/ConfirmDialog.vue';
+import PackageDrawer from '../../components/PackageDrawer.vue';
+import SplitDialog from '../../components/SplitDialog.vue';
+import Pager from '../../components/Pager.vue';
+
+interface Batch { id: number; name: string; phase: string; status: 'draft' | 'published' | 'closed'; packageSize: number; createdAt: string }
+interface Pkg {
+  id: number; seq: number; name: string | null; published: boolean; size: number; status: 'open' | 'claimed' | 'submitted' | 'approved'; claimedAt: string | null; submittedAt: string | null;
+  deadlineAt: string | null; reviewedAt: string | null; returnedCount: number; lostClaims: number;
+  regionId: number; province: string; city: string; county: string; dialect: string;
+  workerId: number | null; workerName: string | null; orgName: string | null; recorded: number; forced: number; durationSec: number;
+}
+interface Loose { id: number; seq: number; regionId: number; textDialect: string; textMandarin: string; province: string; city: string; county: string }
+interface ExportPreview { totals: { audio: number; durationSec: number; voiceSec: number; bytes: number; forced: number; skippedForced: number }; counties: Array<{ name: string; area: string; audio: number; durationSec: number; forced: number }> }
+interface ExportRow { id: number; status: string; createdAt: string; audioCount: number; bytes: number; progress: number; error: string | null; createdBy: string; batchId: number | null; options: { onlyNew?: boolean } }
+
+const route = useRoute();
+const router = useRouter();
+const now = useNow();
+const id = Number(route.params.id);
+const batch = ref<Batch | null>(null);
+const pkgs = ref<Pkg[]>([]);
+/** 未分包的句子（从任务包里移出来的） */
+const loose = ref<Loose[]>([]);
+const error = ref('');
+/** 正在加载批次（首次加载时显示“加载中”） */
+const loading = ref(false);
+const countyFilter = ref('');
+const statusFilter = ref('');
+
+
+async function load() {
+  loading.value = true;
+  try {
+    const d = await get<{ batch: Batch; packages: Pkg[]; unassigned: Loose[] }>(`/api/batches/${id}`);
+    batch.value = d.batch;
+    pkgs.value = d.packages;
+    loose.value = d.unassigned ?? [];
+    loosePicked.value = new Set([...loosePicked.value].filter((x) => loose.value.some((l) => l.id === x)));
+    error.value = '';
+  } catch (err) {
+    error.value = errMsg(err);
+  } finally {
+    loading.value = false;
+  }
+  await loadLabel();
+}
+
+// ---------- 标注平台：审核通过的录音自动推成待标注任务 ----------
+interface LabelStatus { ready: boolean; projectId: number | null; synced: number; pending: number; url: string | null; labelUrl: string }
+const label = ref<LabelStatus | null>(null);
+const labelMsg = ref('');
+async function loadLabel() {
+  label.value = await get<LabelStatus>(`/api/batches/${id}/label`).catch(() => null);
+}
+async function labelSync() {
+  labelMsg.value = '';
+  try {
+    const r = await post<{ created: number }>(`/api/batches/${id}/label-sync`, {});
+    labelMsg.value = `已补推 ${r.created} 条`;
+    await loadLabel();
+  } catch (err) {
+    labelMsg.value = (err as Error).message;
+  }
+}
+
+const counties = computed(() => [...new Map(pkgs.value.map((p) => [p.regionId, `${p.city || p.province} · ${p.county}`])).entries()]);
+/** 状态筛选：“unpublished” = 还没发布的包；“open” 只算已发布、等人领的 */
+const statusOk = (p: Pkg, f: string) => !f || (f === 'unpublished' ? p.status === 'open' && !p.published : f === 'open' ? p.status === 'open' && p.published : p.status === f);
+const shown = computed(() => pkgs.value.filter((p) => (!countyFilter.value || p.regionId === Number(countyFilter.value)) && statusOk(p, statusFilter.value)));
+const PAGE = 50;
+const { page, paged } = useClientPage(() => shown.value, PAGE);
+watch([countyFilter, statusFilter], () => (page.value = 1));
+const stats = computed(() => {
+  const s = { sentences: 0, recorded: 0, forced: 0, duration: 0, open: 0, claimed: 0, submitted: 0, approved: 0, workers: new Set<number>() };
+  for (const p of pkgs.value) {
+    s.sentences += p.size;
+    s.recorded += p.recorded;
+    s.forced += p.forced;
+    s.duration += p.durationSec;
+    s[p.status]++;
+    if (p.workerId) s.workers.add(p.workerId);
+  }
+  return s;
+});
+
+// ---------- 确认弹窗（替代浏览器 confirm / prompt） ----------
+interface Ask { title: string; message: string; okText?: string; danger?: boolean; input?: string; run: () => Promise<unknown> }
+const ask = ref<Ask | null>(null);
+const askInput = ref('');
+const askBusy = ref(false);
+async function runAsk() {
+  if (!ask.value) return;
+  askBusy.value = true;
+  try {
+    await ask.value.run();
+    ask.value = null;
+  } catch (err) {
+    toast((err as Error).message, 'bad');
+  } finally {
+    askBusy.value = false;
+  }
+}
+
+function rename() {
+  askInput.value = batch.value?.name ?? '';
+  ask.value = {
+    title: '修改批次名称', message: '批次名称也是导出语音包的顶层目录名。', okText: '保存', input: '批次名称',
+    run: async () => {
+      const n = askInput.value.trim();
+      if (!n) throw new Error('名称不能为空');
+      await patch(`/api/batches/${id}`, { name: n });
+      await load();
+      toast('已改名');
+    },
+  };
+}
+
+function remove() {
+  ask.value = {
+    title: `删除批次“${batch.value?.name}”？`, message: '任务包和句子一起删除，不能恢复。', okText: '删除批次', danger: true,
+    run: async () => {
+      await del(`/api/batches/${id}`);
+      toast('批次已删除');
+      await router.replace('/admin/batches');
+    },
+  };
+}
+
+function setStatus(status: Batch['status']) {
+  const t = {
+    published: ['发布整个批次？', `全部 ${pkgs.value.length} 个任务包都会发布，对应区县的兼职就能看到并领取。只想发布一部分，可以在任务包列表里勾选后点“发布选中”。${loose.value.length ? `注意：还有 ${loose.value.length} 句未分包，兼职看不到。` : ''}`, '全部发布'],
+    closed: ['结束这个批次？', '兼职不能再领新的包，已领的可以继续录完。', '结束批次'],
+    draft: ['撤回为未发布？', '还没人领的包兼职就看不到了，已领的不受影响。', '撤回'],
+  }[status];
+  ask.value = {
+    title: t[0], message: t[1], okText: t[2], danger: status !== 'published',
+    run: async () => {
+      await post(`/api/batches/${id}/status`, { status });
+      await load();
+      toast(status === 'published' ? '已发布' : status === 'closed' ? '批次已结束' : '已撤回为未发布');
+    },
+  };
+}
+
+// ---------- 任务包抽屉、批量审核 ----------
+const drawerId = ref<number | null>(null);
+const picked = ref(new Set<number>());
+/** 当前列表里它后面的下一个待审核包 */
+function nextOf(id: number) {
+  const list = shown.value;
+  const i = list.findIndex((p) => p.id === id);
+  const other = (p: Pkg) => p.status === 'submitted' && p.id !== id;
+  return (list.slice(i + 1).find(other) ?? list.find(other))?.id ?? null;
+}
+const pickable = computed(() => paged.value.filter((p) => p.status === 'submitted' || p.status === 'open'));
+const pickedPkgs = computed(() => pkgs.value.filter((p) => picked.value.has(p.id)));
+const pickedSubmitted = computed(() => pickedPkgs.value.filter((p) => p.status === 'submitted'));
+const pickedToPublish = computed(() => pickedPkgs.value.filter((p) => p.status === 'open' && !p.published));
+const pickedToHide = computed(() => pickedPkgs.value.filter((p) => p.status === 'open' && p.published));
+/** 还没发布的包（批次已发布时显示“发布剩余”） */
+const unpublished = computed(() => pkgs.value.filter((p) => p.status === 'open' && !p.published));
+function pick(id: number) {
+  const s = new Set(picked.value);
+  if (s.has(id)) s.delete(id);
+  else s.add(id);
+  picked.value = s;
+}
+function pickAll(on: boolean) {
+  picked.value = new Set(on ? pickable.value.map((p) => p.id) : []);
+}
+function approvePicked() {
+  const ids = pickedSubmitted.value.map((p) => p.id);
+  const n = ids.length;
+  ask.value = {
+    title: `批量通过 ${n} 个任务包？`, message: '建议先抽查试听几句再批量通过。', okText: '全部通过',
+    run: async () => {
+      await post('/api/batches/packages/approve', { ids });
+      picked.value = new Set();
+      await load();
+      await loadExportPreview();
+      toast(`已通过 ${n} 个任务包`);
+    },
+  };
+}
+
+/** 只发布（或取消发布）选中的包；批次还没发布时一起发布 */
+function publishPicked(on: boolean, list = on ? pickedToPublish.value : pickedToHide.value) {
+  const n = list.length;
+  const names = list.slice(0, 3).map((p) => `${p.county}${pkgName(p)}`).join('、') + (n > 3 ? ` 等 ${n} 个包` : '');
+  ask.value = on
+    ? {
+      title: `发布 ${n} 个任务包？`,
+      message: `${names}。对应区县的兼职就能看到并领取${batch.value?.status === 'draft' ? '；批次也会变成“已发布”，其它包仍然不可见' : ''}。`,
+      okText: '发布',
+      run: async () => {
+        await post(`/api/batches/${id}/packages/publish`, { ids: list.map((p) => p.id), published: true });
+        picked.value = new Set();
+        await load();
+        toast(`已发布 ${n} 个任务包`);
+      },
+    }
+    : {
+      title: `取消发布 ${n} 个任务包？`, message: `${names}。兼职就看不到了（已经被领走的不受影响）。`, okText: '取消发布', danger: true,
+      run: async () => {
+        await post(`/api/batches/${id}/packages/publish`, { ids: list.map((p) => p.id), published: false });
+        picked.value = new Set();
+        await load();
+        toast(`已取消发布 ${n} 个任务包`);
+      },
+    };
+}
+function renamePkg(p: Pkg) {
+  askInput.value = p.name ?? '';
+  ask.value = {
+    title: `给 ${p.county} · 第 ${p.seq} 包改名`, message: '名字会显示在后台和兼职端；留空恢复为“第 N 包”。', okText: '保存', input: `第 ${p.seq} 包`,
+    run: async () => {
+      await patch(`/api/batches/packages/${p.id}`, { name: askInput.value.trim() });
+      await load();
+      toast(askInput.value.trim() ? '已改名' : '已恢复默认名称');
+    },
+  };
+}
+
+// ---------- 调整任务包：拆分、未分包的句子 ----------
+const splitTarget = ref<Pkg | null>(null);
+const loosePicked = ref(new Set<number>());
+const looseTo = ref('new');
+const looseBusy = ref(false);
+/** 选中的未分包句子所在区县（只能放进同一区县的包） */
+const looseRegion = computed(() => {
+  const r = new Set(loose.value.filter((l) => loosePicked.value.has(l.id)).map((l) => l.regionId));
+  return r.size === 1 ? [...r][0] : null;
+});
+const looseTargets = computed(() => pkgs.value.filter((p) => p.status === 'open' && p.regionId === looseRegion.value));
+const looseGroups = computed(() => [...new Map(loose.value.map((l) => [l.regionId, `${l.city || l.province} · ${l.county}`])).entries()]
+  .map(([rid, name]) => ({ rid, name, items: loose.value.filter((l) => l.regionId === rid) })));
+function pickLoose(lid: number) {
+  const s = new Set(loosePicked.value);
+  if (s.has(lid)) s.delete(lid);
+  else s.add(lid);
+  // 只能同时选一个区县的句子：点了别的区县就换成那个区县
+  const rid = loose.value.find((l) => l.id === lid)?.regionId;
+  loosePicked.value = new Set([...s].filter((x) => loose.value.find((l) => l.id === x)?.regionId === rid));
+}
+function pickLooseGroup(rid: number, on: boolean) {
+  loosePicked.value = new Set(on ? loose.value.filter((l) => l.regionId === rid).map((l) => l.id) : []);
+}
+async function placeLoose() {
+  if (looseRegion.value === null) return;
+  const to = looseTo.value === 'new' || !looseTargets.value.some((p) => String(p.id) === looseTo.value) ? 'new' : Number(looseTo.value);
+  const n = loosePicked.value.size;
+  const seq = typeof to === 'number' ? looseTargets.value.find((p) => p.id === to)?.seq : null;
+  looseBusy.value = true;
+  try {
+    await post(`/api/batches/${id}/sentences/move`, { sentenceIds: [...loosePicked.value], to });
+    loosePicked.value = new Set();
+    looseTo.value = 'new';
+    await load();
+    toast(to === 'new' ? `已用 ${n} 句新建任务包` : `已把 ${n} 句放进第 ${seq} 包`);
+  } catch (err) {
+    toast((err as Error).message, 'bad');
+  } finally {
+    looseBusy.value = false;
+  }
+}
+
+// ---------- 导出语音包 ----------
+const exp = reactive({ onlyNew: true, includeForced: true, reviewedOnly: true, timing: 'voice' as 'voice' | 'file' });
+const expPreview = ref<ExportPreview | null>(null);
+const exportsList = ref<ExportRow[]>([]);
+const expBusy = ref(false);
+
+/** 导出预估：勾选项连着改时可能乱序返回，只认最后一次请求的结果；失败弹 toast，不再静默 */
+let previewSeq = 0;
+async function loadExportPreview() {
+  const my = ++previewSeq;
+  try {
+    const r = await get<ExportPreview>(`/api/batches/${id}/export/preview?onlyNew=${exp.onlyNew}&includeForced=${exp.includeForced}&reviewedOnly=${exp.reviewedOnly}&timing=${exp.timing}`);
+    if (my === previewSeq) expPreview.value = r;
+  } catch (err) {
+    if (my === previewSeq) toast(`导出预估加载失败：${errMsg(err)}`, 'bad');
+  }
+}
+/** 导出进度轮询：有生成中的导出就每 1.5 秒刷新；出错退避重试并显示错误；卸载后不再续定时器 */
+let wasRunning = false;
+const { run: loadExports, error: exportsError } = usePoller(async () => {
+  exportsList.value = (await get<ExportRow[]>('/api/exports?kind=batch')).filter((e) => e.batchId === id);
+  const running = exportsList.value.some((e) => e.status === 'running');
+  // 上一轮还在生成（这一轮可能刚生成完）：顺便刷新预估（“只导出新增”的条数会变）
+  if (wasRunning) void loadExportPreview();
+  wasRunning = running;
+  return running;
+});
+watch(exp, () => void loadExportPreview());
+async function doExport() {
+  if (expBusy.value) return;
+  expBusy.value = true;
+  try {
+    if (await run(() => post(`/api/batches/${id}/export`, { ...exp }), '已开始生成语音包')) {
+      wasRunning = true;
+      await loadExports();
+    }
+  } finally {
+    expBusy.value = false;
+  }
+}
+
+/** 加载批次；成功后再加载导出相关的数据（首次失败时可点“重试”再来一次） */
+async function init() {
+  await load();
+  if (batch.value) await Promise.all([loadExportPreview(), loadExports()]);
+}
+onMounted(init);
+
+const fmtTime = fmtDateTime;
+const toExport = () => document.getElementById('export')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+const mb = (b: number) => (b > 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${(b / 1e6).toFixed(1)} MB`);
+</script>
+
+<template>
+  <div>
+    <RouterLink class="back small" to="/admin/batches"><Icon name="back" /> 需求批次</RouterLink>
+    <!-- 错误横幅放在 v-if="batch" 外面：首次加载失败也能看到原因并重试 -->
+    <p v-if="error" class="banner bad row between">
+      <span>{{ batch ? '刷新失败：' : '加载失败：' }}{{ error }}</span>
+      <button class="btn sm" :disabled="loading" @click="batch ? load() : init()">{{ loading ? '加载中…' : '重试' }}</button>
+    </p>
+    <div v-if="!batch && !error" class="panel empty">加载中…</div>
+    <template v-if="batch">
+    <div class="page-head">
+      <div>
+        <h1>{{ batch.name }} <button class="btn sm" title="改名" @click="rename">改名</button> <span class="tag" :class="BATCH_STATUS[batch.status].tone">{{ BATCH_STATUS[batch.status].label }}</span></h1>
+        <div class="sub">{{ batch.phase }} · 每包 {{ batch.packageSize }} 句 · {{ counties.length }} 个区县 · {{ pkgs.length }} 个任务包</div>
+      </div>
+      <div class="row">
+        <button class="btn" title="跳到页面底部的导出面板" @click="toExport"><Icon name="download" /> 导出语音包</button>
+        <button v-if="batch.status !== 'published'" class="btn primary" @click="setStatus('published')">全部发布</button>
+        <button v-if="batch.status === 'published' && unpublished.length" class="btn primary" @click="publishPicked(true, unpublished)">发布剩余 {{ unpublished.length }} 包</button>
+        <button v-if="batch.status === 'published'" class="btn" @click="setStatus('closed')">结束</button>
+        <button v-if="batch.status === 'published'" class="btn" @click="setStatus('draft')">撤回</button>
+        <button v-if="stats.recorded === 0" class="btn danger" title="还没有录音的批次才能删除" @click="remove">删除</button>
+      </div>
+    </div>
+
+    <div class="stat-row">
+      <div class="stat"><div class="label">任务包 待领 / 录制中</div><div class="value">{{ stats.open }} / {{ stats.claimed }}</div></div>
+      <div class="stat clickable" :class="{ hot: stats.submitted }" @click="statusFilter = 'submitted'"><div class="label">待审核</div><div class="value">{{ stats.submitted }}<small>包</small></div></div>
+      <div class="stat"><div class="label">已通过</div><div class="value ok">{{ stats.approved }}<small>/ {{ pkgs.length }} 包</small></div></div>
+      <div class="stat"><div class="label">录制进度</div><div class="value">{{ stats.recorded }}<small>/ {{ stats.sentences }} 句</small></div><div v-if="loose.length" class="small warn">另有 {{ loose.length }} 句未分包</div></div>
+      <div class="stat"><div class="label">强制提交</div><div class="value">{{ stats.forced }}<small>句</small></div></div>
+      <div class="stat"><div class="label">录音时长</div><div class="value">{{ fmtHours(stats.duration) }}</div></div>
+      <div class="stat"><div class="label">参与兼职</div><div class="value">{{ stats.workers.size }}<small>人</small></div></div>
+    </div>
+
+    <p v-if="label?.ready" class="banner ok label-bar">
+      <Icon name="check" />
+      <span class="grow">标注平台：审核通过的录音自动推成待标注任务，已推送 <b>{{ label.synced }}</b> 条<template v-if="label.pending">，<b class="warn-text">{{ label.pending }}</b> 条待推送</template>。{{ labelMsg }}</span>
+      <button v-if="label.pending" class="btn sm" @click="labelSync">补推</button>
+      <a v-if="label.url" class="btn sm primary" :href="label.url" target="_blank" rel="noopener">打开标注项目</a>
+    </p>
+
+    <div class="panel">
+      <div class="panel-head">
+        <b>任务包</b>
+        <div class="row">
+          <template v-if="picked.size">
+            <span class="small muted">已选 {{ picked.size }} 个</span>
+            <button v-if="pickedToPublish.length" class="btn sm primary" @click="publishPicked(true)"><Icon name="upload" /> 发布选中（{{ pickedToPublish.length }}）</button>
+            <button v-if="pickedToHide.length" class="btn sm" @click="publishPicked(false)">取消发布（{{ pickedToHide.length }}）</button>
+            <button v-if="pickedSubmitted.length" class="btn sm primary" @click="approvePicked"><Icon name="check" /> 批量通过（{{ pickedSubmitted.length }}）</button>
+            <button class="link" @click="picked = new Set()">清空</button>
+          </template>
+          <button class="btn sm" @click="load"><Icon name="refresh" /> 刷新</button>
+        </div>
+      </div>
+      <div class="toolbar">
+        <select v-model="countyFilter" class="input"><option value="">全部区县</option><option v-for="[rid, n] in counties" :key="rid" :value="rid">{{ n }}</option></select>
+        <select v-model="statusFilter" class="input"><option value="">全部状态</option><option value="unpublished">未发布</option><option v-for="(v, k) in PACKAGE_STATUS" :key="k" :value="k">{{ v.label }}</option></select>
+        <span class="small muted">{{ shown.length }} 个</span>
+      </div>
+      <div class="table-wrap">
+        <table class="grid">
+          <thead><tr>
+            <th style="width: 28px"><input type="checkbox" :disabled="!pickable.length" :checked="pickable.length > 0 && pickable.every((p) => picked.has(p.id))" title="全选本页可操作的包（还没人领的、待审核的）" @change="pickAll(($event.target as HTMLInputElement).checked)" /></th>
+            <th>区县</th><th>包</th><th>状态</th><th>领取人</th><th>进度</th><th>强制提交</th><th>录音时长</th><th>时间</th><th></th>
+          </tr></thead>
+          <tbody>
+            <tr v-for="p in paged" :key="p.id" class="clickable" :class="{ picked: picked.has(p.id) }" @click="drawerId = p.id">
+              <td @click.stop><input v-if="p.status === 'submitted' || p.status === 'open'" type="checkbox" :checked="picked.has(p.id)" @change="pick(p.id)" /></td>
+              <td>{{ p.city || p.province }} · <b>{{ p.county }}</b></td>
+              <td class="pkg-name">
+                <span :class="{ custom: p.name }">{{ pkgName(p) }}</span> <span class="muted small">{{ p.size }} 句</span>
+                <button class="icon-btn" title="改名" @click.stop="renamePkg(p)"><Icon name="edit" /></button>
+                <div v-if="p.name" class="small muted">第 {{ p.seq }} 包</div>
+              </td>
+              <td>
+                <span v-if="p.status === 'open' && !p.published" class="tag" :class="UNPUBLISHED.tone" title="兼职看不到；勾选后点“发布选中”">{{ UNPUBLISHED.label }}</span>
+                <span v-else class="tag" :class="PACKAGE_STATUS[p.status].tone">{{ PACKAGE_STATUS[p.status].label }}</span>
+                <div v-if="p.returnedCount || p.lostClaims" class="small muted">{{ [p.returnedCount ? `退回 ${p.returnedCount} 次` : '', p.lostClaims ? `释放 ${p.lostClaims} 次` : ''].filter(Boolean).join(' · ') }}</div>
+              </td>
+              <td>{{ p.workerName ?? '—' }}<div v-if="p.orgName" class="small muted">{{ p.orgName }}</div></td>
+              <td style="min-width: 140px"><div class="row"><div class="progress grow"><div :style="{ width: `${p.size ? (p.recorded / p.size) * 100 : 0}%` }" /></div><span class="small">{{ p.recorded }}/{{ p.size }}</span></div></td>
+              <td :class="p.forced ? 'warn' : 'muted'">{{ p.forced || '—' }}</td>
+              <td>{{ p.durationSec ? fmtHours(p.durationSec) : '—' }}</td>
+              <td class="small">
+                <template v-if="p.status === 'claimed'"><span :class="leftUrgent(p.deadlineAt, now) ? 'bad' : 'muted'">剩 {{ fmtLeft(p.deadlineAt, now) }}</span></template>
+                <template v-else-if="p.status === 'submitted'"><span class="muted">提交于 {{ fmtTime(p.submittedAt) }}</span></template>
+                <template v-else-if="p.status === 'approved'"><span class="muted">通过于 {{ fmtTime(p.reviewedAt) }}</span></template>
+              </td>
+              <td class="nowrap">
+                <button v-if="p.status === 'open' && p.size > 1" class="btn sm" title="按每包 N 句拆成几个包" @click.stop="splitTarget = p">拆分</button>
+                <button class="btn sm" :class="{ primary: p.status === 'submitted' }" @click.stop="drawerId = p.id">{{ p.status === 'submitted' ? '审核' : p.status === 'open' ? '调整' : '查看' }}</button>
+              </td>
+            </tr>
+            <tr v-if="!shown.length"><td colspan="10" class="empty">没有符合条件的任务包</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <Pager v-if="shown.length > PAGE" v-model:page="page" :size="PAGE" :total="shown.length" />
+    </div>
+
+    <div v-if="loose.length" class="panel loose-panel">
+      <div class="panel-head">
+        <div>
+          <b>未分包的句子</b><span class="tag warn" style="margin-left: 8px">{{ loose.length }} 句</span>
+          <div class="small muted" style="margin-top: 2px">从任务包里移出来的句子暂存在这里，兼职看不到。勾选同一个区县的句子，放进还没人领的任务包或新建一个。</div>
+        </div>
+      </div>
+      <div class="loose-groups">
+        <div v-for="g in looseGroups" :key="g.rid" class="loose-group" :class="{ active: looseRegion === g.rid }">
+          <label class="loose-head">
+            <input type="checkbox" :checked="g.items.every((l) => loosePicked.has(l.id))" :indeterminate.prop="g.items.some((l) => loosePicked.has(l.id)) && !g.items.every((l) => loosePicked.has(l.id))" @change="pickLooseGroup(g.rid, ($event.target as HTMLInputElement).checked)" />
+            <Icon name="location" />
+            <b>{{ g.name }}</b>
+            <span class="small muted">{{ g.items.length }} 句</span>
+          </label>
+          <div v-for="l in g.items" :key="l.id" class="loose-item" :class="{ picked: loosePicked.has(l.id) }" @click="pickLoose(l.id)">
+            <input type="checkbox" :checked="loosePicked.has(l.id)" @click.stop @change="pickLoose(l.id)" />
+            <div class="grow">
+              <div>{{ l.textDialect }}</div>
+              <div class="small muted">{{ l.textMandarin }}</div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="loose-foot" :class="{ on: looseRegion !== null }">
+        <template v-if="looseRegion !== null">
+          <span>已选 <b>{{ loosePicked.size }}</b> 句</span>
+          <button class="link" @click="loosePicked = new Set()">取消选择</button>
+          <span class="grow" />
+          <span class="small muted">放进</span>
+          <select v-model="looseTo" class="input">
+            <option value="new">＋ 新建任务包</option>
+            <option v-for="p in looseTargets" :key="p.id" :value="String(p.id)">第 {{ p.seq }} 包（现有 {{ p.size }} 句）</option>
+          </select>
+          <button class="btn primary" :disabled="looseBusy" @click="placeLoose">确定</button>
+        </template>
+        <span v-else class="small muted">勾选句子后在这里选择放进哪个任务包</span>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div id="export" class="panel-head"><b>导出语音包（给标注平台）</b></div>
+      <div class="panel-body">
+        <p class="small muted" style="margin-top: 0">按甲方需求包的目录回填 <span class="mono">*_metadata.jsonl</span>（填上音频文件名、时间戳、发音人性别年龄等），附音频和《拾音明细.csv》（兼职、任务包、是否强制提交）。交付格式在标注平台里处理。</p>
+        <div class="row">
+          <label class="row small"><input v-model="exp.reviewedOnly" type="checkbox" /> 只导出审核通过的任务包</label>
+          <label class="row small"><input v-model="exp.onlyNew" type="checkbox" /> 只导出上次之后新增的</label>
+          <label class="row small"><input v-model="exp.includeForced" type="checkbox" /> 包含强制提交的</label>
+          <label class="row small" title="甲方 PDF 默认“只标有效发声段”">时间戳口径
+            <select v-model="exp.timing" class="input" style="width: auto; height: 30px; padding: 0 8px; margin: 0; font-size: 13px">
+              <option value="voice">只标有效发声段（甲方默认）</option>
+              <option value="file">覆盖整个文件</option>
+            </select>
+          </label>
+        </div>
+        <p v-if="expPreview" class="small">
+          将导出 <b>{{ expPreview.totals.audio }}</b> 条，音频文件总长 {{ fmtHours(expPreview.totals.durationSec) }}、有效发声 {{ fmtHours(expPreview.totals.voiceSec) }}，约 {{ mb(expPreview.totals.bytes) }}<template v-if="expPreview.totals.forced">，其中强制提交 {{ expPreview.totals.forced }} 条</template><template v-if="expPreview.totals.skippedForced">（未包含强制提交 {{ expPreview.totals.skippedForced }} 条）</template>
+        </p>
+        <p class="small muted" style="margin-top: -4px">
+          <template v-if="exp.timing === 'voice'">jsonl 里 start_time / end_time 是文件中有效发声段的起止，duration = 有效发声时长（不含首尾约 0.1～0.5 秒静音），所以 end_time 会大于 duration、duration 会小于 wav 文件长度。</template>
+          <template v-else>jsonl 里 start_time = 0，end_time = duration = wav 文件长度（含首尾静音）。</template>
+        </p>
+        <p v-if="expPreview?.counties.some((c) => !c.area)" class="banner warn">
+          {{ expPreview.counties.filter((c) => !c.area).map((c) => c.name).join('、') }} 还没配置片区，导出的 area 会是空的。
+          <RouterLink to="/admin/regions">去配置片区</RouterLink>（配置后重新生成即可）
+        </p>
+        <button class="btn primary" :disabled="!expPreview?.totals.audio || expBusy" @click="doExport"><Icon name="download" /> {{ expBusy ? '提交中…' : '生成语音包' }}</button>
+        <p v-if="exportsError" class="banner bad small" style="margin: 12px 0 0">导出记录刷新失败：{{ exportsError }}</p>
+        <table v-if="exportsList.length" class="grid" style="margin-top: 12px">
+          <thead><tr><th>编号</th><th>时间</th><th>范围</th><th>条数</th><th>大小</th><th>状态</th><th>操作人</th><th></th></tr></thead>
+          <tbody>
+            <tr v-for="e in exportsList" :key="e.id">
+              <td>#{{ e.id }}</td>
+              <td class="small">{{ fmtTime(e.createdAt) }}</td>
+              <td class="small">{{ e.options.onlyNew ? '新增' : '全部' }}</td>
+              <td>{{ e.audioCount }}</td>
+              <td>{{ e.bytes ? mb(e.bytes) : '' }}</td>
+              <td><span class="tag" :class="e.status === 'done' ? 'ok' : e.status === 'failed' ? 'bad' : 'blue'">{{ { running: `生成中 ${Math.round(e.progress * 100)}%`, done: '已完成', failed: '失败', voided: '已作废' }[e.status] }}</span><div v-if="e.error" class="bad small">{{ e.error }}</div></td>
+              <td class="small">{{ e.createdBy }}</td>
+              <td><a v-if="e.status === 'done'" class="btn sm primary" :href="`/api/exports/${e.id}/download`"><Icon name="download" /> 下载</a></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <PackageDrawer v-if="drawerId" :key="drawerId" :pkg-id="drawerId" :next-id="nextOf(drawerId)" :targets="pkgs" @close="drawerId = null" @changed="load(); loadExportPreview()" @open="drawerId = $event" />
+    <SplitDialog v-if="splitTarget" :pkg="splitTarget" @close="splitTarget = null" @done="load(); loadExportPreview()" />
+    <ConfirmDialog v-if="ask" :title="ask.title" :message="ask.message" :ok-text="ask.okText" :danger="ask.danger" :busy="askBusy" @confirm="runAsk" @cancel="ask = null">
+      <input v-if="ask.input" v-model="askInput" class="input" :placeholder="ask.input" autofocus />
+    </ConfirmDialog>
+    </template>
+  </div>
+</template>
+
+<style scoped>
+.back { display: inline-flex; align-items: center; gap: 2px; margin-bottom: 6px; }
+h1 .tag { vertical-align: middle; margin-left: 6px; }
+.stat.clickable { cursor: pointer; }
+.stat.hot { border-color: #fcd34d; background: var(--amber-weak); }
+.stat.hot .value { color: var(--amber); }
+.stat .value.ok { color: var(--green); }
+.nowrap { white-space: nowrap; }
+.label-bar { display: flex; align-items: center; gap: 8px; }
+.label-bar .grow { flex: 1; }
+.warn-text { color: var(--warn, #d97706); }
+tr.picked td { background: var(--accent-weak); }
+.pkg-name { white-space: nowrap; }
+.pkg-name .custom { font-weight: 500; }
+.icon-btn { border: 0; background: none; color: var(--faint); padding: 2px 4px; border-radius: 4px; vertical-align: middle; opacity: .35; }
+tr:hover .icon-btn { opacity: 1; }
+.icon-btn:hover { background: #f3f4f6; color: var(--accent); }
+.icon-btn :deep(svg) { width: 14px; height: 14px; }
+.loose-groups { padding: 12px 16px; display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 12px; }
+.loose-group { border: 1px solid var(--line); border-radius: var(--radius-lg); overflow: hidden; transition: border-color .15s; }
+.loose-group.active { border-color: #93c5fd; }
+.loose-head { display: flex; align-items: center; gap: 8px; padding: 9px 12px; background: #f9fafb; border-bottom: 1px solid var(--line); cursor: pointer; }
+.loose-head :deep(svg) { color: var(--faint); }
+.loose-item { display: flex; align-items: flex-start; gap: 10px; padding: 9px 12px; border-top: 1px solid #f3f4f6; cursor: pointer; line-height: 1.5; }
+.loose-item:first-of-type { border-top: 0; }
+.loose-item input { margin-top: 4px; }
+.loose-item:hover { background: #f9fafb; }
+.loose-item.picked { background: var(--accent-weak); }
+.loose-foot { display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 10px 16px; border-top: 1px solid var(--line); background: #fcfcfd; border-radius: 0 0 var(--radius-lg) var(--radius-lg); }
+.loose-foot.on { background: #f5f9ff; }
+.loose-foot b { color: var(--accent); font-size: 16px; }
+.loose-foot select { width: auto; min-width: 180px; height: 36px; margin: 0; padding: 0 10px; }
+.link { border: 0; background: none; color: var(--muted); font-size: 13px; padding: 0; text-decoration: underline; text-underline-offset: 2px; }
+.link:hover { color: var(--accent); }
+</style>

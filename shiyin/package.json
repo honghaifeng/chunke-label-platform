@@ -1,0 +1,29 @@
+{
+  "name": "chunke-shiyin",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "春科-拾音：方言语音采集平台",
+  "workspaces": [
+    "packages/shared",
+    "packages/server",
+    "packages/web"
+  ],
+  "scripts": {
+    "dev:server": "npm run dev -w @shiyin/server",
+    "dev:web": "npm run dev -w @shiyin/web",
+    "dev:lan": "npm run dev:lan -w @shiyin/web",
+    "build": "npm run build -w @shiyin/web && npm run build -w @shiyin/server",
+    "start": "npm run start -w @shiyin/server",
+    "test": "vitest run",
+    "typecheck": "npm run typecheck -w @shiyin/shared && npm run typecheck -w @shiyin/server && npm run typecheck -w @shiyin/web",
+    "lan": "npm run lan -w @shiyin/web"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3",
+    "vitest": "^5.1.2"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}

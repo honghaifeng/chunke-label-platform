@@ -20,6 +20,8 @@ data/backups/
 data/secret.key
 data/media/upload-*
 data/media/collection/
+# 拾音（shiyin/）的录音、导出文件
+data/shiyin/
 
 # 招标原始文件与临时上传（不入库）
 /479-*.docx

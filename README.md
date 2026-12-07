@@ -206,6 +206,26 @@ docker run -d --name xr-payment-gateway -p 8000:8000 \
 
 采集接口回归：`.venv/bin/python scripts/test_collection.py`。试录版本沿用本地媒体与 SQLite；规模量产按生产部署规划迁移 PostgreSQL 与 S3/MinIO。
 
+### 拾音方言采集（`shiyin/`）与千城交付
+
+拾音是标注团队在手机网页上陪发音人录音的采集系统（Node + Vue，说明见 [shiyin/README.md](shiyin/README.md)），已迁入本仓库，和平台**共用 `data/chunke.db`**：
+
+- 拾音自己的表都以 `sy_` 开头；账号用平台的 `users`（扩展信息在 `sy_user_profiles`，视图 `sy_users`），操作日志写平台 `audit_log`（action 前缀 `shiyin.`）。密码格式与平台一致，两边同一账号同一密码。
+- 录音文件在 `data/shiyin/files/`（`SHIYIN_FILES_DIR` 可改）；平台 `/media/{录音uuid}.wav` 找不到文件时会回落到这里。
+- 拾音任务包审核通过时，录音直接写成平台项目 `SHIYIN-BATCH-{批次id}` 下的标注任务（预标注 = 转写 + 有效发声段），批次详情页可补推、跳转标注项目。
+
+仿阿里供应商标注平台（mark）对拾音数据的导入导出（后端 [app/shiyin_qiancheng.py](app/shiyin_qiancheng.py)）：
+
+| 功能 | 入口 | 接口 |
+|---|---|---|
+| 导入拾音语音包 | 标注数据管理页「导入拾音语音包」 | `POST /api/vendor/projects/{pid}/shiyin-import`（multipart：`file`、可选 `dialect_py`、`batch_name`） |
+| 千城交付包预览 | 交付工作台「导出千城交付包」→ 预览 | `POST /api/vendor/projects/{pid}/qiancheng/preview` |
+| 生成 / 记录 / 下载 / 作废 | 同上弹窗 | `POST·GET …/qiancheng/exports`、`GET …/exports/{eid}/download`、`POST …/exports/{eid}/void` |
+
+- **导入**：上传拾音管理后台「按批次导出语音包」的 zip（`{批次}/{市|省}/{区县}/{base}_metadata.jsonl` + `audio/*.wav` + `拾音明细.csv`）。每条录音一条任务（`external_id` = `audio_id`，重复自动跳过），每次导入建一个交付批次；省市县拼音、方言拼音、发音人、性别年龄、噪音场景等千城交付要用的信息存在标注 payload（`source: "shiyin"`）。zip 里没有方言拼音，常见方言内置（西南官话 → `xinanguanhua`、吴语 → `wuyu`…），不认识的要在导入时手填。
+- **导出**：只打包状态为 `review_done`（质检通过）/ `done`（已验收）且未交付过的任务，文字与起止取标注后的最终结果（`annotation_segments`），按《千城方言数据交付格式》生成 `source_{供应商}/{试录|正式}/ds_{日期}/{方言}/{省}/{市}/{区县}/…`、metadata.jsonl、三级 dataset_info（直辖市无市级）和可选 `其它文件/发音人信息.xlsx`。自检剔除：有效时长不在 2～60s、起止异常、转写不规范（与拾音规则一致）、缺普通话文本、与本包或已交付重复、音频丢失、多段标注、非拾音导入的任务。交付台账 `qiancheng_exports` / `qiancheng_export_items` 保证一条任务只交付一次，作废后可重导；压缩包在 `data/exports/qiancheng/`，由作业中心后台生成（作业类型 `qiancheng_export`）。
+- 回归：`.venv/bin/python scripts/test_shiyin_qiancheng.py`（临时库与媒体目录，不碰 `data/chunke.db`）。
+
 ---
 
 ## 目录
@@ -327,6 +347,7 @@ chunke-label-platform/
 │   ├── collection_server.py # 不含钱包的独立采集服务入口
 │   ├── payments.py        # 方言币钱包、充值、提现与幂等流水
 │   ├── payment_gateway.py # 微信支付签名、回调验签解密与商家转账网关
+│   ├── shiyin_qiancheng.py # 拾音语音包导入、千城方言交付包导出与交付台账
 │   └── static/
 │       ├── index.html
 │       ├── styles.css
@@ -345,6 +366,7 @@ chunke-label-platform/
 │   ├── app.json / app.wxss# 页面注册、导航与全局设计系统
 │   └── config.js          # API 地址、演示入口和录音参数
 ├── prototype/vendor-workspace/ # Vue 3 供应商标注工作台
+├── shiyin/                # 拾音方言采集（Node + Vue），共用 data/chunke.db（sy_ 前缀表）
 ├── scripts/
 │   ├── run.sh             # 本地启动
 │   ├── asr_worker.py      # FunASR 离线转写 worker
@@ -353,6 +375,7 @@ chunke-label-platform/
 │   ├── test_collection.py # 方言采集端到端回归（临时数据库/媒体）
 │   ├── test_payments.py   # 钱包、充值、提现与回调幂等回归
 │   ├── test_payment_gateway.py # 支付签名、验签与回调解密回归
+│   ├── test_shiyin_qiancheng.py # 拾音导入、千城交付包导出回归（临时数据库/媒体）
 │   └── import_datasets.py # KITTI/nuScenes/DAIR 外部数据集一键导入
 ├── deploy/
 │   ├── nginx.conf         # TLS 终止与反向代理

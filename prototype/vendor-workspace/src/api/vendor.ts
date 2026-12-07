@@ -14,6 +14,25 @@ export interface OrgItem {
   id: number; code: string; name: string; type: string; vendor: boolean; role: string; members: number
 }
 
+export interface ShiyinImportResp { ok: boolean; created: number; skipped: number; problems: string[]; batch: string; deliveryBatchId: number | null }
+export interface QianchengOptions {
+  supplier: string; phase: '试录' | '正式'; dsDate: string; metaSuffix: string
+  wavDialectPrefix: boolean; speakerIdUpper: boolean; noisyLabel: string; speakerSheet: boolean
+}
+export interface QianchengPreview {
+  root: string
+  totals: { audio: number; voiceSec: number; excluded: number }
+  counties: Array<{ name: string; dir: string; audio: number; voiceSec: number; speakers: number }>
+  excluded: Array<{ taskId: number; label: string; reasons: string[] }>
+  sample: any
+  files: string[]
+}
+export interface QianchengExport {
+  id: number; jobId: number | null; status: 'building' | 'done' | 'failed' | 'voided'; options: QianchengOptions
+  count: number; voiceSec: number; excluded: number; error: string; createdAt: string; createdBy: string
+  voidedAt: string; downloadable: boolean
+}
+
 export const vendorApi = {
   overview: () => http.get<OverviewResp>('/api/vendor/overview'),
   orgs: () => http.get<{ orgs: OrgItem[] }>('/api/vendor/orgs'),
@@ -30,7 +49,7 @@ export const vendorApi = {
 
   claim: (tid: number) => http.post<{ ok: boolean; task: any }>(`/api/vendor/tasks/${tid}/claim`),
   annotation: (tid: number) =>
-    http.get<{ task: any; annotation: any; segments: any[] }>(`/api/vendor/tasks/${tid}/annotation`),
+    http.get<{ task: any; annotation: any; segments: any[]; reference?: { dialectText: string; standardText: string } }>(`/api/vendor/tasks/${tid}/annotation`),
   saveAnnotation: (tid: number, segments: any[]) =>
     http.put<{ ok: boolean; annotationId: number; savedAt: string; segments: any[] }>(
       `/api/vendor/tasks/${tid}/annotation`, { segments }
@@ -247,5 +266,23 @@ export const vendorApi = {
 
   preferences: () => http.get<{ preferences: any }>('/api/preferences'),
   savePreferences: (preferences: any) =>
-    http.put<{ ok: boolean; preferences: any }>('/api/preferences', { preferences })
+    http.put<{ ok: boolean; preferences: any }>('/api/preferences', { preferences }),
+
+  // 拾音语音包导入 / 千城交付包
+  shiyinImport: (pid: number, form: FormData) =>
+    http.upload<ShiyinImportResp>(`/api/vendor/projects/${pid}/shiyin-import`, form),
+  qianchengPreview: (pid: number, opts: QianchengOptions) =>
+    http.post<QianchengPreview>(`/api/vendor/projects/${pid}/qiancheng/preview`, opts),
+  qianchengStart: (pid: number, opts: QianchengOptions) =>
+    http.post<{ ok: boolean; exportId: number; jobId: number }>(`/api/vendor/projects/${pid}/qiancheng/exports`, opts),
+  qianchengExports: (pid: number) =>
+    http.get<{ exports: QianchengExport[]; pending: number; delivered: number; deliveredVoiceSec: number }>(
+      `/api/vendor/projects/${pid}/qiancheng/exports`
+    ),
+  qianchengVoid: (pid: number, eid: number) =>
+    http.post<{ ok: boolean; released: number }>(`/api/vendor/projects/${pid}/qiancheng/exports/${eid}/void`),
+  qianchengDownloadUrl: (pid: number, eid: number) =>
+    `${(import.meta.env.VITE_API_BASE as string) || ''}/api/vendor/projects/${pid}/qiancheng/exports/${eid}/download`,
+  job: (jid: number) =>
+    http.get<{ id: number; status: string; progress: number; message: string; error: string | null }>(`/api/jobs/${jid}`)
 }
