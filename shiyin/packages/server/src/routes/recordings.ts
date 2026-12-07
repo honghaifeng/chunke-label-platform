@@ -280,12 +280,12 @@ export function recordingsRouter(ctx: AppCtx) {
     res.json({ batches: batches.rows, orgs: orgs.rows, regions: regions.rows, packages: packages.rows });
   });
 
-  /** 回放：管理员、质检员可听全部；录音员只能听自己录的 */
+  /** 回放：管理员、审核员（qc）、开了审核权限的兼职可听全部；普通兼职只能听自己录的 */
   r.get('/:id/audio', requireUser('admin', 'qc', 'recorder'), async (req, res) => {
     const id = String(req.params.id);
     if (!UUID_RE.test(id)) return res.status(400).json({ error: "id 格式不正确" });
     const row = (await ctx.db.query<{ storage_key: string; recorder_id: number }>('select storage_key, recorder_id from sy_recordings where id = $1', [id])).rows[0];
-    if (!row || (req.user!.role === 'recorder' && row.recorder_id !== req.user!.id)) return res.status(404).json({ error: '录音不存在' });
+    if (!row || (!req.user!.canReview && row.recorder_id !== req.user!.id)) return res.status(404).json({ error: '录音不存在' });
     const f = await ctx.store.get(row.storage_key);
     if (!f) return res.status(404).json({ error: '录音文件丢失' });
     res.setHeader('content-type', 'audio/wav');

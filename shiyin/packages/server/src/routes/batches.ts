@@ -10,9 +10,9 @@ import { requireUser } from '../auth/session';
 import { expandUploads, PackageError, parseAliPackage, splitPackages, type PackagePlan } from '../import/aliPackage';
 import { dropData, stageData, takeData } from '../import/staging';
 import { buildZip } from '../export/build';
-import { planBatchExport, type BatchExportOptions } from '../export/batchAudio';
+import { normalizeBatchOptions, planBatchExport, summarizeBatchPlan, validateDelivery } from '../export/batchAudio';
 import path from 'node:path';
-import { approvePackage, expireOverdue, reopenPackage, returnPackage } from '../packageLife';
+import { expireOverdue, LifeError, reopenPackage, reviewApprove, reviewReturn, reviewVoid } from '../packageLife';
 import { labelStatus, syncPackageToLabel } from '../labelBridge';
 import { deletePackage, EditError, moveSentences, splitPackage } from '../packageEdit';
 import { LocalStore } from '../storage';
@@ -28,6 +28,9 @@ const upload = multer({
 
 /** 当前有效录音：机检通过、强制提交的都算；被重录替换的、机检不过没强制提交的不算 */
 export const CURRENT = `('pending_review', 'approved')`;
+
+/** 录音文件所在目录（推到标注平台时写绝对路径）；管理员审核和 /api/review 审核共用 */
+export const labelFilesDir = (ctx: AppCtx) => (ctx.store instanceof LocalStore ? ctx.store.root : path.join(ctx.config.dataDir, 'files'));
 
 export function batchesRouter(ctx: AppCtx) {
   const r = Router();
@@ -398,26 +401,20 @@ export function batchesRouter(ctx: AppCtx) {
   });
 
   /** 录音文件所在目录（推到标注平台时写绝对路径） */
-  const filesDir = ctx.store instanceof LocalStore ? ctx.store.root : path.join(ctx.config.dataDir, 'files');
+  const filesDir = labelFilesDir(ctx);
+
+  // 审核通过 / 打回 / 作废：与 /api/review 共用 packageLife.ts 里的同一组函数
+  const life = (fn: (req: Req) => Promise<unknown>) => async (req: Req, res: Res) => {
+    try {
+      res.json(await fn(req));
+    } catch (err) {
+      if (err instanceof LifeError) return res.status(err.status).json({ error: err.message, ...err.extra });
+      throw err;
+    }
+  };
 
   /** 审核通过（可批量）：包里的录音计入兼职实际时长，并在同一个事务里推成标注平台的待标注任务 */
-  r.post('/packages/approve', async (req, res) => {
-    const ids: number[] = Array.isArray(req.body?.ids) ? req.body.ids.map(Number).filter(Number.isInteger) : [];
-    if (!ids.length) return res.status(400).json({ error: '请选择任务包' });
-    let n = 0;
-    let labelTasks = 0;
-    for (const id of ids) {
-      const ok = await ctx.db.tx(async (q) => {
-        if (!(await approvePackage(q, id, req.user!.id))) return false;
-        labelTasks += (await syncPackageToLabel(q, id, req.user!.id, filesDir))?.created ?? 0;
-        return true;
-      });
-      if (ok) n++;
-    }
-    if (!n) return res.status(409).json({ error: '只能审核“待审核”的任务包' });
-    await audit(ctx.db, req.user!.id, 'package_approve', ids.join(','), { approved: n, labelTasks });
-    res.json({ approved: n, labelTasks });
-  });
+  r.post('/packages/approve', life((req) => reviewApprove(ctx.db, req.user!.id, req.body?.ids, filesDir)));
 
   /** 标注平台：批次对应的项目、已推送 / 待推送条数，以及标注端地址 */
   r.get('/:id/label', async (req, res) => {
@@ -437,25 +434,14 @@ export function batchesRouter(ctx: AppCtx) {
     res.json({ created, ...(await labelStatus(ctx.db, batchId)) });
   });
 
-  /** 退回修改：回到原兼职手里重新计时，勾选的句子需要重录 */
-  r.post('/packages/:pid/return', async (req, res) => {
-    const pid = Number(req.params.pid);
-    const note = String(req.body?.note ?? '').trim().slice(0, 500);
-    const sentenceIds: number[] = Array.isArray(req.body?.sentenceIds) ? req.body.sentenceIds.map(Number).filter(Number.isInteger) : [];
-    if (!note && !sentenceIds.length) return res.status(400).json({ error: '请勾选要重录的句子，或写明退回原因' });
-    const n = await ctx.db.tx((q) => returnPackage(q, pid, req.user!.id, ctx.config.packageHours, sentenceIds, note));
-    if (n === null) return res.status(409).json({ error: '只能退回“待审核”的任务包' });
-    await audit(ctx.db, req.user!.id, 'package_return', String(pid), { sentences: sentenceIds.length, note });
-    res.json({ rejected: n });
-  });
+  /** 退回修改：回到原兼职手里重新计时，勾选的句子需要重录（待审核、已通过的包都能退回） */
+  r.post('/packages/:pid/return', life(async (req) => {
+    const out = await reviewReturn(ctx.db, req.user!.id, ctx.config.packageHours, Number(req.params.pid), req.body);
+    return { rejected: out.rejected }; // 响应保持原样
+  }));
 
   /** 作废重发：整包录音作废（不计时长），任务包重新开放给别人领 */
-  r.post('/packages/:pid/void', async (req, res) => {
-    const pid = Number(req.params.pid);
-    if (!(await ctx.db.tx((q) => reopenPackage(q, pid, 'voided', ['submitted'])))) return res.status(409).json({ error: '只能作废“待审核”的任务包' });
-    await audit(ctx.db, req.user!.id, 'package_void', String(pid));
-    res.json({ ok: true });
-  });
+  r.post('/packages/:pid/void', life((req) => reviewVoid(ctx.db, req.user!.id, Number(req.params.pid))));
 
   /** 延长期限 */
   r.post('/packages/:pid/extend', async (req, res) => {
@@ -470,33 +456,38 @@ export function batchesRouter(ctx: AppCtx) {
     res.json(u.rows[0]);
   });
 
-  const exportOpts = (b: Record<string, unknown> | undefined): BatchExportOptions => ({
-    onlyNew: b?.onlyNew !== false && b?.onlyNew !== 'false',
-    reviewedOnly: b?.reviewedOnly !== false && b?.reviewedOnly !== 'false',
-    includeForced: b?.includeForced !== false && b?.includeForced !== 'false',
-    noisyLabel: String(b?.noisyLabel ?? '有噪音').trim().slice(0, 20) || '有噪音',
-    timing: b?.timing === 'file' ? 'file' : 'voice',
-  });
+  /** 解析导出选项（交付格式，见 export/batchAudio.ts）；阶段默认取批次的阶段 */
+  const loadExportCtx = async (id: number, raw: Record<string, unknown> | undefined) => {
+    const batch = (await ctx.db.query<{ name: string; phase: string }>('select name, phase from sy_batches where id = $1', [id])).rows[0];
+    if (!batch) return { status: 404, error: '批次不存在' } as const;
+    const o = normalizeBatchOptions(raw, batch.phase);
+    if ('error' in o) return { status: 400, error: o.error } as const;
+    return { batch, o: o.options } as const;
+  };
 
-  /** 导出前看看：会导出多少条、各区县多少、强制提交多少 */
+  /** 导出前看看：会导出多少条、各区县多少、目录示例，以及交付格式自检结果 */
   r.get('/:id/export/preview', async (req, res) => {
     const id = Number(req.params.id);
-    const batch = (await ctx.db.query<{ name: string }>('select name from sy_batches where id = $1', [id])).rows[0];
-    if (!batch) return res.status(404).json({ error: '批次不存在' });
-    const plan = await planBatchExport(ctx.db, id, batch.name, exportOpts(req.query as Record<string, unknown>));
-    res.json({ root: plan.root, totals: plan.totals, counties: plan.counties, files: plan.texts.map((t) => t.path) });
+    const c = await loadExportCtx(id, req.query as Record<string, unknown>);
+    if ('error' in c) return res.status(c.status ?? 400).json({ error: c.error });
+    const plan = await planBatchExport(ctx.db, id, c.o);
+    const check = await validateDelivery(plan, ctx.store);
+    res.json({ ...summarizeBatchPlan(plan), options: c.o, check });
   });
 
-  /** 生成语音包（后台），完成后在“导出记录”里下载 */
+  /** 生成交付包（后台），完成后在“导出记录”里下载 */
   r.post('/:id/export', async (req, res) => {
     const id = Number(req.params.id);
-    const batch = (await ctx.db.query<{ name: string }>('select name from sy_batches where id = $1', [id])).rows[0];
-    if (!batch) return res.status(404).json({ error: '批次不存在' });
+    const c = await loadExportCtx(id, req.body);
+    if ('error' in c) return res.status(c.status ?? 400).json({ error: c.error });
+    const { batch, o } = c;
     if ((await ctx.db.query(`select 1 from sy_exports where status = 'running'`)).rowCount) return res.status(409).json({ error: '已有导出任务在进行，请等它完成' });
-    const o = exportOpts(req.body);
     const seenId = await lastExportId(ctx.db);
-    const plan = await planBatchExport(ctx.db, id, batch.name, o);
+    const plan = await planBatchExport(ctx.db, id, o);
     if (!plan.items.length) return res.status(400).json({ error: o.onlyNew ? '没有可导出的新语音（上次导出之后）' : o.reviewedOnly ? '这个批次还没有审核通过的任务包' : '这个批次还没有录音' });
+    // 交付格式自检：有错误不导出
+    const check = await validateDelivery(plan, ctx.store);
+    if (!check.ok) return res.status(400).json({ error: `交付格式自检未通过（${check.errors.length} 项），请先处理`, errors: check.errors, warnings: check.warnings });
     const regionIds = (await ctx.db.query<{ region_id: number }>('select distinct region_id from sy_packages where batch_id = $1', [id])).rows.map((x) => x.region_id);
     // 登记在写事务里重新核对“没有在跑的导出”，sample 号不会重复分配，见 export/register.ts
     const reg = await registerExport(ctx.db, seenId, async (q) => {
@@ -517,7 +508,7 @@ export function batchesRouter(ctx: AppCtx) {
       let last = 0;
       try {
         const file = path.join(ctx.config.dataDir, 'exports', `${exportId}.zip`);
-        const { bytes } = await buildZip(plan, ctx.store, file, { speakerSheet: false }, (ratio) => {
+        const { bytes } = await buildZip(plan, ctx.store, file, { speakerSheet: o.attachments }, (ratio) => {
           if (Date.now() - last < 1000) return;
           last = Date.now();
           void ctx.db.query('update sy_exports set progress = $2 where id = $1', [exportId, ratio]).catch(() => {});

@@ -19,6 +19,8 @@ import { recordingsRouter } from './routes/recordings';
 import { speakersRouter } from './routes/speakers';
 import { tasksRouter } from './routes/tasks';
 import { regionsRouter } from './routes/regions';
+import { reviewRouter } from './routes/review';
+import { orthographyRouter } from './routes/orthography';
 import { usersRouter } from './routes/users';
 import type { BlobStore } from './storage';
 
@@ -65,6 +67,8 @@ export function createApp(ctx: AppCtx) {
   app.use('/api/join', joinRouter(ctx));
   app.use('/api/geo', geoRouter(ctx));
   app.use('/api/regions', regionsRouter(ctx));
+  app.use('/api/review', reviewRouter(ctx));
+  app.use('/api/orthography', orthographyRouter(ctx));
 
   app.use('/api', (_req, res) => res.status(404).json({ error: '接口不存在' }));
 

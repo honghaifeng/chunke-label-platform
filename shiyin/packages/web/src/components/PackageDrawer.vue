@@ -236,6 +236,7 @@ const cols = computed(() => (editable.value ? 4 : reviewing.value ? 8 : 7));
         </div>
       </div>
       <div class="row">
+        <RouterLink v-if="pkg && !editable" class="btn sm" :to="`/admin/review/${pkg.id}`"><Icon name="check" /> 打开审核页</RouterLink>
         <RouterLink v-if="pkg && !editable" class="btn sm" :to="`/admin/recordings?batchId=${pkg.batchId}&packageId=${pkg.id}&status=all`">全部录音记录</RouterLink>
         <button class="btn sm" @click="emit('close')"><Icon name="x" /></button>
       </div>

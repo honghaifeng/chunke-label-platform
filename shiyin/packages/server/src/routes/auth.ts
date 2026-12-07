@@ -22,8 +22,8 @@ export function authRouter(ctx: AppCtx) {
     const f = failures.get(key);
     if (f && f.until > Date.now() && f.n >= MAX_FAILS) return res.status(429).json({ error: '尝试次数过多，请 15 分钟后再试' });
 
-    const u = (await ctx.db.query<{ id: number; password_hash: string; display_name: string; role: Role; must_change_password: boolean; active: boolean }>(
-      `select id, password_hash, display_name, role, must_change_password, active and platform_status in ('active', 'shiyin') as active from sy_users where username = $1`, [username],
+    const u = (await ctx.db.query<{ id: number; password_hash: string; display_name: string; role: Role; must_change_password: boolean; active: boolean; can_review: boolean }>(
+      `select id, password_hash, display_name, role, must_change_password, active and platform_status in ('active', 'shiyin') as active, can_review from sy_users where username = $1`, [username],
     )).rows[0];
     const ok = !!u && u.active && (await verifyPassword(password, u.password_hash));
     if (!ok) {
@@ -36,7 +36,8 @@ export function authRouter(ctx: AppCtx) {
     const token = await createSession(ctx.db, u.id, req.header('user-agent') ?? '');
     setSessionCookie(res, token, ctx.config.cookieSecure);
     await audit(ctx.db, u.id, 'login', username);
-    res.json({ user: { id: u.id, username, displayName: u.display_name, role: u.role, mustChangePassword: u.must_change_password } });
+    res.json({ user: { id: u.id, username, displayName: u.display_name, role: u.role, mustChangePassword: u.must_change_password,
+      canReview: u.role !== 'recorder' || !!u.can_review } });
   });
 
   r.post('/logout', async (req, res) => {

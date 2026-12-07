@@ -20,7 +20,7 @@ export function workersRouter(ctx: AppCtx) {
     await expireOverdue(ctx.db);
     const orgId = req.query.orgId ? Number(req.query.orgId) : null;
     const rows = await ctx.db.query(
-      `select u.id, u.display_name as "displayName", u.phone, u.gender, u.age, u.active, u.created_at as "createdAt",
+      `select u.id, u.display_name as "displayName", u.phone, u.gender, u.age, u.active, u.can_review as "canReview", u.created_at as "createdAt",
               u.home_province as "homeProvince", u.home_city as "homeCity", u.home_county as "homeCounty", u.loc_source as "locSource",
               o.id as "orgId", o.name as "orgName",
               coalesce(st.recordings, 0) as recordings,
@@ -67,6 +67,19 @@ export function workersRouter(ctx: AppCtx) {
     const u = await ctx.db.query(`update sy_user_profiles set org_id = $2 where id in (select value from json_each($1)) and role = 'recorder' returning id`, [ids, orgId]);
     await audit(ctx.db, req.user!.id, 'worker_move', ids.join(','), { orgId });
     res.json({ moved: u.rows.length });
+  });
+
+  /** 审核权限开关（仅对兼职生效）：开了之后能进审核工作台，审核任务包、改方言文本、维护正字表 */
+  r.patch('/:id/review', async (req, res) => {
+    const id = Number(req.params.id);
+    if (typeof req.body?.canReview !== 'boolean') return res.status(400).json({ error: '参数 canReview 不正确' });
+    const on = req.body.canReview as boolean;
+    // 审核权限存在拾音档案 sy_user_profiles 上（账号表是平台的）；姓名从视图 sy_users 取
+    const u = await ctx.db.query(`update sy_user_profiles set can_review = $2 where id = $1 and role = 'recorder' returning id`, [id, on]);
+    if (!u.rows.length) return res.status(404).json({ error: '兼职不存在' });
+    const name = (await ctx.db.query<{ name: string }>('select display_name as name from sy_users where id = $1', [id])).rows[0]?.name ?? '';
+    await audit(ctx.db, req.user!.id, 'worker_review', String(id), { canReview: on, name });
+    res.json({ ok: true, canReview: on });
   });
 
   /** 管理员替兼职改家乡（填错了、搬家了）。和兼职自己改一样：有进行中的任务包时不能改，先让他提交或收回 */

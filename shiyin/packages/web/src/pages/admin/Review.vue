@@ -1,6 +1,7 @@
 <script setup lang="ts">
-/** 任务包审核：跨批次列出待审核的任务包（先提交的在前），试听后通过 / 退回 / 作废；也可以批量通过 */
+/** 任务包审核：跨批次列出待审核 / 录制中 / 已通过的任务包；点一行进入整页审核（/admin/review/:pid），待审核的可以批量通过 */
 import { computed, onMounted, ref, watch } from 'vue';
+import { useRouter } from 'vue-router';
 import { get, post } from '../../lib/api';
 import { useNow } from '../../lib/now';
 import { toast } from '../../lib/toast';
@@ -10,7 +11,6 @@ import { errMsg } from '../../lib/admin/run';
 import { fmtDateTime, fmtHours, fmtLeft, leftUrgent, pkgName } from '../../lib/types';
 import Icon from '../../components/Icon.vue';
 import ConfirmDialog from '../../components/ConfirmDialog.vue';
-import PackageDrawer from '../../components/PackageDrawer.vue';
 import Pager from '../../components/Pager.vue';
 
 interface Pkg {
@@ -25,21 +25,23 @@ const batchId = ref('');
 const batches = ref<Array<{ id: number; name: string }>>([]);
 const list = ref<{ items: Pkg[]; total: number; page: number; size: number } | null>(null);
 const page = ref(1);
-const counts = ref({ submitted: 0, claimed: 0 });
+const counts = ref({ submitted: 0, claimed: 0, approved: 0 });
 const picked = ref(new Set<number>());
-const drawerId = ref<number | null>(null);
+const router = useRouter();
+const openPkg = (id: number) => void router.push(`/admin/review/${id}`);
 const error = ref('');
 
 async function load() {
   error.value = '';
   try {
     const q = `batchId=${batchId.value}`;
-    const [l, s, c] = await Promise.all([
-      get<NonNullable<typeof list.value>>(`/api/batches/packages?status=${tab.value}&${q}&page=${page.value}`),
-      get<{ total: number }>(`/api/batches/packages?status=submitted&${q}`),
-      get<{ total: number }>(`/api/batches/packages?status=claimed&${q}`),
+    const [l, s, c, a] = await Promise.all([
+      get<NonNullable<typeof list.value>>(`/api/review/packages?status=${tab.value}&${q}&page=${page.value}`),
+      get<{ total: number }>(`/api/review/packages?status=submitted&${q}&size=1`),
+      get<{ total: number }>(`/api/review/packages?status=claimed&${q}&size=1`),
+      get<{ total: number }>(`/api/review/packages?status=approved&${q}&size=1`),
     ]);
-    counts.value = { submitted: s.total, claimed: c.total };
+    counts.value = { submitted: s.total, claimed: c.total, approved: a.total };
     // 数据变少（审完、批量通过）后当前页越界：夹回最后一页，watch(page) 会重新加载
     const p = clampPage(page.value, l.total, l.size || 1);
     if (p !== page.value) {
@@ -54,7 +56,7 @@ async function load() {
 }
 async function loadBatches() {
   try {
-    batches.value = await get('/api/batches');
+    batches.value = await get('/api/review/batches');
   } catch (err) {
     // 批次下拉加载失败不影响列表，只是不能按批次筛
     toast(`批次列表加载失败：${errMsg(err)}`, 'bad');
@@ -71,12 +73,6 @@ watch([tab, batchId], () => {
 watch(page, load);
 
 const items = computed(() => list.value?.items ?? []);
-/** 列表里排在它后面的下一个待审核包（它已经审完、不在列表里时取第一个） */
-function nextOf(id: number) {
-  if (tab.value !== 'submitted') return null;
-  const i = items.value.findIndex((p) => p.id === id);
-  return (i < 0 ? items.value[0] : items.value[i + 1] ?? items.value.find((p) => p.id !== id))?.id ?? null;
-}
 const allPicked = computed(() => items.value.length > 0 && items.value.every((p) => picked.value.has(p.id)));
 function pick(id: number) {
   const s = new Set(picked.value);
@@ -90,7 +86,7 @@ function approvePicked() {
   openAsk({
     title: `批量通过选中的 ${ids.length} 个任务包？`, message: '建议先抽查试听几句再批量通过。', okText: '全部通过',
     run: async () => {
-      await post('/api/batches/packages/approve', { ids });
+      await post('/api/review/packages/approve', { ids });
       toast(`已通过 ${ids.length} 个任务包`);
       await load();
     },
@@ -101,7 +97,7 @@ function approvePicked() {
 <template>
   <div>
     <div class="page-head">
-      <div><h1>任务包审核</h1><div class="sub">兼职提交任务包后在这里审核。审核通过的录音才计入兼职的实际时长，导出语音包时默认也只导出通过的。</div></div>
+      <div><h1>任务包审核</h1><div class="sub">兼职提交任务包后在这里审核。点一行进入审核页逐句试听、修改方言文本；审核通过的录音才计入兼职的实际时长，导出时默认也只导出通过的。已通过的包也能打回重录。</div></div>
     </div>
     <p v-if="error" class="banner bad">{{ error }}</p>
 
@@ -109,7 +105,7 @@ function approvePicked() {
       <div class="tabs">
         <button :class="{ on: tab === 'submitted' }" @click="tab = 'submitted'">待审核 <span class="badge" :class="{ hot: counts.submitted }">{{ counts.submitted }}</span></button>
         <button :class="{ on: tab === 'claimed' }" @click="tab = 'claimed'">录制中 <span class="badge">{{ counts.claimed }}</span></button>
-        <button :class="{ on: tab === 'approved' }" @click="tab = 'approved'">已通过</button>
+        <button :class="{ on: tab === 'approved' }" @click="tab = 'approved'">已通过 <span class="badge">{{ counts.approved }}</span></button>
       </div>
       <div class="toolbar">
         <select v-model="batchId" class="input"><option value="">全部批次</option><option v-for="b in batches" :key="b.id" :value="String(b.id)">{{ b.name }}</option></select>
@@ -125,7 +121,7 @@ function approvePicked() {
             <th>{{ tab === 'claimed' ? '剩余时间' : tab === 'approved' ? '通过时间' : '提交时间' }}</th><th></th>
           </tr></thead>
           <tbody>
-            <tr v-for="p in items" :key="p.id" class="clickable" @click="drawerId = p.id">
+            <tr v-for="p in items" :key="p.id" class="clickable" @click="openPkg(p.id)">
               <td v-if="tab === 'submitted'" @click.stop><input type="checkbox" :checked="picked.has(p.id)" @change="pick(p.id)" /></td>
               <td class="small">{{ p.batchName }}</td>
               <td>{{ p.city || p.province }} · <b>{{ p.county }}</b> · {{ pkgName(p) }}<span v-if="p.returnedCount" class="tag warn" style="margin-left: 6px">退回过 {{ p.returnedCount }} 次</span></td>
@@ -137,7 +133,7 @@ function approvePicked() {
                 <span v-if="tab === 'claimed'" :class="leftUrgent(p.deadlineAt, now) ? 'bad' : 'muted'">剩 {{ fmtLeft(p.deadlineAt, now) }}</span>
                 <span v-else class="muted">{{ fmtDateTime(tab === 'approved' ? p.reviewedAt : p.submittedAt) }}</span>
               </td>
-              <td><button class="btn sm" :class="{ primary: tab === 'submitted' }" @click.stop="drawerId = p.id">{{ tab === 'submitted' ? '审核' : '查看' }}</button></td>
+              <td><button class="btn sm" :class="{ primary: tab === 'submitted' }" @click.stop="openPkg(p.id)">{{ tab === 'submitted' ? '审核' : '查看' }}</button></td>
             </tr>
             <tr v-if="list && !items.length"><td colspan="9" class="empty">{{ tab === 'submitted' ? '没有待审核的任务包' : '没有记录' }}</td></tr>
           </tbody>
@@ -146,7 +142,6 @@ function approvePicked() {
       <Pager v-if="list && list.total > list.size" v-model:page="page" :size="list.size" :total="list.total" />
     </div>
 
-    <PackageDrawer v-if="drawerId" :key="drawerId" :pkg-id="drawerId" :next-id="nextOf(drawerId)" @close="drawerId = null" @changed="load" @open="drawerId = $event" />
     <ConfirmDialog v-if="ask" :title="ask.title" :message="ask.message" :ok-text="ask.okText" :danger="ask.danger" :busy="askBusy" @confirm="runAsk" @cancel="cancelAsk" />
   </div>
 </template>

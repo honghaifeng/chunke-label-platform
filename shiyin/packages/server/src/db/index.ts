@@ -40,6 +40,7 @@ export interface OpenDbOptions {
 /** 表里存 0/1 的布尔列（按来源列判断，别名随意；同名的 count(*) 等计算列不受影响） */
 const BOOL_COLUMNS = new Set([
   'active', 'must_change_password', 'is_trial', 'forced', 'published', 'long_term_local', 'parents_local', 'preschool_dialect', 'other_dialects', 'literate',
+  'can_review',
 ]);
 /** 查询里算出来的布尔表达式（没有来源列），按别名还原 */
 const BOOL_EXPRS = new Set(['overdue', 'urgent', 'mine', 'exported']);
@@ -47,6 +48,7 @@ const BOOL_EXPRS = new Set(['overdue', 'urgent', 'mine', 'exported']);
 const JSON_KEYS = new Set([
   'template', 'client_analysis', 'server_analysis', 'clientAnalysis', 'serverAnalysis', 'device', 'options', 'report',
   'detail', 'issues', 'region_ids', 'regionIds',
+  'review_tags', 'reviewTags', 'counties',
 ]);
 
 /** 当前时间，和 strftime('%Y-%m-%dT%H:%M:%fZ','now') 同一格式 */

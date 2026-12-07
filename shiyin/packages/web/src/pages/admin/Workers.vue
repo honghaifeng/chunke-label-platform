@@ -12,7 +12,7 @@ import Pager from '../../components/Pager.vue';
 import RegionPicker, { type Place } from '../../components/RegionPicker.vue';
 
 interface Worker {
-  id: number; displayName: string; phone: string; gender: string; age: number; active: boolean; createdAt: string;
+  id: number; displayName: string; phone: string; gender: string; age: number; active: boolean; canReview: boolean; createdAt: string;
   homeProvince: string; homeCity: string; homeCounty: string; locSource: string; orgId: number | null; orgName: string | null;
   recordings: number; settledSec: number; settledVoiceSec: number; reviewSec: number; activeSec: number; forced: number; failedTakes: number;
   activePackages: number; reviewPackages: number; approvedPackages: number; expiredPackages: number; lastRecordedAt: string | null;
@@ -123,6 +123,18 @@ function toggle(w: Worker) {
   if (!w.active) return void run(go);
   openAsk({ title: `停用 ${w.displayName}？`, message: '停用后无法登录和录音。', okText: '停用', danger: true, run: go });
 }
+/** 审核权限开关：开了之后这个兼职能进审核工作台（任务包审核、正字表） */
+const reviewBusy = ref(new Set<number>());
+async function toggleReview(w: Worker, el: HTMLInputElement) {
+  const on = !w.canReview;
+  reviewBusy.value = new Set(reviewBusy.value).add(w.id);
+  const ok = await run(() => patch(`/api/workers/${w.id}/review`, { canReview: on }), on ? `已给 ${w.displayName} 开通审核权限` : `已关闭 ${w.displayName} 的审核权限`);
+  if (ok) w.canReview = on;
+  else el.checked = w.canReview;
+  const s = new Set(reviewBusy.value);
+  s.delete(w.id);
+  reviewBusy.value = s;
+}
 function resetPw(w: Worker) {
   openAsk({
     title: `重置 ${w.displayName} 的密码？`, message: '旧密码立即失效，新密码只显示一次。', okText: '重置密码', danger: true,
@@ -185,7 +197,7 @@ const who = (w: Worker) => [w.gender ? GENDER_LABEL[w.gender] : '', w.age ? `${w
 <template>
   <div>
     <div class="page-head">
-      <div><h1>兼职人员</h1><div class="sub">时长按真实录音时长（音频文件时长）计算。<b>实际时长</b>只算管理员审核通过的任务包；超时释放、被收回、作废的不计。</div></div>
+      <div><h1>兼职人员</h1><div class="sub">时长按真实录音时长（音频文件时长）计算。<b>实际时长</b>只算审核通过的任务包；超时释放、被收回、作废的不计。</div></div>
       <button class="btn primary" @click="settle = { from: '', to: '' }"><Icon name="download" /> 导出结算表</button>
     </div>
     <p v-if="error" class="banner bad">{{ error }}</p>
@@ -228,12 +240,12 @@ const who = (w: Worker) => [w.gender ? GENDER_LABEL[w.gender] : '', w.age ? `${w
         <table class="grid">
           <thead><tr>
             <th style="width: 28px"><input type="checkbox" :checked="allPicked" :disabled="!paged.length" @change="pickAll(($event.target as HTMLInputElement).checked)" /></th>
-            <th>姓名</th><th>组织</th><th>家乡</th><th>实际时长</th><th>待审核 / 录制中</th><th>任务包<br /><span class="th-sub">通过 / 待审 / 进行</span></th><th>超时 / 强制</th><th>最近录音</th><th></th>
+            <th>姓名</th><th>组织</th><th>家乡</th><th>实际时长</th><th>待审核 / 录制中</th><th>任务包<br /><span class="th-sub">通过 / 待审 / 进行</span></th><th>超时 / 强制</th><th>最近录音</th><th>审核权限</th><th></th>
           </tr></thead>
           <tbody>
             <tr v-for="w in paged" :key="w.id" :class="{ off: !w.active }">
               <td><input type="checkbox" :checked="picked.has(w.id)" @change="pick(w.id)" /></td>
-              <td><b>{{ w.displayName }}</b><div class="small muted">{{ w.phone }}</div><div class="small muted">{{ who(w) }}</div></td>
+              <td><b>{{ w.displayName }}</b><span v-if="w.canReview" class="tag blue" style="margin-left: 4px">审核员</span><div class="small muted">{{ w.phone }}</div><div class="small muted">{{ who(w) }}</div></td>
               <td>
                 <select class="input inline" :value="w.orgId === null ? 'none' : String(w.orgId)" title="调整所属组织" @change="moveOne(w, $event.target as HTMLSelectElement)">
                   <option v-for="o in orgs" :key="o.id" :value="String(o.id)">{{ o.name }}</option>
@@ -250,6 +262,12 @@ const who = (w: Worker) => [w.gender ? GENDER_LABEL[w.gender] : '', w.age ? `${w
               <td><span :class="w.expiredPackages ? 'warn' : 'muted'">{{ w.expiredPackages }}</span> / <span :class="w.forced ? 'warn' : 'muted'">{{ w.forced }}</span></td>
               <td class="small muted">{{ fmtDateTime(w.lastRecordedAt) }}<div v-if="!w.active"><span class="tag bad">已停用</span></div></td>
               <td>
+                <label class="switch" :title="w.canReview ? '关闭审核权限' : '开通审核权限：可审核任务包、编辑方言文本和正字表'">
+                  <input type="checkbox" :checked="w.canReview" :disabled="reviewBusy.has(w.id)" @change="toggleReview(w, $event.target as HTMLInputElement)" />
+                  <span class="slider" />
+                </label>
+              </td>
+              <td>
                 <div class="row">
                   <RouterLink class="btn sm" :to="`/admin/recordings?recorderId=${w.id}&name=${encodeURIComponent(w.displayName)}&status=all`">录音</RouterLink>
                   <button class="btn sm" @click="resetPw(w)">重置密码</button>
@@ -257,7 +275,7 @@ const who = (w: Worker) => [w.gender ? GENDER_LABEL[w.gender] : '', w.age ? `${w
                 </div>
               </td>
             </tr>
-            <tr v-if="!paged.length"><td colspan="10" class="empty">{{ workers.length ? '没有符合条件的兼职' : '还没有兼职。在“组织与邀请”里生成邀请链接发给兼职。' }}</td></tr>
+            <tr v-if="!paged.length"><td colspan="11" class="empty">{{ workers.length ? '没有符合条件的兼职' : '还没有兼职。在“组织与邀请”里生成邀请链接发给兼职。' }}</td></tr>
           </tbody>
         </table>
       </div>
@@ -317,6 +335,13 @@ const who = (w: Worker) => [w.gender ? GENDER_LABEL[w.gender] : '', w.age ? `${w
 table.grid td, table.grid th { white-space: nowrap; }
 .th-sub { font-size: 11px; color: var(--faint); }
 tr.off td { opacity: .55; }
+.switch { position: relative; display: inline-block; width: 34px; height: 20px; vertical-align: middle; cursor: pointer; }
+.switch input { opacity: 0; width: 0; height: 0; position: absolute; }
+.switch .slider { position: absolute; inset: 0; border-radius: 10px; background: #d1d5db; transition: background .15s; }
+.switch .slider::before { content: ""; position: absolute; left: 2px; top: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, .2); transition: transform .15s; }
+.switch input:checked + .slider { background: var(--accent); }
+.switch input:checked + .slider::before { transform: translateX(14px); }
+.switch input:disabled + .slider { opacity: .5; }
 .stat .value.ok { color: var(--green); }
 .orgs { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
 .org { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 8px 14px; border: 1px solid var(--line); border-radius: var(--radius-lg); background: #fff; font-size: 13px; color: var(--ink-2); }

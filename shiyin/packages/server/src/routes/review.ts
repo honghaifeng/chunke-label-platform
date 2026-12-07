@@ -1,0 +1,182 @@
+/**
+ * 任务包审核（管理员、审核员 qc、开了审核权限的兼职）：待审/已通过列表、任务包详情（含正字提示）、
+ * 通过、打回（含已通过的包）、作废、修改“正确方言文本”。
+ */
+import { Router, type Request, type Response } from 'express';
+import { lintTranscript } from '@shiyin/shared';
+import type { AppCtx } from '../app';
+import { audit } from '../audit';
+import { requireReviewer } from '../auth/session';
+import { intParams } from '../params';
+import { entriesForRegion, hintsFor, type OrthoEntry, type OrthoHint } from '../orthography';
+import { expireOverdue, LifeError, reviewApprove, reviewReturn, reviewVoid } from '../packageLife';
+import { CURRENT, labelFilesDir } from './batches';
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const STATUSES = ['submitted', 'approved', 'claimed', 'open', 'all'];
+
+/** 正字条目查不出来（正字表没配、函数出错）不影响审核：返回空 */
+async function safeEntries(ctx: AppCtx, regionId: number): Promise<OrthoEntry[]> {
+  try {
+    return await entriesForRegion(ctx.db, regionId);
+  } catch {
+    return [];
+  }
+}
+
+function safeHints(mandarin: string, transcript: string, entries: OrthoEntry[]): OrthoHint[] {
+  if (!entries.length) return [];
+  try {
+    return hintsFor(mandarin, transcript, entries);
+  } catch {
+    return [];
+  }
+}
+
+export function reviewRouter(ctx: AppCtx) {
+  const r = Router();
+  r.use(requireReviewer());
+  // 录音 id 是 uuid，单独校验；:pid 是整数
+  intParams(r, 'pid');
+
+  const life = (fn: (req: Request) => Promise<unknown>) => async (req: Request, res: Response) => {
+    try {
+      res.json(await fn(req));
+    } catch (err) {
+      if (err instanceof LifeError) return res.status(err.status).json({ error: err.message, ...err.extra });
+      throw err;
+    }
+  };
+
+  /** 任务包列表：status = submitted（默认）| approved | claimed | open | all */
+  r.get('/packages', async (req, res) => {
+    await expireOverdue(ctx.db);
+    const qs = req.query as Record<string, string | undefined>;
+    const status = STATUSES.includes(qs.status ?? '') ? qs.status! : 'submitted';
+    const batchId = qs.batchId && /^[0-9]{1,9}$/.test(qs.batchId) ? Number(qs.batchId) : null;
+    const page = Math.max(1, Math.min(100000, Number(qs.page) || 1));
+    const size = Math.max(1, Math.min(200, Number(qs.size) || 50));
+    const where = `($1 = 'all' or p.status = $1) and ($2 is null or p.batch_id = $2)`;
+    const order = status === 'approved' ? 'p.reviewed_at desc nulls last, p.id' : status === 'all' ? 'p.id desc' : 'p.submitted_at nulls last, p.id';
+    const rows = await ctx.db.query(
+      `select p.id, p.seq, p.name, p.size, p.status, p.claimed_at as "claimedAt", p.submitted_at as "submittedAt", p.deadline_at as "deadlineAt",
+              p.reviewed_at as "reviewedAt", p.returned_count as "returnedCount", b.id as "batchId", b.name as "batchName",
+              g.id as "regionId", g.province, g.city, g.county, u.id as "workerId", u.display_name as "workerName", o.name as "orgName",
+              (select count(*) from sy_sentences s where s.package_id = p.id and s.status = 'done') as recorded,
+              (select count(*) from sy_recordings c where c.package_id = p.id and c.status in ${CURRENT} and c.forced) as forced,
+              (select coalesce(sum(c.duration_sec), 0) from sy_recordings c where c.package_id = p.id and c.status in ${CURRENT}) as "durationSec"
+         from sy_packages p join sy_batches b on b.id = p.batch_id join sy_regions g on g.id = p.region_id
+         left join sy_users u on u.id = p.claimed_by left join sy_organizations o on o.id = u.org_id
+        where ${where} order by ${order} limit ${size} offset ${(page - 1) * size}`,
+      [status, batchId],
+    );
+    const total = (await ctx.db.query<{ n: number }>(`select count(*) as n from sy_packages p where ${where}`, [status, batchId])).rows[0].n;
+    res.json({ items: rows.rows, total, page, size });
+  });
+
+  /** 审核列表的批次下拉（审核员调不了 /api/batches） */
+  r.get('/batches', async (_req, res) => {
+    const rows = await ctx.db.query(`select id, name from sy_batches order by id desc`);
+    res.json(rows.rows);
+  });
+
+  /** 任务包详情：每句的录音、方言文本、正字提示 */
+  r.get('/packages/:pid', async (req, res) => {
+    const pid = Number(req.params.pid);
+    await expireOverdue(ctx.db);
+    const pkg = (await ctx.db.query<{ regionId: number }>(
+      `select p.id, p.seq, p.name, p.published, p.size, p.status, p.batch_id as "batchId", b.name as "batchName", b.phase,
+              p.region_id as "regionId", g.province, g.city, g.county, g.dialect,
+              u.id as "workerId", u.display_name as "workerName", u.active as "workerActive",
+              p.claimed_at as "claimedAt", p.deadline_at as "deadlineAt", p.submitted_at as "submittedAt", p.reviewed_at as "reviewedAt",
+              p.review_note as "reviewNote", p.returned_count as "returnedCount", r.display_name as "reviewerName"
+         from sy_packages p join sy_batches b on b.id = p.batch_id join sy_regions g on g.id = p.region_id
+         left join sy_users u on u.id = p.claimed_by left join sy_users r on r.id = p.reviewed_by
+        where p.id = $1`, [pid],
+    )).rows[0];
+    if (!pkg) return res.status(404).json({ error: '任务包不存在' });
+    const claims = await ctx.db.query(
+      `select pc.id, pc.claimed_at as "claimedAt", pc.ended_at as "endedAt", pc.outcome, u.id as "workerId", u.display_name as "workerName",
+              (select count(*) from sy_recordings c where c.package_id = pc.package_id and c.recorder_id = pc.user_id
+                 and c.created_at >= pc.claimed_at and (pc.ended_at is null or c.created_at <= pc.ended_at)
+                 and c.status <> 'machine_failed') as recordings
+         from sy_package_claims pc join sy_users u on u.id = pc.user_id where pc.package_id = $1 order by pc.claimed_at`, [pid],
+    );
+    const items = await ctx.db.query<{ textMandarin: string; rawTranscript: string; transcript: string | null }>(
+      `select s.id, s.seq, s.text_dialect as "textDialect", s.text_mandarin as "textMandarin", s.status, s.ref_duration_sec as "refSec",
+              s.text_dialect as "rawTranscript",
+              c.id as "recordingId", c.status as "recordingStatus", c.transcript, c.duration_sec as "durationSec", c.voice_sec as "voiceSec", c.forced,
+              c.noise_scene as "noiseScene", c.created_at as "recordedAt", c.server_analysis -> 'issues' as issues,
+              (c.transcript_edited_at is not null) as "transcriptEdited", c.transcript_edited_at as "transcriptEditedAt",
+              e.display_name as "transcriptEditorName", c.review_tags as "reviewTags",
+              (c.sample_no is not null or c.exported_at is not null) as exported,
+              (select count(*) from sy_recordings x where x.sentence_id = s.id) as attempts
+         from sy_sentences s left join sy_recordings c on c.id = s.recording_id left join sy_users e on e.id = c.transcript_edited_by
+        where s.package_id = $1 order by s.seq`,
+      [pid],
+    );
+    const entries = await safeEntries(ctx, pkg.regionId);
+    const out = items.rows.map((it) => ({
+      ...it,
+      transcriptEdited: !!(it as { transcriptEdited?: boolean }).transcriptEdited,
+      hints: safeHints(it.textMandarin, it.transcript ?? it.rawTranscript, entries),
+    }));
+    const exported = out.filter((it) => (it as { exported?: boolean }).exported).length;
+    res.json({ package: pkg, items: out, claims: claims.rows, exported });
+  });
+
+  /** 右侧栏：本包区县适用的正字条目，q 过滤方言词、普通话、音标 */
+  r.get('/packages/:pid/orthography', async (req, res) => {
+    const pid = Number(req.params.pid);
+    const pkg = (await ctx.db.query<{ region_id: number }>('select region_id from sy_packages where id = $1', [pid])).rows[0];
+    if (!pkg) return res.status(404).json({ error: '任务包不存在' });
+    const q = String(req.query.q ?? '').trim().toLowerCase();
+    let entries = await safeEntries(ctx, pkg.region_id);
+    if (q) entries = entries.filter((e) => [e.word, e.mandarin, e.phonetic].some((v) => String(v ?? '').toLowerCase().includes(q)));
+    res.json(entries);
+  });
+
+  // 审核通过时同一事务里推到标注平台（与管理员审核一致）
+  r.post('/packages/approve', life((req) => reviewApprove(ctx.db, req.user!.id, req.body?.ids, labelFilesDir(ctx))));
+  r.post('/packages/:pid/return', life((req) => reviewReturn(ctx.db, req.user!.id, ctx.config.packageHours, Number(req.params.pid), req.body)));
+  r.post('/packages/:pid/void', life((req) => reviewVoid(ctx.db, req.user!.id, Number(req.params.pid))));
+
+  /**
+   * 修改“正确方言文本”：{ transcript } 改成新文本；{ revert: true } 还原成甲方方言原文（sentences.text_dialect）。
+   * 只能改当前有效的录音（待审核、已通过）。返回文本规范检查结果，有问题也照样保存（审核员可以继续改）。
+   */
+  r.patch('/recordings/:rid', async (req, res) => {
+    const id = String(req.params.rid);
+    if (!UUID_RE.test(id)) return res.status(400).json({ error: '参数 id 不正确' });
+    const revert = req.body?.revert === true;
+    const text = revert ? '' : String(req.body?.transcript ?? '').trim();
+    if (!revert && !text) return res.status(400).json({ error: '方言文本不能为空' });
+    if (text.length > 1000) return res.status(400).json({ error: '方言文本太长' });
+    const cur = (await ctx.db.query<{ status: string; transcript: string; raw: string; package_id: number | null }>(
+      `select c.status, c.transcript, s.text_dialect as raw, c.package_id from sy_recordings c join sy_sentences s on s.id = c.sentence_id where c.id = $1`, [id],
+    )).rows[0];
+    if (!cur) return res.status(404).json({ error: '录音不存在' });
+    if (!['pending_review', 'approved'].includes(cur.status)) return res.status(409).json({ error: '这条录音已作废或被替换，不能再改文本' });
+    const row = (await ctx.db.query<{ transcript: string; edited_at: Date | null }>(
+      revert
+        ? `update sy_recordings set transcript = (select s.text_dialect from sy_sentences s where s.id = sy_recordings.sentence_id),
+                    transcript_edited_by = null, transcript_edited_at = null
+             where id = $1 returning transcript, transcript_edited_at as edited_at`
+        : `update sy_recordings set transcript = $2, transcript_edited_by = $3, transcript_edited_at = now() where id = $1
+             returning transcript, transcript_edited_at as edited_at`,
+      revert ? [id] : [id, text, req.user!.id],
+    )).rows[0];
+    await audit(ctx.db, req.user!.id, revert ? 'transcript_revert' : 'transcript_edit', id, {
+      packageId: cur.package_id, from: cur.transcript, to: row.transcript,
+    });
+    res.json({
+      transcript: row.transcript,
+      edited: !!row.edited_at,
+      editedAt: row.edited_at,
+      editorName: row.edited_at ? req.user!.displayName : null,
+      issues: lintTranscript(row.transcript),
+    });
+  });
+
+  return r;
+}

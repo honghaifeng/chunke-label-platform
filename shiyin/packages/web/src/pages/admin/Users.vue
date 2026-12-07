@@ -8,7 +8,9 @@ import { errMsg, run } from '../../lib/admin/run';
 import ConfirmDialog from '../../components/ConfirmDialog.vue';
 
 interface UserRow { id: number; username: string; displayName: string; role: 'admin' | 'recorder' | 'qc'; active: boolean; mustChangePassword: boolean; createdAt: string }
-const ROLE_LABEL = { admin: '管理员', qc: '质检（只读）', recorder: '兼职' } as const;
+const ROLE_LABEL = { admin: '管理员', qc: '审核员', recorder: '兼职' } as const;
+/** 角色说明：新建账号时显示在下拉框旁边 */
+const ROLE_DESC = { admin: '所有功能', qc: '可审核任务包、编辑方言文本和正字表', recorder: '' } as const;
 
 const users = ref<UserRow[]>([]);
 /** 只放列表加载失败；写操作的结果都用 toast */
@@ -69,7 +71,7 @@ function toggle(u: UserRow) {
 
 <template>
   <div>
-    <div class="page-head"><div><h1>后台账号</h1><div class="sub">管理员和只读查看的账号。兼职通过邀请链接自己报名，在“兼职人员”里管理</div></div></div>
+    <div class="page-head"><div><h1>后台账号</h1><div class="sub">管理员和审核员（可审核任务包、编辑方言文本和正字表）的账号。兼职通过邀请链接自己报名，在“兼职人员”里管理</div></div></div>
     <div v-if="secret" class="banner ok row between">
       <span><b>{{ secret.username }}</b> 的初始密码：<code class="mono">{{ secret.password }}</code>（只显示这一次，首次登录须修改）</span>
       <button class="btn sm" @click="secret = null">知道了</button>
@@ -79,7 +81,8 @@ function toggle(u: UserRow) {
       <form class="toolbar" @submit.prevent="create">
         <input v-model.trim="form.username" class="input" placeholder="用户名（字母或数字）" required />
         <input v-model.trim="form.displayName" class="input" placeholder="姓名" required />
-        <select v-model="form.role" class="input"><option value="admin">管理员</option><option value="qc">质检（只读）</option></select>
+        <select v-model="form.role" class="input"><option value="admin">管理员</option><option value="qc">审核员</option></select>
+        <span class="small muted">{{ ROLE_DESC[form.role] }}</span>
         <button class="btn primary sm" :disabled="creating">{{ creating ? '创建中…' : '新建账号' }}</button>
       </form>
       <div class="table-wrap">
@@ -89,7 +92,7 @@ function toggle(u: UserRow) {
             <tr v-for="u in staff" :key="u.id">
               <td class="mono">{{ u.username }}</td>
               <td>{{ u.displayName }}</td>
-              <td>{{ ROLE_LABEL[u.role] }}</td>
+              <td>{{ ROLE_LABEL[u.role] }}<div v-if="u.role === 'qc'" class="small muted">{{ ROLE_DESC.qc }}</div></td>
               <td><span class="tag" :class="u.active ? 'ok' : 'bad'">{{ u.active ? '正常' : '已停用' }}</span><span v-if="u.mustChangePassword" class="tag warn" style="margin-left: 4px">未改初始密码</span></td>
               <td class="row">
                 <button v-if="u.id !== auth.user?.id" class="btn sm" @click="resetPw(u)">重置密码</button>

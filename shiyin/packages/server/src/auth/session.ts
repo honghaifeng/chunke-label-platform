@@ -16,6 +16,8 @@ export interface SessionUser {
   displayName: string;
   role: Role;
   mustChangePassword: boolean;
+  /** 能不能审核任务包：管理员、审核员（qc）都能；兼职（recorder）要管理员在兼职名单里开了审核权限 */
+  canReview: boolean;
 }
 
 declare global {
@@ -69,14 +71,20 @@ export function loadUser(db: Db) {
   return async (req: Request, _res: Response, next: NextFunction) => {
     const token = readToken(req);
     if (token) {
-      const r = await db.query<{ id: number; username: string; display_name: string; role: Role; must_change_password: boolean }>(
-        `select u.id, u.username, u.display_name, u.role, u.must_change_password
+      const r = await db.query<{ id: number; username: string; display_name: string; role: Role; must_change_password: boolean; can_review: boolean }>(
+        `select u.id, u.username, u.display_name, u.role, u.must_change_password, u.can_review
            from sy_sessions s join sy_users u on u.id = s.user_id
           where s.token_hash = $1 and s.expires_at > now() and u.active and u.platform_status in ('active', 'shiyin')`,
         [sha(token)],
       );
       const u = r.rows[0];
-      if (u) req.user = { id: u.id, username: u.username, displayName: u.display_name, role: u.role, mustChangePassword: u.must_change_password };
+      if (u) {
+        req.user = {
+          id: u.id, username: u.username, displayName: u.display_name, role: u.role, mustChangePassword: u.must_change_password,
+          // SQLite 存 0/1：查询层已按列名还原成布尔，这里再 !! 一次兜底
+          canReview: u.role !== 'recorder' || !!u.can_review,
+        };
+      }
     }
     next();
   };
@@ -88,6 +96,16 @@ export function requireUser(...roles: Role[]) {
     if (!req.user) return res.status(401).json({ error: '请先登录' });
     if (req.user.mustChangePassword) return res.status(403).json({ error: '请先修改初始密码', code: 'must_change_password' });
     if (roles.length && !roles.includes(req.user.role)) return res.status(403).json({ error: '没有权限' });
+    next();
+  };
+}
+
+/** 要求有审核权限：管理员、审核员（qc），或开了审核权限的兼职 */
+export function requireReviewer() {
+  return (req: Request, res: Response, next: NextFunction) => {
+    if (!req.user) return res.status(401).json({ error: '请先登录' });
+    if (req.user.mustChangePassword) return res.status(403).json({ error: '请先修改初始密码', code: 'must_change_password' });
+    if (!req.user.canReview) return res.status(403).json({ error: '没有审核权限' });
     next();
   };
 }

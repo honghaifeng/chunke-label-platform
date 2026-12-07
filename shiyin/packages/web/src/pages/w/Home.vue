@@ -78,6 +78,12 @@ const place = (p: { city?: string; province?: string; county: string }) => `${p.
     </div>
     <QueueNotices />
     <p v-if="error" class="banner bad">{{ error }}</p>
+    <!-- 管理员给开了审核权限的兼职：进后台审核任务包、维护正字表 -->
+    <RouterLink v-if="auth.user?.canReview" to="/admin/review" class="card review-entry">
+      <Icon name="check" />
+      <div class="grow"><b>审核工作台</b><div class="small muted">审核任务包、改方言文本、维护正字表（建议用电脑打开）</div></div>
+      <Icon name="chevron" />
+    </RouterLink>
 
     <div v-if="me" class="card summary">
       <div class="row between">
@@ -155,6 +161,8 @@ const place = (p: { city?: string; province?: string; county: string }) => `${p.
 </template>
 
 <style scoped>
+.review-entry { display: flex; align-items: center; gap: 12px; color: var(--ink); text-decoration: none; border-color: #bfdbfe; background: var(--accent-weak); }
+.review-entry > :deep(svg:first-child) { color: var(--accent); flex: none; }
 .summary .nums { display: grid; grid-template-columns: 1fr 1fr; margin-top: 12px; border-top: 1px solid #f3f4f6; padding-top: 10px; }
 .nums div { display: flex; flex-direction: column; }
 .nums .v { font-size: 20px; font-weight: 600; }

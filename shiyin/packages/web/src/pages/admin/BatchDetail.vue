@@ -22,7 +22,15 @@ interface Pkg {
   workerId: number | null; workerName: string | null; orgName: string | null; recorded: number; forced: number; durationSec: number;
 }
 interface Loose { id: number; seq: number; regionId: number; textDialect: string; textMandarin: string; province: string; city: string; county: string }
-interface ExportPreview { totals: { audio: number; durationSec: number; voiceSec: number; bytes: number; forced: number; skippedForced: number }; counties: Array<{ name: string; area: string; audio: number; durationSec: number; forced: number }> }
+interface ExportPreview {
+  top: string; root: string;
+  totals: { audio: number; durationSec: number; voiceSec: number; bytes: number; forced: number; skippedForced: number };
+  counties: Array<{ name: string; area: string; audio: number; durationSec: number; forced: number }>;
+  /** 第一条音频所在区县的路径示例（含三级 dataset_info、metadata、其它文件） */
+  sampleTree: string[];
+  /** 交付格式自检：有 errors 不能导出 */
+  check: { ok: boolean; errors: string[]; warnings: string[] };
+}
 interface ExportRow { id: number; status: string; createdAt: string; audioCount: number; bytes: number; progress: number; error: string | null; createdBy: string; batchId: number | null; options: { onlyNew?: boolean } }
 
 const route = useRoute();
@@ -276,18 +284,66 @@ async function placeLoose() {
   }
 }
 
-// ---------- 导出语音包 ----------
-const exp = reactive({ onlyNew: true, includeForced: true, reviewedOnly: true, timing: 'voice' as 'voice' | 'file' });
+// ---------- 导出语音包（甲方交付格式，导出一次即可交付） ----------
+const SUPPLIER_KEY = 'shiyin.export.supplier';
+const SUPPLIER_RE = /^[a-z0-9]{1,40}$/;
+/** 北京时间今天 YYYYMMDD */
+const todayDs = () => new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10).replace(/-/g, '');
+const exp = reactive({
+  onlyNew: true, includeForced: true, reviewedOnly: true,
+  /** 供应商拼音：记住上次填的 */
+  supplier: localStorage.getItem(SUPPLIER_KEY) || 'hangzhouchunke',
+  /** 阶段：空 = 跟批次（批次加载后填上） */
+  phase: '' as '' | '试录' | '正式',
+  dsDate: todayDs(),
+  /** 时间戳口径：默认文件整段，与测试通过的样例一致 */
+  timing: 'file' as 'voice' | 'file',
+  speakerIdUpper: false,
+  metaSuffix: '',
+  attachments: true,
+});
 const expPreview = ref<ExportPreview | null>(null);
 const exportsList = ref<ExportRow[]>([]);
 const expBusy = ref(false);
+/** 选项本身的格式问题（不发请求，直接提示） */
+const expOptError = computed(() => {
+  if (!SUPPLIER_RE.test(exp.supplier.trim())) return '供应商拼音只能是小写字母和数字，如 hangzhouchunke';
+  if (!/^\d{8}$/.test(exp.dsDate.trim())) return '日期分区格式为 YYYYMMDD';
+  if (!/^[_a-z0-9]{0,20}$/.test(exp.metaSuffix.trim())) return 'metadata 后缀只能是小写字母、数字和下划线，如 _train';
+  return '';
+});
+const expParams = () => {
+  const q = new URLSearchParams();
+  for (const [k, v] of Object.entries(exp)) if (v !== '') q.set(k, String(typeof v === 'string' ? v.trim() : v));
+  return q;
+};
+/** 目录结构示例：把示例路径拆成树 */
+const expTree = computed(() => {
+  const out: Array<{ key: string; depth: number; name: string; dir: boolean }> = [];
+  const seen = new Set<string>();
+  for (const p of expPreview.value?.sampleTree ?? []) {
+    const parts = p.split('/');
+    parts.forEach((name, i) => {
+      const key = parts.slice(0, i + 1).join('/');
+      if (seen.has(key)) return;
+      seen.add(key);
+      out.push({ key, depth: i, name, dir: i < parts.length - 1 });
+    });
+  }
+  return out;
+});
+const expCanRun = computed(() => !!expPreview.value?.totals.audio && !!expPreview.value?.check.ok && !expOptError.value && !expBusy.value);
 
 /** 导出预估：勾选项连着改时可能乱序返回，只认最后一次请求的结果；失败弹 toast，不再静默 */
 let previewSeq = 0;
 async function loadExportPreview() {
   const my = ++previewSeq;
+  if (expOptError.value) {
+    expPreview.value = null;
+    return;
+  }
   try {
-    const r = await get<ExportPreview>(`/api/batches/${id}/export/preview?onlyNew=${exp.onlyNew}&includeForced=${exp.includeForced}&reviewedOnly=${exp.reviewedOnly}&timing=${exp.timing}`);
+    const r = await get<ExportPreview>(`/api/batches/${id}/export/preview?${expParams()}`);
     if (my === previewSeq) expPreview.value = r;
   } catch (err) {
     if (my === previewSeq) toast(`导出预估加载失败：${errMsg(err)}`, 'bad');
@@ -303,14 +359,20 @@ const { run: loadExports, error: exportsError } = usePoller(async () => {
   wasRunning = running;
   return running;
 });
-watch(exp, () => void loadExportPreview());
+watch(exp, () => {
+  if (SUPPLIER_RE.test(exp.supplier.trim())) localStorage.setItem(SUPPLIER_KEY, exp.supplier.trim());
+  void loadExportPreview();
+});
 async function doExport() {
-  if (expBusy.value) return;
+  if (!expCanRun.value) return;
   expBusy.value = true;
   try {
-    if (await run(() => post(`/api/batches/${id}/export`, { ...exp }), '已开始生成语音包')) {
+    if (await run(() => post(`/api/batches/${id}/export`, Object.fromEntries(expParams())), '已开始生成交付包')) {
       wasRunning = true;
       await loadExports();
+    } else {
+      // 服务端自检没过（或数据刚变了）：刷新预览，把错误列出来
+      void loadExportPreview();
     }
   } finally {
     expBusy.value = false;
@@ -320,6 +382,7 @@ async function doExport() {
 /** 加载批次；成功后再加载导出相关的数据（首次失败时可点“重试”再来一次） */
 async function init() {
   await load();
+  if (batch.value && !exp.phase) exp.phase = batch.value.phase === '正式' ? '正式' : '试录';
   if (batch.value) await Promise.all([loadExportPreview(), loadExports()]);
 }
 onMounted(init);
@@ -472,32 +535,67 @@ const mb = (b: number) => (b > 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${(b / 1e6)
     </div>
 
     <div class="panel">
-      <div id="export" class="panel-head"><b>导出语音包（给标注平台）</b></div>
+      <div id="export" class="panel-head"><b>导出交付包（甲方交付格式）</b></div>
       <div class="panel-body">
-        <p class="small muted" style="margin-top: 0">按甲方需求包的目录回填 <span class="mono">*_metadata.jsonl</span>（填上音频文件名、时间戳、发音人性别年龄等），附音频和《拾音明细.csv》（兼职、任务包、是否强制提交）。交付格式在标注平台里处理。</p>
+        <p class="small muted" style="margin-top: 0">按《交付格式》生成 <span class="mono">source_{供应商}/{阶段}/ds_{日期}/{方言}/{省}/{市}/{区县}/</span> 目录：音频、<span class="mono">*_metadata.jsonl</span> 和区县、市、省三级 <span class="mono">*_dataset_info.jsonl</span>，transcript 用审核后的正确方言文本。导出前按交付格式校验准则自检，下载后可直接交付。</p>
         <div class="row">
           <label class="row small"><input v-model="exp.reviewedOnly" type="checkbox" /> 只导出审核通过的任务包</label>
           <label class="row small"><input v-model="exp.onlyNew" type="checkbox" /> 只导出上次之后新增的</label>
           <label class="row small"><input v-model="exp.includeForced" type="checkbox" /> 包含强制提交的</label>
-          <label class="row small" title="甲方 PDF 默认“只标有效发声段”">时间戳口径
-            <select v-model="exp.timing" class="input" style="width: auto; height: 30px; padding: 0 8px; margin: 0; font-size: 13px">
-              <option value="voice">只标有效发声段（甲方默认）</option>
-              <option value="file">覆盖整个文件</option>
+          <label class="row small" title="其它文件/拾音明细.csv（兼职、任务包、强制提交、机检问题）和 其它文件/发音人信息.xlsx"><input v-model="exp.attachments" type="checkbox" /> 附带其它文件</label>
+        </div>
+        <div class="row exp-opts">
+          <label class="row small">供应商拼音
+            <input v-model="exp.supplier" class="input mono" style="width: 150px" placeholder="hangzhouchunke" />
+          </label>
+          <label class="row small">阶段
+            <select v-model="exp.phase" class="input">
+              <option value="试录">试录</option>
+              <option value="正式">正式</option>
             </select>
           </label>
+          <label class="row small">日期分区 ds_
+            <input v-model="exp.dsDate" class="input mono" style="width: 100px" placeholder="YYYYMMDD" />
+          </label>
+          <label class="row small">时间戳口径
+            <select v-model="exp.timing" class="input">
+              <option value="file">文件整段（与样例一致）</option>
+              <option value="voice">有效发声段</option>
+            </select>
+          </label>
+          <label class="row small">speaker_id
+            <select v-model="exp.speakerIdUpper" class="input">
+              <option :value="false">小写 spk001（与样例一致）</option>
+              <option :value="true">大写 SPK001</option>
+            </select>
+          </label>
+          <label class="row small" title="测试阶段对接人曾要求 _train，正式交付不加">metadata 后缀
+            <input v-model="exp.metaSuffix" class="input mono" style="width: 80px" placeholder="不加" />
+          </label>
         </div>
+        <p v-if="expOptError" class="banner bad small">{{ expOptError }}</p>
         <p v-if="expPreview" class="small">
           将导出 <b>{{ expPreview.totals.audio }}</b> 条，音频文件总长 {{ fmtHours(expPreview.totals.durationSec) }}、有效发声 {{ fmtHours(expPreview.totals.voiceSec) }}，约 {{ mb(expPreview.totals.bytes) }}<template v-if="expPreview.totals.forced">，其中强制提交 {{ expPreview.totals.forced }} 条</template><template v-if="expPreview.totals.skippedForced">（未包含强制提交 {{ expPreview.totals.skippedForced }} 条）</template>
         </p>
         <p class="small muted" style="margin-top: -4px">
-          <template v-if="exp.timing === 'voice'">jsonl 里 start_time / end_time 是文件中有效发声段的起止，duration = 有效发声时长（不含首尾约 0.1～0.5 秒静音），所以 end_time 会大于 duration、duration 会小于 wav 文件长度。</template>
-          <template v-else>jsonl 里 start_time = 0，end_time = duration = wav 文件长度（含首尾静音）。</template>
+          <template v-if="exp.timing === 'voice'">jsonl 里 start_time / end_time 是文件中有效发声段的起止，duration = end_time - start_time（不含首尾约 0.1～0.5 秒静音），dataset_info 的 length 按此加总。</template>
+          <template v-else>jsonl 里 start_time = 0，end_time = duration = wav 文件长度（含首尾静音），与测试通过的样例一致。</template>
         </p>
-        <p v-if="expPreview?.counties.some((c) => !c.area)" class="banner warn">
-          {{ expPreview.counties.filter((c) => !c.area).map((c) => c.name).join('、') }} 还没配置片区，导出的 area 会是空的。
-          <RouterLink to="/admin/regions">去配置片区</RouterLink>（配置后重新生成即可）
-        </p>
-        <button class="btn primary" :disabled="!expPreview?.totals.audio || expBusy" @click="doExport"><Icon name="download" /> {{ expBusy ? '提交中…' : '生成语音包' }}</button>
+        <div v-if="expTree.length" class="exp-tree mono small">
+          <div class="muted" style="margin-bottom: 4px">目录结构示例（第一条录音）：</div>
+          <div v-for="n in expTree" :key="n.key" :style="{ paddingLeft: `${n.depth * 16}px` }" :class="{ muted: n.dir }">{{ n.name }}{{ n.dir ? '/' : '' }}</div>
+        </div>
+        <div v-if="expPreview?.check.errors.length" class="banner bad small">
+          <b>自检未通过（{{ expPreview.check.errors.length }} 项），不能导出：</b>
+          <ul class="exp-list"><li v-for="(e, i) in expPreview.check.errors" :key="i">{{ e }}</li></ul>
+        </div>
+        <div v-if="expPreview?.check.warnings.length" class="banner warn small">
+          <b>提醒（可以导出）：</b>
+          <ul class="exp-list"><li v-for="(w, i) in expPreview.check.warnings" :key="i">{{ w }}</li></ul>
+          <RouterLink v-if="expPreview.counties.some((c) => !c.area)" to="/admin/regions">去配置片区</RouterLink>
+        </div>
+        <p v-else-if="expPreview?.check.ok && expPreview.totals.audio" class="banner ok small">自检通过：JSON 合法、音频齐全、时间戳不超长、UTF-8 无 BOM、字段齐全。</p>
+        <button class="btn primary" :disabled="!expCanRun" @click="doExport"><Icon name="download" /> {{ expBusy ? '提交中…' : '生成交付包' }}</button>
         <p v-if="exportsError" class="banner bad small" style="margin: 12px 0 0">导出记录刷新失败：{{ exportsError }}</p>
         <table v-if="exportsList.length" class="grid" style="margin-top: 12px">
           <thead><tr><th>编号</th><th>时间</th><th>范围</th><th>条数</th><th>大小</th><th>状态</th><th>操作人</th><th></th></tr></thead>
@@ -560,4 +658,10 @@ tr:hover .icon-btn { opacity: 1; }
 .loose-foot select { width: auto; min-width: 180px; height: 36px; margin: 0; padding: 0 10px; }
 .link { border: 0; background: none; color: var(--muted); font-size: 13px; padding: 0; text-decoration: underline; text-underline-offset: 2px; }
 .link:hover { color: var(--accent); }
+/* 导出交付包 */
+.exp-opts { flex-wrap: wrap; gap: 8px 16px; margin: 8px 0; }
+.exp-opts .input { height: 30px; padding: 0 8px; margin: 0; font-size: 13px; }
+.exp-opts select.input { width: auto; }
+.exp-tree { border: 1px solid var(--line); border-radius: 8px; background: #fafafa; padding: 8px 12px; margin-bottom: 10px; line-height: 1.6; overflow-x: auto; white-space: nowrap; }
+.exp-list { margin: 4px 0 4px 18px; padding: 0; max-height: 220px; overflow-y: auto; }
 </style>

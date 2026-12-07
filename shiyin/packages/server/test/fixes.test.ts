@@ -270,7 +270,7 @@ describe('导入：预检和写入用同一套区县匹配', () => {
 describe('导出：并发登记、打包出错', () => {
   it('同时点两次按批次导出：一个成功、一个 409，不会 500，也不会两个一起跑', async () => {
     const batchId = (await s.db.query<{ id: number }>(`select id from sy_batches where name = '上传复核'`)).rows[0].id;
-    const body = { reviewedOnly: false, onlyNew: false };
+    const body = { reviewedOnly: false, onlyNew: false, supplier: 'hangzhouchunke' };
     const rs = await Promise.all([admin.post(`/api/batches/${batchId}/export`, body), admin.post(`/api/batches/${batchId}/export`, body)]);
     expect(rs.map((r) => r.status).sort()).toEqual([200, 409]);
     const id = rs.find((r) => r.status === 200)!.body.id;

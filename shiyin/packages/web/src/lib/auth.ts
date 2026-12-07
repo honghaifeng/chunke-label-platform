@@ -11,6 +11,8 @@ export interface Me {
   displayName: string;
   role: Role;
   mustChangePassword: boolean;
+  /** 能审核任务包（管理员、审核员，或开了审核权限的兼职） */
+  canReview?: boolean;
 }
 
 export const auth = reactive<{ user: Me | null; loaded: boolean }>({ user: null, loaded: false });

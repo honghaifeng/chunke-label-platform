@@ -325,6 +325,42 @@ create index if not exists sy_sentences_batch_package on sy_sentences(batch_id, 
 create index if not exists sy_packages_claimed_deadline on sy_packages(deadline_at) where status = 'claimed';
 `,
   },
+  {
+    id: 'sy_005_review_orthography',
+    sql: `
+-- 审核权限下放：管理员在兼职名单里给兼职开审核权限（管理员、审核员 qc 本来就能审）。账号表是平台的，加在拾音档案上
+alter table sy_user_profiles add column can_review integer not null default 0;
+-- 视图 sy_users 补上 can_review（SQLite 的视图不能改，只能删了重建；列与 sy_001 相同，最后加 can_review）
+drop view if exists sy_users;
+create view sy_users as
+  select u.id, u.username, u.name as display_name, u.password_hash, u.status as platform_status,
+         p.role, p.active, p.must_change_password, p.created_at, p.org_id, p.phone, p.gender, p.age,
+         p.home_province, p.home_city, p.home_county, p.loc_lat, p.loc_lng, p.loc_source, p.occupation,
+         p.long_term_local, p.parents_local, p.preschool_dialect, p.other_dialects, p.literate, p.consent_version, p.consent_at,
+         p.can_review
+    from sy_user_profiles p join users u on u.id = p.id;
+-- 审核页修改“正确方言文本”（transcript）：记下谁、什么时候改的；甲方原文仍在 sy_sentences.text_dialect
+alter table sy_recordings add column transcript_edited_by integer references users(id);
+alter table sy_recordings add column transcript_edited_at text;
+-- 打回时勾的问题标签（非目标方言、听不清……，JSON 数组文本），兼职端显示退回原因
+alter table sy_recordings add column review_tags text;
+-- 正字表：按主要方言分组（如 西南官话）；同一词项（concept_no）在不同区县有不同方言词；counties 是 JSON 数组文本
+create table if not exists sy_orthography (
+  id integer primary key autoincrement,
+  dialect text not null,
+  concept_no integer,
+  phonetic text not null default '',
+  word text not null,
+  mandarin text not null default '',
+  note text not null default '',
+  counties text not null default '[]',
+  created_by integer references users(id),
+  updated_at text not null default ${NOW}
+);
+create index if not exists sy_orthography_dialect on sy_orthography(dialect);
+create index if not exists sy_orthography_dialect_mandarin on sy_orthography(dialect, mandarin);
+`,
+  },
 ];
 
 export async function migrate(db: Db): Promise<string[]> {

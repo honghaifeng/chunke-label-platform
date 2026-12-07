@@ -14,6 +14,7 @@ import {
 } from '@shiyin/shared';
 import type { Queryable } from '../db';
 import type { BlobStore } from '../storage';
+import { countyBase, countyInfoText, countyRelDir, deliveryRoot, metadataName, upperInfoTexts, type RegionPy } from './datasetInfo';
 import type { ExportOptions } from './options';
 
 interface Row {
@@ -130,7 +131,7 @@ export async function planExport(db: Queryable, store: BlobStore, regionIds: num
     `select speaker_id, sum(voice_sec) as s from sy_recordings where status in ('pending_review', 'approved') group by speaker_id`,
   )).rows.map((r) => [r.speaker_id, r.s]));
 
-  const root = `source_${o.supplier}/${o.phase}/ds_${o.dsDate}`;
+  const root = deliveryRoot(o.supplier, o.phase, o.dsDate);
   const items: PlanItem[] = [];
   const excluded: ExportPlan['excluded'] = [];
   const seenTexts = new Set<string>();
@@ -139,9 +140,8 @@ export async function planExport(db: Queryable, store: BlobStore, regionIds: num
   let sampleMetadata: unknown = null;
 
   for (const r of rows) {
-    const municipality = !r.city_py;
-    const base = municipality ? `${r.province_py}_${r.county_py}` : `${r.province_py}_${r.city_py}_${r.county_py}`;
-    const countyDir = [r.dialect_py, r.province_py, r.city_py, r.county_py].filter(Boolean).join('/');
+    const base = countyBase(r);
+    const countyDir = countyRelDir(r);
     const label = `${r.province}${r.city}${r.county} ${r.sp_code} “${r.transcript.slice(0, 16)}”`;
     const a = r.server_analysis;
 
@@ -215,37 +215,22 @@ export async function planExport(db: Queryable, store: BlobStore, regionIds: num
     });
   }
 
-  // ---------- metadata 与三级 dataset_info ----------
+  // ---------- metadata 与三级 dataset_info（目录、文件名、汇总规则见 datasetInfo.ts） ----------
   const texts: ExportPlan['texts'] = [];
-  const info = (area: string, language: string, length: number, n: number) =>
-    JSON.stringify({ area, language, sample_rate: DEFAULT_QC_CONFIG.targetSampleRate, bit: 16, length: r3(length), audio_number: n });
-  const cityAgg = new Map<string, { path: string; area: string; lang: string; len: number; n: number }>();
-  const provAgg = new Map<string, { path: string; area: string; lang: string; len: number; n: number }>();
   const counties: CountyStats[] = [];
+  const countyTotals: Array<{ region: RegionPy; length: number; audioNumber: number }> = [];
 
   for (const [regionId, list] of countyRows) {
     const r = list[0].row;
-    const municipality = !r.city_py;
-    const base = municipality ? `${r.province_py}_${r.county_py}` : `${r.province_py}_${r.city_py}_${r.county_py}`;
-    const countyDir = `${root}/${[r.dialect_py, r.province_py, r.city_py, r.county_py].filter(Boolean).join('/')}`;
+    const countyDir = `${root}/${countyRelDir(r)}`;
     const len = list.reduce((s, x) => s + x.voiceSec, 0);
-    texts.push({ path: `${countyDir}/${base}_metadata${o.metaSuffix}.jsonl`, content: metaByCounty.get(regionId)!.join('\n') + '\n' });
-    texts.push({ path: `${countyDir}/${base}_dataset_info.jsonl`, content: info(base, r.dialect_py, len, list.length) + '\n' });
-
-    const add = (m: typeof cityAgg, key: string, path: string, area: string) => {
-      const cur = m.get(key) ?? { path, area, lang: r.dialect_py, len: 0, n: 0 };
-      cur.len += len;
-      cur.n += list.length;
-      m.set(key, cur);
-    };
-    if (!municipality) {
-      add(cityAgg, `${r.dialect_py}/${r.province_py}/${r.city_py}`, `${root}/${r.dialect_py}/${r.province_py}/${r.city_py}/${r.province_py}_${r.city_py}_dataset_info.jsonl`, `${r.province_py}_${r.city_py}`);
-    }
-    add(provAgg, `${r.dialect_py}/${r.province_py}`, `${root}/${r.dialect_py}/${r.province_py}/${r.province_py}_dataset_info.jsonl`, r.province_py);
+    texts.push({ path: `${countyDir}/${metadataName(r, o.metaSuffix)}`, content: metaByCounty.get(regionId)!.join('\n') + '\n' });
+    texts.push(countyInfoText(root, r, len, list.length));
+    countyTotals.push({ region: r, length: len, audioNumber: list.length });
 
     counties.push(countyStats(regionId, `${r.province}${r.city}${r.county}`, countyDir.slice(root.length + 1), list, speakerTotal));
   }
-  for (const agg of [...cityAgg.values(), ...provAgg.values()]) texts.push({ path: agg.path, content: info(agg.area, agg.lang, agg.len, agg.n) + '\n' });
+  texts.push(...upperInfoTexts(root, countyTotals));
 
   // ---------- 发音人信息表（其它文件） ----------
   const speakerSheet: ExportPlan['speakerSheet'] = [];
@@ -254,16 +239,7 @@ export async function planExport(db: Queryable, store: BlobStore, regionIds: num
     for (const { row: r } of list) {
       if (seenSpeakers.has(r.speaker_id)) continue;
       seenSpeakers.add(r.speaker_id);
-      speakerSheet.push({
-        区县目录: [r.dialect_py, r.province_py, r.city_py, r.county_py].filter(Boolean).join('/'),
-        发音人编号: o.speakerIdUpper ? r.sp_code.toUpperCase() : r.sp_code,
-        姓名缩写: r.name_abbr,
-        性别: r.gender === 'male' ? '男' : '女',
-        年龄: r.age,
-        籍贯省: r.native_province,
-        籍贯市: r.native_city,
-        籍贯区县: r.native_county,
-      });
+      speakerSheet.push(speakerSheetRow(r, o.speakerIdUpper));
     }
   }
 
@@ -271,6 +247,23 @@ export async function planExport(db: Queryable, store: BlobStore, regionIds: num
     root, items, texts, excluded, counties,
     totals: { audio: items.length, voiceSec: r3(items.reduce((s, i) => s + i.voiceSec, 0)), bytes: items.reduce((s, i) => s + i.bytes, 0) },
     speakerSheet, sampleMetadata,
+  };
+}
+
+/** 发音人信息表（其它文件/发音人信息.xlsx）的一行；交付导出和按批次导出共用 */
+export function speakerSheetRow(
+  r: RegionPy & { sp_code: string; name_abbr: string; gender: string; age: number; native_province: string; native_city: string; native_county: string },
+  upper: boolean,
+): Record<string, string | number> {
+  return {
+    区县目录: countyRelDir(r),
+    发音人编号: upper ? r.sp_code.toUpperCase() : r.sp_code,
+    姓名缩写: r.name_abbr,
+    性别: r.gender === 'male' ? '男' : '女',
+    年龄: r.age,
+    籍贯省: r.native_province,
+    籍贯市: r.native_city,
+    籍贯区县: r.native_county,
   };
 }
 

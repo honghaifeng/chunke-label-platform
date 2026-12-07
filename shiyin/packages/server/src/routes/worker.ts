@@ -159,15 +159,22 @@ export function workerRouter(ctx: AppCtx) {
   r.get('/packages/:id', async (req, res) => {
     const id = Number(req.params.id);
     await expireOverdue(ctx.db);
-    const pkg = (await ctx.db.query<{ region_id: number; claimed_by: number }>(
+    const pkg = (await ctx.db.query<{ region_id: number; claimed_by: number; claimedAt: string | null }>(
       `select ${PKG_COLS}, p.region_id, p.claimed_by from sy_packages p join sy_batches b on b.id = p.batch_id join sy_regions g on g.id = p.region_id where p.id = $1`, [id],
     )).rows[0];
     if (!pkg || pkg.claimed_by !== req.user!.id) return res.status(404).json({ error: '任务包不存在或已不在你名下（可能超时被释放）' });
     const speaker = (await ctx.db.query<{ id: number; code: string }>('select id, code from sy_speakers where user_id = $1 and region_id = $2', [req.user!.id, pkg.region_id])).rows[0];
     const items = await ctx.db.query(
       `select s.id as "sentenceId", s.seq, s.text_dialect as "textDialect", s.text_mandarin as "textMandarin", s.category, s.status, s.ref_duration_sec as "refSec",
-              c.id as "recordingId", c.duration_sec as "durationSec", c.forced, c.transcript
-         from sy_sentences s left join sy_recordings c on c.id = s.recording_id where s.package_id = $1 order by s.seq`, [id],
+              c.id as "recordingId", c.duration_sec as "durationSec", c.forced, c.transcript,
+              -- 退回原因：这句等着重录时，取本次领取以来自己被打回的最后一条录音上的问题标签（数组；没勾标签为 []，未被打回为 null）
+              -- review_tags 存 JSON 文本，按别名 reviewTags 在查询层解析；时间是 ISO 文本，直接比较
+              case when s.recording_id is null then (
+                select x.review_tags from sy_recordings x
+                 where x.sentence_id = s.id and x.package_id = s.package_id and x.recorder_id = $2 and x.status = 'rejected'
+                   and x.review_tags is not null and x.created_at >= $3
+                 order by x.created_at desc limit 1) end as "reviewTags"
+         from sy_sentences s left join sy_recordings c on c.id = s.recording_id where s.package_id = $1 order by s.seq`, [id, req.user!.id, pkg.claimedAt],
     );
     const { region_id: _r, claimed_by: _c, ...rest } = pkg as unknown as Record<string, unknown>;
     res.json({ package: rest, speaker, items: items.rows });

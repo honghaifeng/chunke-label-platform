@@ -10,6 +10,8 @@ declare module 'vue-router' {
     title?: string;
     /** 需要登录；可限定角色 */
     roles?: Role[];
+    /** 有审核权限（canReview）的人也放行 */
+    reviewer?: boolean;
     public?: boolean;
   }
 }
@@ -32,13 +34,16 @@ const router = createRouter({
     {
       path: '/admin',
       component: () => import('./pages/admin/Layout.vue'),
-      meta: { roles: ['admin', 'qc'] },
+      // 有审核权限的兼职也能进后台，但只能看审核和正字表（子路由 reviewer: true）
+      meta: { roles: ['admin', 'qc'], reviewer: true },
       children: [
-        { path: '', redirect: () => (auth.user?.role === 'qc' ? '/admin/recordings' : '/admin/batches') },
+        { path: '', redirect: () => (auth.user?.role === 'admin' ? '/admin/batches' : '/admin/review') },
         { path: 'batches', component: () => import('./pages/admin/Batches.vue'), meta: { title: '需求批次', roles: ['admin'] } },
         { path: 'batches/:id', component: () => import('./pages/admin/BatchDetail.vue'), meta: { title: '批次详情', roles: ['admin'] } },
         { path: 'regions', component: () => import('./pages/admin/Regions.vue'), meta: { title: '区县与片区', roles: ['admin'] } },
-        { path: 'review', component: () => import('./pages/admin/Review.vue'), meta: { title: '任务包审核', roles: ['admin'] } },
+        { path: 'review', component: () => import('./pages/admin/Review.vue'), meta: { title: '任务包审核', roles: ['admin', 'qc'], reviewer: true } },
+        { path: 'review/:pid', component: () => import('./pages/admin/ReviewPackage.vue'), meta: { title: '审核任务包', roles: ['admin', 'qc'], reviewer: true } },
+        { path: 'orthography', component: () => import('./pages/admin/Orthography.vue'), meta: { title: '正字表', roles: ['admin', 'qc'], reviewer: true } },
         { path: 'recordings', component: () => import('./pages/admin/Recordings.vue'), meta: { title: '语音明细', roles: ['admin', 'qc'] } },
         { path: 'exports', component: () => import('./pages/admin/Exports.vue'), meta: { title: '导出记录', roles: ['admin'] } },
         { path: 'workers', component: () => import('./pages/admin/Workers.vue'), meta: { title: '兼职人员', roles: ['admin'] } },
@@ -63,7 +68,9 @@ router.beforeEach(async (to) => {
   const u = auth.user;
   if (!u) return { path: '/login', query: to.fullPath !== '/' ? { next: to.fullPath } : {} };
   if (u.mustChangePassword && to.path !== '/change-password') return '/change-password';
-  if (to.meta.roles && !to.meta.roles.includes(u.role)) return homeFor(u);
+  // 每一级路由都要放行：角色在列表里，或该路由允许审核员（reviewer）且本人有审核权限
+  const ok = to.matched.every((r) => !r.meta.roles || r.meta.roles.includes(u.role) || (r.meta.reviewer && u.canReview));
+  if (!ok) return homeFor(u);
   return true;
 });
 

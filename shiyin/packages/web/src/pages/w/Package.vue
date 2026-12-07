@@ -14,7 +14,9 @@ import Icon from '../../components/Icon.vue';
 import QueueBar from '../../components/QueueBar.vue';
 import QueueNotices from '../../components/QueueNotices.vue';
 
-interface Item { sentenceId: number; seq: number; textDialect: string; textMandarin: string; category: string; status: string; recordingId: string | null; forced: boolean | null; refSec: number | null }
+interface Item { sentenceId: number; seq: number; textDialect: string; textMandarin: string; category: string; status: string; recordingId: string | null; forced: boolean | null; refSec: number | null;
+  /** 被退回需要重录时的问题标签（没勾标签为 []；没被退回为 null） */
+  reviewTags?: string[] | null }
 interface Pkg {
   id: number; seq: number; name: string | null; size: number; status: string; batchName: string; province: string; city: string; county: string; dialect: string;
   deadlineAt: string | null; reviewNote: string | null; returnedCount: number;
@@ -326,7 +328,7 @@ onBeforeUnmount(() => document.removeEventListener('visibilitychange', onVisible
           <span class="muted">{{ pkg.batchName }}</span>
           <span v-if="pkg.status === 'claimed'" :class="leftUrgent(pkg.deadlineAt, now) ? 'bad' : 'muted'">剩 {{ fmtLeft(pkg.deadlineAt, now) }}，超时自动释放</span>
         </div>
-        <p v-if="pkg.reviewNote" class="note small">管理员退回：{{ pkg.reviewNote }}</p>
+        <p v-if="pkg.reviewNote" class="note small">审核退回：{{ pkg.reviewNote }}</p>
         <div class="progress" style="margin: 8px 0"><div :style="{ width: `${((counts.done + counts.pending) / Math.max(1, items.length)) * 100}%` }" /></div>
         <div class="chips">
           <button v-for="(it, i) in items" :key="it.sentenceId" class="chip" :class="[stateOf(it), { cur: i === cur }]" @click="go(i)">{{ i + 1 }}</button>
@@ -341,6 +343,7 @@ onBeforeUnmount(() => document.removeEventListener('visibilitychange', onVisible
             <span>第 {{ cur + 1 }} 句 <span v-if="item.category !== 'normal'" class="tag blue">{{ CATEGORY_LABEL[item.category] }}</span><span v-if="item.refSec" class="ref" title="甲方给的预估时长，正常语速读完大约这么久"><Icon name="clock" /> 参考 {{ item.refSec }} 秒</span></span>
             <span v-if="stateOf(item) !== 'todo'" class="tag" :class="stateOf(item) === 'forced' ? 'warn' : 'ok'">{{ { done: '已录', forced: '已强制提交', pending: '待上传', todo: '' }[stateOf(item)] }}，可重录</span>
           </div>
+          <p v-if="item.reviewTags" class="note small">退回原因：{{ [...item.reviewTags, pkg.reviewNote ?? ""].filter(Boolean).join(" · ") || "需要重录" }}</p>
           <p class="dialect">{{ item.textDialect }}</p>
           <p class="mandarin">普通话：{{ item.textMandarin }}</p>
         </div>

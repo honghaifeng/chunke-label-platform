@@ -7,7 +7,7 @@ describe('数据库迁移', () => {
     const db = await openDb();
     const t = await db.query<{ table_name: string }>(`select name as table_name from sqlite_master where type = 'table' and substr(name, 1, 3) = 'sy_' order by 1`);
     expect(t.rows.map((r) => r.table_name)).toEqual([
-      'sy_batch_export_items', 'sy_batches', 'sy_export_items', 'sy_exports', 'sy_label_tasks', 'sy_organizations', 'sy_package_claims', 'sy_packages', 'sy_recorder_regions', 'sy_recordings', 'sy_regions', 'sy_schema_migrations', 'sy_sentences', 'sy_sessions', 'sy_speakers', 'sy_user_profiles',
+      'sy_batch_export_items', 'sy_batches', 'sy_export_items', 'sy_exports', 'sy_label_tasks', 'sy_organizations', 'sy_orthography', 'sy_package_claims', 'sy_packages', 'sy_recorder_regions', 'sy_recordings', 'sy_regions', 'sy_schema_migrations', 'sy_sentences', 'sy_sessions', 'sy_speakers', 'sy_user_profiles',
     ]);
     expect(await migrate(db)).toEqual([]);
     const c = await db.query<{ n: number }>('select count(*) as n from sy_users');

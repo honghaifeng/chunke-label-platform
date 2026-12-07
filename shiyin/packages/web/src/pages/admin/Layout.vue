@@ -1,19 +1,23 @@
 <script setup lang="ts">
-import { onMounted, ref, watch } from 'vue';
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { get } from '../../lib/api';
 import { auth, logout } from '../../lib/auth';
-import Icon from '../../components/Icon.vue';
+import Icon, { PATHS } from '../../components/Icon.vue';
 
 const router = useRouter();
 const route = useRoute();
 /** 待审核的任务包数，显示在菜单上；切换页面时刷新 */
 const pending = ref(0);
 async function loadPending() {
-  if (auth.user?.role !== 'admin') return;
-  pending.value = (await get<{ total: number }>('/api/batches/packages?status=submitted').catch(() => ({ total: 0 }))).total;
+  if (!auth.user?.canReview) return;
+  pending.value = (await get<{ total: number }>('/api/review/packages?status=submitted').catch(() => ({ total: 0 }))).total;
 }
-onMounted(loadPending);
+onMounted(() => {
+  loadPending();
+  window.addEventListener('sy:review-changed', loadPending);
+});
+onBeforeUnmount(() => window.removeEventListener('sy:review-changed', loadPending));
 /** 标注平台地址（账号两边通用），管理员菜单底部给个入口 */
 const labelUrl = ref('');
 onMounted(async () => {
@@ -25,22 +29,34 @@ async function out() {
   await router.replace('/login');
 }
 
-const groups = [
+/** who：admin 只有管理员看得到；qc 管理员和审核员（qc）；review 所有有审核权限的人（含开了审核权限的兼职） */
+type Who = 'admin' | 'qc' | 'review';
+const groups: Array<{ title: string; items: Array<{ to: string; label: string; icon: keyof typeof PATHS; who: Who }> }> = [
   { title: '采集任务', items: [
-    { to: '/admin/batches', label: '需求批次', icon: 'batch' },
-    { to: '/admin/regions', label: '区县与片区', icon: 'map' },
-    { to: '/admin/review', label: '任务包审核', icon: 'check' },
-    { to: '/admin/recordings', label: '语音明细', icon: 'mic' },
-    { to: '/admin/exports', label: '导出记录', icon: 'download' },
+    { to: '/admin/batches', label: '需求批次', icon: 'batch', who: 'admin' },
+    { to: '/admin/regions', label: '区县与片区', icon: 'map', who: 'admin' },
+    { to: '/admin/review', label: '任务包审核', icon: 'check', who: 'review' },
+    { to: '/admin/orthography', label: '正字表', icon: 'book', who: 'review' },
+    { to: '/admin/recordings', label: '语音明细', icon: 'mic', who: 'qc' },
+    { to: '/admin/exports', label: '导出记录', icon: 'download', who: 'admin' },
   ] },
   { title: '兼职与组织', items: [
-    { to: '/admin/workers', label: '兼职人员', icon: 'users' },
-    { to: '/admin/orgs', label: '组织与邀请', icon: 'org' },
+    { to: '/admin/workers', label: '兼职人员', icon: 'users', who: 'admin' },
+    { to: '/admin/orgs', label: '组织与邀请', icon: 'org', who: 'admin' },
   ] },
   { title: '系统', items: [
-    { to: '/admin/users', label: '后台账号', icon: 'key' },
+    { to: '/admin/users', label: '后台账号', icon: 'key', who: 'admin' },
   ] },
-] as const;
+];
+function canSee(who: Who): boolean {
+  const u = auth.user;
+  if (!u) return false;
+  if (u.role === 'admin') return true;
+  if (who === 'qc') return u.role === 'qc';
+  if (who === 'review') return !!u.canReview;
+  return false;
+}
+const roleLabel = () => (auth.user?.role === 'admin' ? '管理员' : auth.user?.role === 'qc' ? '审核员' : '兼职审核员');
 </script>
 
 <template>
@@ -52,9 +68,9 @@ const groups = [
       </div>
       <nav>
         <template v-for="g in groups" :key="g.title">
-          <template v-if="auth.user?.role === 'admin' || g.items.some((i) => i.to === '/admin/recordings')">
+          <template v-if="g.items.some((i) => canSee(i.who))">
           <div class="group">{{ g.title }}</div>
-          <RouterLink v-for="it in g.items.filter((i) => auth.user?.role === 'admin' || i.to === '/admin/recordings')" :key="it.to" :to="it.to" class="item">
+          <RouterLink v-for="it in g.items.filter((i) => canSee(i.who))" :key="it.to" :to="it.to" class="item">
             <Icon :name="it.icon" /> <span class="grow">{{ it.label }}</span>
             <span v-if="it.to === '/admin/review' && pending" class="count">{{ pending }}</span>
           </RouterLink>
@@ -69,7 +85,7 @@ const groups = [
       </nav>
       <div class="me">
         <div class="avatar">{{ auth.user?.displayName?.slice(0, 1) }}</div>
-        <div class="grow"><b>{{ auth.user?.displayName }}</b><small>{{ auth.user?.role === 'admin' ? '管理员' : '质检' }}</small></div>
+        <div class="grow"><b>{{ auth.user?.displayName }}</b><small>{{ roleLabel() }}</small></div>
         <RouterLink class="icon-btn" to="/change-password" title="修改密码"><Icon name="key" /></RouterLink>
         <button class="icon-btn" title="退出" @click="out"><Icon name="logout" /></button>
       </div>

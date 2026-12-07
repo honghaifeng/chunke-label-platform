@@ -6,3 +6,4 @@ export * from './audio/pipeline';
 export * from './m0';
 export * from './text';
 export * from './speaker';
+export * from './review';

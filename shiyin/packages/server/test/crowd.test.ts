@@ -225,13 +225,20 @@ describe('录音：机检、强制提交、重录', () => {
   });
 });
 
-describe('按批次导出语音包（给标注平台）', () => {
-  it('回填甲方模板、沿用甲方目录；附明细表；只导新增', async () => {
+describe('按批次导出语音包（交付格式）', () => {
+  // 供应商必填；日期分区固定，路径可预期
+  const SUP = 'supplier=hangzhouchunke&dsDate=20261207';
+  const SUPB = { supplier: 'hangzhouchunke', dsDate: '20261207' };
+  const TOP = 'source_hangzhouchunke';
+  const R = `${TOP}/试录/ds_20261207/xinanguanhua/hubei/shiyan/zhuxixian`;
+  it('回填甲方模板、交付目录；附明细表；只导新增', async () => {
     // 默认只导出审核通过的任务包
-    expect((await admin.get(`/api/batches/${batchId}/export/preview`)).body.totals.audio).toBe(0);
-    const pre = (await admin.get(`/api/batches/${batchId}/export/preview?reviewedOnly=false`)).body;
+    expect((await admin.get(`/api/batches/${batchId}/export/preview?${SUP}`)).body.totals.audio).toBe(0);
+    expect((await admin.get(`/api/batches/${batchId}/export/preview`)).status).toBe(400); // 没填供应商
+    const pre = (await admin.get(`/api/batches/${batchId}/export/preview?reviewedOnly=false&${SUP}`)).body;
     expect(pre.totals).toMatchObject({ audio: 2, forced: 1 });
-    const r = await admin.post(`/api/batches/${batchId}/export`, { reviewedOnly: false });
+    expect(pre.check.errors).toEqual([]);
+    const r = await admin.post(`/api/batches/${batchId}/export`, { reviewedOnly: false, ...SUPB });
     expect(r.status).toBe(200);
     let st: any;
     for (let i = 0; i < 100; i++) {
@@ -245,32 +252,36 @@ describe('按批次导出语音包（给标注平台）', () => {
     const zip = new AdmZip(Buffer.from(await res.arrayBuffer()));
     const names = zip.getEntries().map((e) => e.entryName).sort();
     expect(names).toEqual([
-      '试录-春客11-16/shiyan/zhuxixian/audio/hubei_shiyan_zhuxixian_spk001_sample001.wav',
-      '试录-春客11-16/shiyan/zhuxixian/audio/hubei_shiyan_zhuxixian_spk001_sample002.wav',
-      '试录-春客11-16/shiyan/zhuxixian/hubei_shiyan_zhuxixian_metadata.jsonl',
-      '试录-春客11-16/拾音明细.csv',
-    ]);
-    const lines = zip.getEntry('试录-春客11-16/shiyan/zhuxixian/hubei_shiyan_zhuxixian_metadata.jsonl')!.getData().toString('utf8').trim().split('\n').map((l) => JSON.parse(l));
+      `${TOP}/其它文件/发音人信息.xlsx`,
+      `${TOP}/其它文件/拾音明细.csv`,
+      `${TOP}/试录/ds_20261207/xinanguanhua/hubei/hubei_dataset_info.jsonl`,
+      `${TOP}/试录/ds_20261207/xinanguanhua/hubei/shiyan/hubei_shiyan_dataset_info.jsonl`,
+      `${R}/audio/hubei_shiyan_zhuxixian_spk001_sample001.wav`,
+      `${R}/audio/hubei_shiyan_zhuxixian_spk001_sample002.wav`,
+      `${R}/hubei_shiyan_zhuxixian_dataset_info.jsonl`,
+      `${R}/hubei_shiyan_zhuxixian_metadata.jsonl`,
+    ].sort());
+    const lines = zip.getEntry(`${R}/hubei_shiyan_zhuxixian_metadata.jsonl`)!.getData().toString('utf8').trim().split('\n').map((l) => JSON.parse(l));
     expect(lines.map((l) => l.segments[0].raw_transcript)).toEqual(['竹溪第1句方言。', '竹溪第2句方言。']);
-    // 字段顺序与甲方模板一致（数据库 jsonb 会打乱键顺序，导出时必须恢复）
+    // 字段顺序与测试通过的样例一致（数据库 jsonb 会打乱键顺序，导出时必须恢复）
     expect(Object.keys(lines[0])).toEqual(['audio_id', 'audio_path', 'duration', 'segments']);
-    expect(Object.keys(lines[0].segments[0])).toEqual(['segment_id', 'start_time', 'end_time', 'raw_transcript', 'transcript', 'speaker_id', 'standardized_text', 'extra_info']);
+    expect(Object.keys(lines[0].segments[0])).toEqual(['segment_id', 'start_time', 'end_time', 'raw_transcript', 'transcript', 'standardized_text', 'speaker_id', 'extra_info']);
     expect(Object.keys(lines[0].segments[0].extra_info)).toEqual(['language', 'gender', 'area', 'age', '省级', '地级', '区/县级', '噪音场景']);
     const seg = lines[0].segments[0];
     expect(lines[0]).toMatchObject({ audio_id: 'hubei_shiyan_zhuxixian_spk001_sample001', audio_path: 'audio/hubei_shiyan_zhuxixian_spk001_sample001.wav' });
-    expect(seg).toMatchObject({ segment_id: 1, speaker_id: 'SPK001', standardized_text: '竹溪第1句普通话。' });
+    expect(seg).toMatchObject({ segment_id: 1, speaker_id: 'spk001', standardized_text: '竹溪第1句普通话。' });
     expect(seg.extra_info).toMatchObject({ language: '西南官话', gender: 'female', age: 45, 省级: '湖北省', 地级: '十堰市', '区/县级': '竹溪县', 噪音场景: '无' });
     expect(lines[0].duration).toBeCloseTo(seg.end_time - seg.start_time, 3);
-    const csv = zip.getEntry('试录-春客11-16/拾音明细.csv')!.getData().toString('utf8');
+    const csv = zip.getEntry(`${TOP}/其它文件/拾音明细.csv`)!.getData().toString('utf8');
     expect(csv.charCodeAt(0)).toBe(0xfeff);
     expect(csv.split('\r\n')[2]).toContain(',是,');
     // 再导一次：没有新增
-    expect((await admin.post(`/api/batches/${batchId}/export`, { reviewedOnly: false })).status).toBe(400);
-    expect((await admin.get(`/api/batches/${batchId}/export/preview?onlyNew=false&reviewedOnly=false`)).body.totals.audio).toBe(2);
+    expect((await admin.post(`/api/batches/${batchId}/export`, { reviewedOnly: false, ...SUPB })).status).toBe(400);
+    expect((await admin.get(`/api/batches/${batchId}/export/preview?onlyNew=false&reviewedOnly=false&${SUP}`)).body.totals.audio).toBe(2);
   });
 
-  it('时间戳口径：默认只标有效发声段（duration = 有效时长）；可选覆盖整个文件（duration = wav 时长）', async () => {
-    const r = await admin.post(`/api/batches/${batchId}/export`, { reviewedOnly: false, onlyNew: false, timing: 'file' });
+  it('时间戳口径：默认覆盖整个文件（duration = wav 时长，与样例一致）', async () => {
+    const r = await admin.post(`/api/batches/${batchId}/export`, { reviewedOnly: false, onlyNew: false, ...SUPB });
     expect(r.status).toBe(200);
     let st: any;
     for (let i = 0; i < 100; i++) {
@@ -280,8 +291,8 @@ describe('按批次导出语音包（给标注平台）', () => {
     }
     expect(st.status).toBe('done');
     const zip = new AdmZip(Buffer.from(await (await admin.raw(`/api/exports/${r.body.id}/download`)).arrayBuffer()));
-    const line = JSON.parse(zip.getEntry('试录-春客11-16/shiyan/zhuxixian/hubei_shiyan_zhuxixian_metadata.jsonl')!.getData().toString('utf8').split('\n')[0]);
-    const wav = zip.getEntry(`试录-春客11-16/shiyan/zhuxixian/${line.audio_path}`)!.getData();
+    const line = JSON.parse(zip.getEntry(`${R}/hubei_shiyan_zhuxixian_metadata.jsonl`)!.getData().toString('utf8').split('\n')[0]);
+    const wav = zip.getEntry(`${R}/${line.audio_path}`)!.getData();
     const wavSec = (wav.length - 44) / 2 / 16000;
     expect(line.segments[0].start_time).toBe(0);
     expect(line.segments[0].end_time).toBeCloseTo(wavSec, 2);
@@ -292,7 +303,7 @@ describe('按批次导出语音包（给标注平台）', () => {
     const list = (await admin.get('/api/exports?kind=batch')).body.filter((e: any) => e.batchId === batchId && e.status === 'done');
     expect(list.length).toBe(2); // 上面两次：第一次增量、第二次全量，两次都含这 2 条
     const [newer, older] = [...list].sort((a: any, b: any) => b.id - a.id);
-    const fresh = async () => (await admin.get(`/api/batches/${batchId}/export/preview?reviewedOnly=false`)).body.totals.audio;
+    const fresh = async () => (await admin.get(`/api/batches/${batchId}/export/preview?reviewedOnly=false&${SUP}`)).body.totals.audio;
 
     // 作废全量那次：录音仍在第一次的有效导出里，增量还是 0
     expect((await admin.post(`/api/exports/${newer.id}/void`, { reason: '测试' })).body).toEqual({ ok: true, restored: 0 });
@@ -303,7 +314,7 @@ describe('按批次导出语音包（给标注平台）', () => {
     expect((await admin.post(`/api/exports/${older.id}/void`, {})).body).toEqual({ ok: true, restored: 2 });
     expect(await fresh()).toBe(2);
     expect((await admin.get('/api/recordings?batchId=' + batchId + '&exported=0&status=all')).body.total).toBeGreaterThanOrEqual(2);
-    const r = await admin.post(`/api/batches/${batchId}/export`, { reviewedOnly: false });
+    const r = await admin.post(`/api/batches/${batchId}/export`, { reviewedOnly: false, ...SUPB });
     expect(r.status).toBe(200);
     for (let i = 0; i < 100; i++) {
       if ((await admin.get(`/api/exports/${r.body.id}`)).body.status !== 'running') break;
@@ -313,8 +324,8 @@ describe('按批次导出语音包（给标注平台）', () => {
     // 重导的文件名（sample 编号）不变
     const zip = new AdmZip(Buffer.from(await (await admin.raw(`/api/exports/${r.body.id}/download`)).arrayBuffer()));
     expect(zip.getEntries().map((e) => e.entryName).filter((n) => n.endsWith('.wav')).sort()).toEqual([
-      '试录-春客11-16/shiyan/zhuxixian/audio/hubei_shiyan_zhuxixian_spk001_sample001.wav',
-      '试录-春客11-16/shiyan/zhuxixian/audio/hubei_shiyan_zhuxixian_spk001_sample002.wav',
+      `${R}/audio/hubei_shiyan_zhuxixian_spk001_sample001.wav`,
+      `${R}/audio/hubei_shiyan_zhuxixian_spk001_sample002.wav`,
     ]);
   });
 });
@@ -401,7 +412,7 @@ describe('任务包时限、审核与结算', () => {
     expect(me.reviewSec).toBe(0);
     expect(me.approvedPackages).toBe(1);
     // 默认导出只含审核通过的
-    expect((await admin.get(`/api/batches/${bid}/export/preview`)).body.totals.audio).toBe(3);
+    expect((await admin.get(`/api/batches/${bid}/export/preview?supplier=hangzhouchunke`)).body.totals.audio).toBe(3);
   });
 
   it('作废重发：整包作废，重新开放；延期', async () => {

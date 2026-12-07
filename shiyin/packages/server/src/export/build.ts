@@ -10,7 +10,10 @@ import type { BlobStore } from '../storage';
 import type { ExportPlan } from './plan';
 
 /** 打包只需要这几样：交付包和按批次导出的语音包都满足 */
-export type ZipPlan = Pick<ExportPlan, 'root' | 'texts' | 'items' | 'speakerSheet'>;
+export type ZipPlan = Pick<ExportPlan, 'root' | 'texts' | 'items' | 'speakerSheet'> & {
+  /** 发音人信息表在包内的路径；默认 {root}/其它文件/发音人信息.xlsx */
+  sheetPath?: string;
+};
 
 /** JSONL 不能带 BOM（《交付格式》校验准则 5）；给人看的 CSV 保留 BOM，Excel 才不乱码 */
 const encode = (path: string, s: string) => Buffer.from(path.endsWith('.jsonl') ? s.replace(/^﻿/, '') : s, 'utf8');
@@ -60,7 +63,7 @@ export async function buildZip(
       ws.addRow(headers);
       for (const r of plan.speakerSheet) ws.addRow(headers.map((h) => r[h]));
       ws.columns.forEach((c) => (c.width = 14));
-      zip.append(Buffer.from(await wb.xlsx.writeBuffer()), { name: `${plan.root}/其它文件/发音人信息.xlsx` });
+      zip.append(Buffer.from(await wb.xlsx.writeBuffer()), { name: plan.sheetPath ?? `${plan.root}/其它文件/发音人信息.xlsx` });
     }
 
     // 一个一个来：等上一条写进 zip 再打开下一个文件。一个县几万条录音，一次全打开会耗尽文件句柄
