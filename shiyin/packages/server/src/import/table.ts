@@ -22,6 +22,39 @@ export async function parseTable(bytes: Uint8Array, filename: string): Promise<T
   throw new TableError('只支持 .xlsx 或 .csv 文件');
 }
 
+/** 读取全部有数据的工作表（正字表批量导入：一个 xlsx 里每个方言一个工作表）；CSV 只有一张 */
+export async function parseTables(bytes: Uint8Array, filename: string): Promise<Table[]> {
+  if (!filename.toLowerCase().endsWith('.xlsx')) return [await parseTable(bytes, filename)];
+  const wb = await loadXlsx(bytes);
+  const out: Table[] = [];
+  for (const ws of wb.worksheets) {
+    if (ws.actualRowCount < 2) continue;
+    out.push(finish(sheetRows(ws), ws.name));
+  }
+  if (!out.length) throw new TableError('表格是空的');
+  return out;
+}
+
+async function loadXlsx(bytes: Uint8Array): Promise<ExcelJS.Workbook> {
+  const wb = new ExcelJS.Workbook();
+  try {
+    await wb.xlsx.load(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength) as never);
+  } catch {
+    throw new TableError('无法读取这个 Excel 文件，请确认是 .xlsx 格式');
+  }
+  return wb;
+}
+
+function sheetRows(ws: ExcelJS.Worksheet): string[][] {
+  const all: string[][] = [];
+  ws.eachRow({ includeEmpty: false }, (row) => {
+    const vals: string[] = [];
+    for (let c = 1; c <= ws.actualColumnCount; c++) vals.push(cellText(row.getCell(c).value));
+    all.push(vals);
+  });
+  return all;
+}
+
 async function parseXlsx(bytes: Uint8Array): Promise<Table> {
   const wb = new ExcelJS.Workbook();
   try {

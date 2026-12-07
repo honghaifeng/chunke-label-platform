@@ -204,67 +204,216 @@ function askDelete(e: OrthoEntry) {
   });
 }
 
-// ---- 导入 ----
+// ---- 批量导入：一次选多个文件；xlsx 里每个工作表各算一份 ----
+interface BatchItem extends Preview { sheet: string; error?: undefined }
+interface BatchErr { filename: string; sheet: string; error: string }
 const showImport = ref(false);
-const file = ref<File | null>(null);
-const preview = ref<Preview | null>(null);
-const importDialect = ref('');
+const files = ref<File[]>([]);
+const batch = ref<BatchItem[] | null>(null);
+const batchErrs = ref<BatchErr[]>([]);
 const importMode = ref<'replace' | 'append'>('replace');
 const importBusy = ref(false);
 const importErr = ref('');
+const sampleOf = ref<string | null>(null);
 
 function openImport() {
   showImport.value = true;
-  file.value = null;
-  preview.value = null;
+  files.value = [];
+  batch.value = null;
+  batchErrs.value = [];
   importErr.value = '';
   importMode.value = 'replace';
+  sampleOf.value = null;
 }
-function pickFile(e: Event) {
-  file.value = (e.target as HTMLInputElement).files?.[0] ?? null;
-  preview.value = null;
+function pickFiles(e: Event) {
+  const input = e.target as HTMLInputElement;
+  // 追加选择：同名文件以后选的为准
+  const add = [...(input.files ?? [])];
+  files.value = [...files.value.filter((f) => !add.some((a) => a.name === f.name)), ...add];
+  input.value = '';
   importErr.value = '';
 }
+function removeFile(name: string) {
+  files.value = files.value.filter((f) => f.name !== name);
+}
 async function doPreview() {
-  if (!file.value) return;
+  if (!files.value.length) return;
   importBusy.value = true;
   importErr.value = '';
   try {
     const f = new FormData();
-    f.append('file', file.value);
-    preview.value = await postForm<Preview>('/api/orthography/import/preview', f, { timeoutMs: 5 * 60_000 });
-    importDialect.value = preview.value.dialect;
-    importMode.value = dialects.value.includes(preview.value.dialect) ? 'replace' : 'append';
+    for (const x of files.value) f.append('files', x);
+    const r = await postForm<{ items: Array<BatchItem | BatchErr> }>('/api/orthography/import/preview-batch', f, { timeoutMs: 5 * 60_000 });
+    batch.value = r.items.filter((x): x is BatchItem => !x.error);
+    batchErrs.value = r.items.filter((x): x is BatchErr => !!x.error);
+    // 有已存在的方言时默认覆盖，全是新方言时默认追加（效果一样，只是提示不同）
+    importMode.value = batch.value.some((x) => dialects.value.includes(x.dialect)) ? 'replace' : 'append';
   } catch (err) {
     importErr.value = errMsg(err);
   } finally {
     importBusy.value = false;
   }
 }
+const itemKey = (x: { filename: string; sheet: string }) => `${x.filename}#${x.sheet}`;
+function dropItem(x: BatchItem) {
+  if (batch.value) batch.value = batch.value.filter((y) => y !== x);
+}
+const batchRows = computed(() => (batch.value ?? []).reduce((s, x) => s + x.rows, 0));
+/** 按方言汇总：每个方言导入多少条、覆盖时会删掉现有的 */
+const batchDialects = computed(() => {
+  const m = new Map<string, number>();
+  for (const x of batch.value ?? []) {
+    const d = x.dialect.trim();
+    if (d) m.set(d, (m.get(d) ?? 0) + x.rows);
+  }
+  return [...m.entries()].map(([dialect, rows]) => ({ dialect, rows, exists: dialects.value.includes(dialect) }));
+});
+const batchReady = computed(() => !!batch.value?.length && batch.value.every((x) => x.dialect.trim()));
 async function doCommit() {
-  if (!preview.value || !importDialect.value.trim()) return;
+  if (!batch.value || !batchReady.value) return;
   importBusy.value = true;
   importErr.value = '';
   try {
-    const r = await post<{ dialect: string; inserted: number; removed: number }>(
-      '/api/orthography/import/commit',
-      { token: preview.value.token, dialect: importDialect.value.trim(), mode: importMode.value },
+    const r = await post<{ inserted: number; removed: number; dialects: Array<{ dialect: string }> }>(
+      '/api/orthography/import/commit-batch',
+      { mode: importMode.value, items: batch.value.map((x) => ({ token: x.token, dialect: x.dialect.trim() })) },
       { timeoutMs: 5 * 60_000 },
     );
     showImport.value = false;
-    toast(`已导入 ${r.inserted} 条${r.removed ? `（覆盖删除原有 ${r.removed} 条）` : ''}`);
-    if (dialect.value === r.dialect) {
-      await Promise.all([load(), loadCounties()]);
-    } else dialect.value = r.dialect;
+    toast(`已导入 ${r.dialects.length} 个方言共 ${r.inserted} 条${r.removed ? `（覆盖删除原有 ${r.removed} 条）` : ''}`);
+    const only = r.dialects.length === 1 ? r.dialects[0].dialect : '';
+    if (dialect.value === only) await Promise.all([load(), loadCounties()]);
+    else dialect.value = only;
   } catch (err) {
     importErr.value = errMsg(err);
   } finally {
     importBusy.value = false;
   }
 }
-const existsDialect = computed(() => dialects.value.includes(importDialect.value.trim()));
 
-const exportUrl = computed(() => `/api/orthography/export${dialect.value ? `?dialect=${encodeURIComponent(dialect.value)}` : ''}`);
+// ---- 勾选（跨页保留），用于导出所选 ----
+const picked = ref(new Set<number>());
+function togglePick(id: number) {
+  const s = new Set(picked.value);
+  if (s.has(id)) s.delete(id);
+  else s.add(id);
+  picked.value = s;
+}
+const pageAllPicked = computed(() => items.value.length > 0 && items.value.every((e) => picked.value.has(e.id)));
+function togglePage() {
+  const s = new Set(picked.value);
+  const all = pageAllPicked.value;
+  for (const e of items.value) {
+    if (all) s.delete(e.id);
+    else s.add(e.id);
+  }
+  picked.value = s;
+}
+
+// ---- 导出：选择范围 ----
+type ExportMode = 'filter' | 'picked' | 'custom';
+const showExport = ref(false);
+const expMode = ref<ExportMode>('filter');
+const expDialects = ref<string[]>([]);
+const expCounties = ref<string[]>([]);
+const expCountyQ = ref('');
+const expCountyColumn = ref<'all' | 'selected'>('all');
+const expLayout = ref<'sheets' | 'single'>('sheets');
+const expAllCounties = ref<CountyOpt[]>([]);
+const expCount = ref<{ rows: number; dialects: string[] } | null>(null);
+const expBusy = ref(false);
+const expErr = ref('');
+
+async function openExport() {
+  showExport.value = true;
+  expErr.value = '';
+  expMode.value = picked.value.size ? 'picked' : 'filter';
+  expDialects.value = dialect.value ? [dialect.value] : [...dialects.value];
+  expCounties.value = county.value ? [county.value] : [];
+  expCountyQ.value = '';
+  expCountyColumn.value = 'all';
+  try {
+    expAllCounties.value = await get<CountyOpt[]>('/api/orthography/counties');
+  } catch (err) {
+    expErr.value = errMsg(err);
+  }
+  countExport();
+}
+/** 当前筛选条件的文字说明 */
+const filterDesc = computed(() => {
+  const parts = [dialect.value || '全部方言'];
+  if (county.value) parts.push(county.value.split('|')[1]);
+  else parts.push('全部区县');
+  if (q.value.trim()) parts.push(`关键词“${q.value.trim()}”`);
+  return parts.join(' · ');
+});
+function scopeBody() {
+  if (expMode.value === 'picked') return { ids: [...picked.value], layout: expLayout.value };
+  if (expMode.value === 'filter') {
+    return {
+      dialects: dialect.value ? [dialect.value] : [],
+      counties: county.value ? [county.value] : [],
+      q: q.value.trim(),
+      countyColumn: county.value ? expCountyColumn.value : 'all',
+      layout: expLayout.value,
+    };
+  }
+  return { dialects: expDialects.value, counties: expCounties.value, countyColumn: expCounties.value.length ? expCountyColumn.value : 'all', layout: expLayout.value };
+}
+const expHasCounty = computed(() => (expMode.value === 'filter' ? !!county.value : expMode.value === 'custom' && expCounties.value.length > 0));
+let countTimer: ReturnType<typeof setTimeout> | undefined;
+function countExport() {
+  clearTimeout(countTimer);
+  countTimer = setTimeout(async () => {
+    if (expMode.value === 'custom' && !expDialects.value.length) {
+      expCount.value = { rows: 0, dialects: [] };
+      return;
+    }
+    try {
+      expCount.value = await post<{ rows: number; dialects: string[] }>('/api/orthography/export/prepare', { ...scopeBody(), dryRun: true });
+    } catch (err) {
+      expErr.value = errMsg(err);
+    }
+  }, 200);
+}
+watch([expMode, expDialects, expCounties, expCountyColumn, expLayout], () => showExport.value && countExport(), { deep: true });
+
+const expCountyGroups = computed(() => {
+  const kw = expCountyQ.value.trim();
+  const m = new Map<string, CountyOpt[]>();
+  for (const c of expAllCounties.value) {
+    if (kw && !`${c.province}${c.city}${c.county}`.includes(kw)) continue;
+    const list = m.get(c.province);
+    if (list) list.push(c);
+    else m.set(c.province, [c]);
+  }
+  return [...m.entries()];
+});
+function toggleProvince(list: CountyOpt[]) {
+  const keys = list.map(countyKey);
+  const all = keys.every((k) => expCounties.value.includes(k));
+  expCounties.value = all ? expCounties.value.filter((k) => !keys.includes(k)) : [...new Set([...expCounties.value, ...keys])];
+}
+async function doExport() {
+  expBusy.value = true;
+  expErr.value = '';
+  try {
+    const r = await post<{ token: string; rows: number; filename: string }>('/api/orthography/export/prepare', scopeBody(), { timeoutMs: 2 * 60_000 });
+    // 用链接下载：浏览器按服务端给的文件名保存
+    const a = document.createElement('a');
+    a.href = `/api/orthography/export/download?token=${encodeURIComponent(r.token)}`;
+    a.download = r.filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    showExport.value = false;
+    toast(`已导出 ${r.rows} 条：${r.filename}`);
+  } catch (err) {
+    expErr.value = errMsg(err);
+  } finally {
+    expBusy.value = false;
+  }
+}
 </script>
 
 <template>
@@ -278,7 +427,7 @@ const exportUrl = computed(() => `/api/orthography/export${dialect.value ? `?dia
         <button class="btn" @click="openAdd"><Icon name="edit" /> 新增</button>
         <template v-if="isAdmin">
           <button class="btn" @click="openImport"><Icon name="upload" /> 导入</button>
-          <a class="btn primary" :href="exportUrl" download><Icon name="download" /> 导出</a>
+          <button class="btn primary" @click="openExport"><Icon name="download" /> 导出</button>
         </template>
       </div>
     </div>
@@ -297,6 +446,7 @@ const exportUrl = computed(() => `/api/orthography/export${dialect.value ? `?dia
         </select>
         <div class="search"><Icon name="search" /><input v-model="q" class="input" placeholder="方言词、普通话、音标、备注" /></div>
         <span class="grow" />
+        <span v-if="isAdmin && picked.size" class="small">已勾选 {{ picked.size }} 条 <a href="#" @click.prevent="picked = new Set()">清空</a></span>
         <span class="small muted">共 {{ total }} 条</span>
         <button class="btn sm" :disabled="loading" @click="load"><Icon name="refresh" /> 刷新</button>
       </div>
@@ -304,6 +454,7 @@ const exportUrl = computed(() => `/api/orthography/export${dialect.value ? `?dia
         <table class="grid">
           <thead>
             <tr>
+              <th v-if="isAdmin" class="chk"><input type="checkbox" :checked="pageAllPicked" title="勾选本页" @change="togglePage" /></th>
               <th style="width: 70px">词项序号</th><th>方言词</th><th>音标</th><th>普通话</th><th>示例备注</th><th>适用区县</th>
               <th v-if="!dialect">方言</th><th style="width: 110px">操作</th>
             </tr>
@@ -311,6 +462,7 @@ const exportUrl = computed(() => `/api/orthography/export${dialect.value ? `?dia
           <tbody>
             <template v-for="e in items" :key="e.id">
               <tr v-if="editing === e.id" class="editing">
+                <td v-if="isAdmin" class="chk" />
                 <td><input v-model="draft.conceptNo" class="input inline num" inputmode="numeric" @keydown="onEditKey($event, e)" /></td>
                 <td><input v-model="draft.word" class="input inline" maxlength="100" @keydown="onEditKey($event, e)" /></td>
                 <td><input v-model="draft.phonetic" class="input inline" maxlength="200" @keydown="onEditKey($event, e)" /></td>
@@ -323,7 +475,8 @@ const exportUrl = computed(() => `/api/orthography/export${dialect.value ? `?dia
                   <button class="btn sm" :disabled="saving" @click="editing = null">取消</button>
                 </td>
               </tr>
-              <tr v-else>
+              <tr v-else :class="{ picked: picked.has(e.id) }">
+                <td v-if="isAdmin" class="chk"><input type="checkbox" :checked="picked.has(e.id)" @change="togglePick(e.id)" /></td>
                 <td class="muted">{{ e.conceptNo ?? '—' }}</td>
                 <td><b>{{ e.word }}</b></td>
                 <td class="mono small">{{ e.phonetic || '—' }}</td>
@@ -348,7 +501,7 @@ const exportUrl = computed(() => `/api/orthography/export${dialect.value ? `?dia
               </tr>
             </template>
             <tr v-if="!items.length">
-              <td :colspan="dialect ? 7 : 8" class="empty">{{ loading ? '加载中…' : dialects.length ? '没有符合条件的条目' : isAdmin ? '还没有正字表，点右上角“导入”上传甲方的 xlsx。' : '还没有正字表。' }}</td>
+              <td :colspan="(dialect ? 7 : 8) + (isAdmin ? 1 : 0)" class="empty">{{ loading ? '加载中…' : dialects.length ? '没有符合条件的条目' : isAdmin ? '还没有正字表，点右上角“导入”上传甲方的 xlsx。' : '还没有正字表。' }}</td>
             </tr>
           </tbody>
         </table>
@@ -379,66 +532,131 @@ const exportUrl = computed(() => `/api/orthography/export${dialect.value ? `?dia
       </div>
     </div>
 
-    <!-- 导入 -->
+    <!-- 导入（可多选文件；xlsx 里每个工作表各算一份） -->
     <div v-if="showImport" class="modal-mask" @click.self="!importBusy && (showImport = false)">
       <div class="modal wide">
         <div class="modal-head">导入正字表</div>
         <div class="modal-body">
-          <template v-if="!preview">
+          <template v-if="!batch">
             <p class="small muted" style="margin-top: 0">
-              选择甲方的正字表 xlsx。表头：<b>词项序号 | 完整音标 | 方言词 | 普通话 | 示例备注 | 区县</b>（顺序不限，“方言字 / 正字 / 方言写法”也认）。
-              方言名默认取文件名，下一步可以改。
+              可以一次选多个 xlsx / csv。表头：<b>词项序号 | 完整音标 | 方言词 | 普通话 | 示例备注 | 区县</b>（顺序不限，“方言字 / 正字 / 方言写法”也认）。<br />
+              方言名默认取文件名（“西南官话-合并2.xlsx”→“西南官话”）；一个 xlsx 里有多个工作表时，每个工作表算一份，方言名取工作表名。下一步可以改。
             </p>
-            <div class="row">
-              <label class="btn sm"><Icon name="upload" /> 选择文件<input type="file" accept=".xlsx,.csv" hidden @change="pickFile" /></label>
-              <span v-if="file" class="small">{{ file.name }}</span>
+            <div class="row" style="flex-wrap: wrap">
+              <label class="btn sm"><Icon name="upload" /> {{ files.length ? '继续添加' : '选择文件' }}<input type="file" accept=".xlsx,.csv" multiple hidden @change="pickFiles" /></label>
+              <span v-if="files.length" class="small muted">已选 {{ files.length }} 个文件</span>
             </div>
+            <ul v-if="files.length" class="file-list">
+              <li v-for="f in files" :key="f.name"><span>{{ f.name }}</span><a href="#" class="small" @click.prevent="removeFile(f.name)">移除</a></li>
+            </ul>
           </template>
           <template v-else>
-            <div class="stat-row">
-              <div class="stat"><div class="label">条目</div><div class="value">{{ preview.rows }}<small>行</small></div></div>
-              <div class="stat"><div class="label">词项</div><div class="value">{{ preview.concepts }}<small>个</small></div></div>
-              <div class="stat"><div class="label">区县</div><div class="value">{{ preview.counties }}<small>个</small></div></div>
-              <div class="stat"><div class="label">认不出的区县写法</div><div class="value" :class="{ bad: preview.badCounties.length }">{{ preview.badCounties.length }}<small>个</small></div></div>
-            </div>
-            <p v-if="preview.skipped" class="banner warn">有 {{ preview.skipped }} 行方言词为空，已跳过。</p>
-            <p v-if="preview.badCounties.length" class="banner bad">
-              以下区县写法认不出（应为“省-市-区县”），导入时这些区县会被丢掉，可以导入后在表格里改：<br />
-              <span v-for="b in preview.badCounties.slice(0, 30)" :key="b">{{ b }}<br /></span>
-              <span v-if="preview.badCounties.length > 30">…还有 {{ preview.badCounties.length - 30 }} 个</span>
+            <p v-for="e in batchErrs" :key="itemKey(e)" class="banner bad" style="margin: 0 0 8px">
+              {{ e.filename }}{{ e.sheet ? ` · 工作表“${e.sheet}”` : '' }}：{{ e.error }}（不导入）
             </p>
-            <div class="row" style="gap: 16px; margin-bottom: 10px; flex-wrap: wrap">
-              <label class="field" style="margin: 0">方言名<input v-model="importDialect" class="input" maxlength="50" style="width: 160px" /></label>
-              <label class="row small"><input v-model="importMode" type="radio" value="replace" /> 覆盖该方言<span v-if="existsDialect" class="muted">（先删掉“{{ importDialect.trim() }}”现有全部条目）</span></label>
-              <label class="row small"><input v-model="importMode" type="radio" value="append" /> 追加</label>
-            </div>
-            <div class="table-wrap plan">
+            <p v-if="!batch.length" class="banner bad">没有可以导入的表。</p>
+            <div v-else class="table-wrap plan">
               <table class="grid">
-                <thead><tr><th>词项序号</th><th>方言词</th><th>音标</th><th>普通话</th><th>示例备注</th><th>区县</th></tr></thead>
+                <thead><tr><th>文件 / 工作表</th><th style="width: 150px">方言名</th><th>条目</th><th>词项</th><th>区县</th><th>认不出的区县</th><th /></tr></thead>
                 <tbody>
-                  <tr v-for="(x, i) in preview.sample" :key="i">
-                    <td>{{ x.conceptNo ?? '—' }}</td>
-                    <td><b>{{ x.word }}</b></td>
-                    <td class="mono small">{{ x.phonetic }}</td>
-                    <td>{{ x.mandarin }}</td>
-                    <td class="small">{{ x.note }}</td>
-                    <td class="small sample-counties" :title="x.countiesText">{{ x.counties.length }} 个：{{ x.counties.slice(0, 3).map((c) => c.county).join('、') }}{{ x.counties.length > 3 ? '…' : '' }}</td>
-                  </tr>
+                  <template v-for="x in batch" :key="itemKey(x)">
+                    <tr>
+                      <td class="small">{{ x.filename }}<span v-if="x.sheet && x.sheet !== 'csv'" class="muted"> · {{ x.sheet }}</span></td>
+                      <td><input v-model="x.dialect" class="input inline" maxlength="50" :class="{ 'bad-input': !x.dialect.trim() }" /></td>
+                      <td>{{ x.rows }}<span v-if="x.skipped" class="muted small">（跳过空行 {{ x.skipped }}）</span></td>
+                      <td>{{ x.concepts }}</td>
+                      <td>{{ x.counties }}</td>
+                      <td :class="{ bad: x.badCounties.length }" :title="x.badCounties.join('\n')">{{ x.badCounties.length }}</td>
+                      <td class="ops">
+                        <a href="#" class="small" @click.prevent="sampleOf = sampleOf === itemKey(x) ? null : itemKey(x)">{{ sampleOf === itemKey(x) ? '收起' : '样例' }}</a>
+                        <a href="#" class="small" style="margin-left: 8px" @click.prevent="dropItem(x)">不导入</a>
+                      </td>
+                    </tr>
+                    <tr v-if="sampleOf === itemKey(x)" class="sample-row">
+                      <td colspan="7">
+                        <div v-for="(r, i) in x.sample" :key="i" class="small">
+                          {{ r.conceptNo ?? '—' }} · <b>{{ r.word }}</b> {{ r.phonetic }} · 普通话“{{ r.mandarin }}” · {{ r.counties.length }} 个区县：{{ r.counties.slice(0, 3).map((c) => c.county).join('、') }}{{ r.counties.length > 3 ? '…' : '' }}
+                        </div>
+                        <div v-if="x.badCounties.length" class="small bad">认不出（导入时丢掉，可导入后在表格里改）：{{ x.badCounties.slice(0, 20).join('；') }}{{ x.badCounties.length > 20 ? '…' : '' }}</div>
+                      </td>
+                    </tr>
+                  </template>
                 </tbody>
               </table>
             </div>
+            <div v-if="batch.length" class="row" style="gap: 16px; margin-top: 10px; flex-wrap: wrap">
+              <label class="row small"><input v-model="importMode" type="radio" value="replace" /> 覆盖这些方言（先删掉现有条目）</label>
+              <label class="row small"><input v-model="importMode" type="radio" value="append" /> 追加</label>
+            </div>
+            <p v-if="batch.length" class="small muted" style="margin: 6px 0 0">
+              <span v-for="(d, i) in batchDialects" :key="d.dialect">{{ i ? '；' : '' }}<b>{{ d.dialect }}</b> {{ d.rows }} 条<span v-if="importMode === 'replace' && d.exists" class="warn-text">（覆盖现有）</span><span v-else-if="!d.exists">（新方言）</span></span>
+            </p>
           </template>
           <p v-if="importErr" class="banner bad" style="margin: 10px 0 0">{{ importErr }}</p>
         </div>
         <div class="modal-foot">
           <button class="btn" :disabled="importBusy" @click="showImport = false">取消</button>
-          <button v-if="!preview" class="btn primary" :disabled="importBusy || !file" @click="doPreview">{{ importBusy ? '解析中…' : '下一步：预览' }}</button>
+          <button v-if="!batch" class="btn primary" :disabled="importBusy || !files.length" @click="doPreview">{{ importBusy ? '解析中…' : '下一步：预览' }}</button>
           <template v-else>
-            <button class="btn" :disabled="importBusy" @click="preview = null">重新选择</button>
-            <button class="btn primary" :disabled="importBusy || !importDialect.trim()" @click="doCommit">
-              {{ importBusy ? '导入中…' : importMode === 'replace' ? `覆盖导入 ${preview.rows} 条` : `追加 ${preview.rows} 条` }}
+            <button class="btn" :disabled="importBusy" @click="batch = null">重新选择</button>
+            <button class="btn primary" :disabled="importBusy || !batchReady" @click="doCommit">
+              {{ importBusy ? '导入中…' : `${importMode === 'replace' ? '覆盖导入' : '追加'} ${batch.length} 份共 ${batchRows} 条` }}
             </button>
           </template>
+        </div>
+      </div>
+    </div>
+
+    <!-- 导出：选择范围 -->
+    <div v-if="showExport" class="modal-mask" @click.self="!expBusy && (showExport = false)">
+      <div class="modal wide">
+        <div class="modal-head">导出正字表</div>
+        <div class="modal-body">
+          <div class="field-title">导出范围</div>
+          <label class="row small opt"><input v-model="expMode" type="radio" value="filter" /> 当前筛选结果<span class="muted">（{{ filterDesc }}）</span></label>
+          <label class="row small opt" :class="{ muted: !picked.size }"><input v-model="expMode" type="radio" value="picked" :disabled="!picked.size" /> 勾选的 {{ picked.size }} 条<span v-if="!picked.size" class="muted">（先在表格里勾选）</span></label>
+          <label class="row small opt"><input v-model="expMode" type="radio" value="custom" /> 自定义：选方言和区县</label>
+
+          <div v-if="expMode === 'custom'" class="custom-box">
+            <div class="field-title">方言 <a href="#" class="small" @click.prevent="expDialects = expDialects.length === dialects.length ? [] : [...dialects]">{{ expDialects.length === dialects.length ? '全不选' : '全选' }}</a></div>
+            <div class="chips">
+              <label v-for="d in dialects" :key="d" class="chip"><input v-model="expDialects" type="checkbox" :value="d" /> {{ d }}</label>
+            </div>
+            <div class="field-title" style="margin-top: 10px">
+              区县<span class="muted small">（不选 = 全部区县；已选 {{ expCounties.length }} 个）</span>
+              <a v-if="expCounties.length" href="#" class="small" @click.prevent="expCounties = []">清空</a>
+            </div>
+            <input v-model="expCountyQ" class="input" placeholder="搜索省、市、区县" style="width: 220px; margin-bottom: 6px" />
+            <div class="county-pick">
+              <div v-for="[prov, list] in expCountyGroups" :key="prov" class="prov">
+                <a href="#" class="prov-name" @click.prevent="toggleProvince(list)">{{ prov }}</a>
+                <label v-for="c in list" :key="countyKey(c)" class="chip"><input v-model="expCounties" type="checkbox" :value="countyKey(c)" /> {{ c.county }}</label>
+              </div>
+              <div v-if="!expCountyGroups.length" class="small muted">没有匹配的区县</div>
+            </div>
+          </div>
+
+          <template v-if="expHasCounty">
+            <div class="field-title" style="margin-top: 12px">区县列</div>
+            <label class="row small opt"><input v-model="expCountyColumn" type="radio" value="all" /> 保留每条的全部适用区县</label>
+            <label class="row small opt"><input v-model="expCountyColumn" type="radio" value="selected" /> 只写所选区县（给某个区县单独发一份时用）</label>
+          </template>
+          <template v-if="(expCount?.dialects.length ?? 0) > 1">
+            <div class="field-title" style="margin-top: 12px">多个方言</div>
+            <label class="row small opt"><input v-model="expLayout" type="radio" value="sheets" /> 每个方言一个工作表（列与甲方文件一致，可直接批量导回）</label>
+            <label class="row small opt"><input v-model="expLayout" type="radio" value="single" /> 合成一张表，末尾加“方言”列</label>
+          </template>
+
+          <p class="banner" :class="expCount && expCount.rows ? 'ok' : 'warn'" style="margin: 12px 0 0">
+            <template v-if="!expCount">计算中…</template>
+            <template v-else-if="!expCount.rows">所选范围内没有条目</template>
+            <template v-else>将导出 <b>{{ expCount.rows }}</b> 条，{{ expCount.dialects.length }} 个方言：{{ expCount.dialects.join('、') }}</template>
+          </p>
+          <p v-if="expErr" class="banner bad" style="margin: 10px 0 0">{{ expErr }}</p>
+        </div>
+        <div class="modal-foot">
+          <button class="btn" :disabled="expBusy" @click="showExport = false">取消</button>
+          <button class="btn primary" :disabled="expBusy || !expCount?.rows" @click="doExport">{{ expBusy ? '生成中…' : '导出 xlsx' }}</button>
         </div>
       </div>
     </div>
@@ -466,4 +684,20 @@ tr.editing td { vertical-align: top; background: var(--accent-weak); }
 .plan { max-height: 40vh; overflow: auto; }
 .sample-counties { white-space: nowrap; }
 .stat .value.bad { color: var(--red); }
+td.bad, .small.bad { color: var(--red); }
+.chk { width: 32px; text-align: center; }
+tr.picked td { background: var(--accent-weak); }
+.file-list { margin: 8px 0 0; padding-left: 18px; max-height: 30vh; overflow: auto; }
+.file-list li { display: flex; gap: 10px; align-items: center; line-height: 1.9; }
+.bad-input { border-color: var(--red) !important; }
+.sample-row td { background: #fafbfc; }
+.warn-text { color: var(--orange, #c2410c); }
+.field-title { font-weight: 600; font-size: 13px; margin: 0 0 6px; display: flex; gap: 8px; align-items: baseline; }
+.opt { margin: 0 0 6px; gap: 6px; }
+.custom-box { margin: 4px 0 0 22px; padding: 10px 12px; border: 1px solid var(--line, #e5e7eb); border-radius: 8px; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px 12px; }
+.chip { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; white-space: nowrap; }
+.county-pick { max-height: 32vh; overflow: auto; }
+.prov { display: flex; flex-wrap: wrap; gap: 4px 12px; padding: 4px 0; border-bottom: 1px dashed var(--line, #e5e7eb); }
+.prov-name { font-size: 12px; font-weight: 600; min-width: 64px; }
 </style>

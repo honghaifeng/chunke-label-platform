@@ -241,3 +241,114 @@ describe('权限', () => {
     expect(logs.length).toBe(6);
   });
 });
+
+describe('批量导入与按范围导出', () => {
+  const HEAD = ['词项序号', '完整音标', '方言词', '普通话', '示例备注', '区县'];
+
+  async function book(sheets: Record<string, unknown[][]>): Promise<Blob> {
+    const wb = new ExcelJS.Workbook();
+    for (const [name, rows] of Object.entries(sheets)) {
+      const ws = wb.addWorksheet(name);
+      rows.forEach((r) => ws.addRow(r));
+    }
+    return new Blob([await wb.xlsx.writeBuffer()]);
+  }
+  async function previewBatch(files: Array<[Blob, string]>) {
+    const f = new FormData();
+    for (const [b, n] of files) f.append('files', b, n);
+    return admin.post('/api/orthography/import/preview-batch', undefined, { form: f });
+  }
+  async function readXlsx(res: Response) {
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load((await res.arrayBuffer()) as never);
+    return wb;
+  }
+
+  it('多个文件、多工作表一次预览；坏的单独报错；覆盖模式同一方言只删一次；全部在一个事务里', async () => {
+    const a = await xlsx([HEAD, [1, '', '甲一', '一', '', '湖北省-十堰市-竹溪县'], [2, '', '甲二', '二', '', '湖北省-十堰市-竹山县']]);
+    const a2 = await xlsx([HEAD, [3, '', '甲三', '三', '', '湖北省-十堰市-竹溪县']]);
+    const multi = await book({
+      批量乙: [HEAD, [1, '', '乙一', '一', '', '重庆市-重庆市-万州区']],
+      批量丙: [HEAD, [1, '', '丙一', '一', '', '湖北省-十堰市-竹溪县；重庆市-重庆市-万州区']],
+      Sheet3: [['只有', '表头'], ['没有', '必填列']],
+    });
+    const bad = new Blob(['不是 excel']);
+    const pre = await previewBatch([[a, '批量甲-合并.xlsx'], [a2, '批量甲_补充.xlsx'], [multi, '多方言.xlsx'], [bad, '坏文件.xlsx']]);
+    expect(pre.status).toBe(200);
+    const items = pre.body.items as Array<{ token?: string; dialect?: string; rows?: number; sheet: string; filename: string; error?: string }>;
+    expect(items.map((x) => (x.error ? `ERR:${x.filename}:${x.sheet}` : `${x.dialect}:${x.rows}`))).toEqual([
+      '批量甲:2', '批量甲:1', '批量乙:1', '批量丙:1', 'ERR:多方言.xlsx:Sheet3', 'ERR:坏文件.xlsx:',
+    ]);
+    const ok = items.filter((x) => x.token);
+
+    // 先加一条旧数据，覆盖导入时应被删掉
+    await admin.post('/api/orthography', { dialect: '批量甲', word: '旧词', mandarin: '旧', counties: '湖北省-十堰市-竹溪县' });
+    const commit = await admin.post('/api/orthography/import/commit-batch', { mode: 'replace', items: ok.map((x) => ({ token: x.token, dialect: x.dialect })) });
+    expect(commit.status).toBe(200);
+    expect(commit.body).toMatchObject({ mode: 'replace', inserted: 5, removed: 1 });
+    const jia = await admin.get(`/api/orthography?dialect=${encodeURIComponent('批量甲')}`);
+    expect(jia.body.items.map((x: OrthoEntry) => x.word).sort()).toEqual(['甲一', '甲三', '甲二'].sort());
+
+    // 令牌只能用一次；有一份过期则整批不导入
+    const again = await admin.post('/api/orthography/import/commit-batch', { mode: 'append', items: [{ token: ok[0].token, dialect: '批量甲' }] });
+    expect(again.status).toBe(400);
+    const p2 = await previewBatch([[a2, '批量甲.xlsx']]);
+    const mixed = await admin.post('/api/orthography/import/commit-batch', {
+      mode: 'append', items: [{ token: p2.body.items[0].token, dialect: '批量甲' }, { token: 'nope', dialect: '批量甲' }],
+    });
+    expect(mixed.status).toBe(400);
+    expect((await admin.get(`/api/orthography?dialect=${encodeURIComponent('批量甲')}`)).body.total).toBe(3);
+    // 方言名为空报错
+    expect((await admin.post('/api/orthography/import/commit-batch', { mode: 'append', items: [{ token: 'x', dialect: ' ' }] })).status).toBe(400);
+  });
+
+  it('按方言、区县、关键词、勾选导出；区县列可只留所选；多方言分表或合表；分表文件能原样批量导回', async () => {
+    const dry = (body: Record<string, unknown>) => admin.post('/api/orthography/export/prepare', { ...body, dryRun: true });
+    expect((await dry({ dialects: ['批量甲'] })).body.rows).toBe(3);
+    expect((await dry({ dialects: ['批量甲', '批量乙', '批量丙'], counties: ['重庆市|万州区'] })).body).toMatchObject({ rows: 2, dialects: ['批量丙', '批量乙'].sort() });
+    expect((await dry({ dialects: ['批量甲'], counties: ['湖北省|竹溪县'], q: '三' })).body.rows).toBe(1);
+    const jia = (await admin.get(`/api/orthography?dialect=${encodeURIComponent('批量甲')}`)).body.items as OrthoEntry[];
+    expect((await dry({ ids: jia.slice(0, 2).map((x) => x.id) })).body.rows).toBe(2);
+    expect((await admin.post('/api/orthography/export/prepare', { dialects: ['没有的方言'] })).status).toBe(400);
+
+    // 区县列只留所选
+    let p = await admin.post('/api/orthography/export/prepare', { dialects: ['批量丙'], counties: ['重庆市|万州区'], countyColumn: 'selected' });
+    expect(p.status).toBe(200);
+    expect(p.body.filename).toBe('批量丙_万州区_正字表.xlsx');
+    let res = await admin.raw(`/api/orthography/export/download?token=${p.body.token}`);
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-disposition')).toContain(encodeURIComponent('批量丙_万州区_正字表.xlsx'));
+    let wb = await readXlsx(res);
+    expect(wb.worksheets[0].getRow(2).getCell(6).value).toBe('重庆市-重庆市-万州区');
+    // 下载一次后失效
+    expect((await admin.raw(`/api/orthography/export/download?token=${p.body.token}`)).status).toBe(404);
+
+    // 合表：加“方言”列
+    p = await admin.post('/api/orthography/export/prepare', { dialects: ['批量甲', '批量乙'], layout: 'single' });
+    wb = await readXlsx(await admin.raw(`/api/orthography/export/download?token=${p.body.token}`));
+    expect(wb.worksheets.length).toBe(1);
+    expect(wb.worksheets[0].getRow(1).values).toEqual([undefined, ...HEAD, '方言']);
+    expect(wb.worksheets[0].actualRowCount).toBe(5);
+
+    // 分表：每个方言一个工作表，再批量导入时按工作表名识别方言
+    p = await admin.post('/api/orthography/export/prepare', { dialects: ['批量甲', '批量乙', '批量丙'] });
+    expect(p.body.filename).toBe('3个方言_正字表.xlsx');
+    res = await admin.raw(`/api/orthography/export/download?token=${p.body.token}`);
+    const buf = await res.arrayBuffer();
+    wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(buf as never);
+    expect(new Set(wb.worksheets.map((w) => w.name))).toEqual(new Set(['批量甲', '批量乙', '批量丙']));
+    const back = await previewBatch([[new Blob([buf]), '正字表_正字表.xlsx']]);
+    expect(back.body.items.map((x: { dialect: string; rows: number }) => `${x.dialect}:${x.rows}`).sort()).toEqual(['批量丙:1', '批量乙:1', '批量甲:3'].sort());
+  });
+
+  it('权限：审核员不能批量导入和导出', async () => {
+    const reviewer = await account('ortho_batch_qc', 'qc');
+    const f = new FormData();
+    f.append('files', await xlsx([HEAD, [1, '', 'x', 'y', '', '湖北省-十堰市-竹溪县']]), 'a.xlsx');
+    expect((await reviewer.post('/api/orthography/import/preview-batch', undefined, { form: f })).status).toBe(403);
+    expect((await reviewer.post('/api/orthography/import/commit-batch', { mode: 'append', items: [] })).status).toBe(403);
+    expect((await reviewer.post('/api/orthography/export/prepare', { dryRun: true })).status).toBe(403);
+    expect((await reviewer.raw('/api/orthography/export/download?token=x')).status).toBe(403);
+  });
+});

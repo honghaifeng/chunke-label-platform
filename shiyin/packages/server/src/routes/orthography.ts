@@ -2,13 +2,14 @@
  * 正字表：列表/筛选、新增、编辑（审核员可用）；导入、删除、导出（仅管理员）。
  */
 import ExcelJS from 'exceljs';
-import { Router } from 'express';
+import { Router, type Response } from 'express';
+import multer from 'multer';
 import type { AppCtx } from '../app';
 import { audit } from '../audit';
 import { requireReviewer, requireUser } from '../auth/session';
 import type { Queryable } from '../db';
 import { dropData, stageData, takeData } from '../import/staging';
-import { guessColumn, parseTable, TableError } from '../import/table';
+import { guessColumn, parseTable, parseTables, TableError, type Table } from '../import/table';
 import {
   canonProvince, countyKey, countyMatches, formatCounties, ORTHO_COLUMNS, parseCounties, toEntry,
   type OrthoCounty, type OrthoEntry,
@@ -40,6 +41,31 @@ interface ImportRow {
 }
 interface Staged {
   rows: ImportRow[];
+}
+interface SheetResult {
+  rows: ImportRow[];
+  skipped: number;
+  concepts: number;
+  counties: number;
+  bad: string[];
+  headers: string[];
+  mapping: Record<OrthoField, number>;
+}
+
+/** 批量导入一次最多几个文件 */
+const MAX_BATCH_FILES = 30;
+const batchUpload = multer({ storage: multer.memoryStorage(), defParamCharset: 'utf8', limits: { fileSize: 20 * 1024 * 1024, files: MAX_BATCH_FILES } });
+/** Excel 默认工作表名，不能当方言名 */
+const DEFAULT_SHEET = /^(sheet|工作表)\s*\d*$/i;
+
+/** 导出范围：方言、区县（省|区县）、关键词、勾选的条目；区县列是保留全部还是只留所选；多方言分表还是合表 */
+interface ExportScope {
+  dialects: string[];
+  counties: Array<{ province: string; county: string }>;
+  q: string;
+  ids: number[];
+  countyColumn: 'all' | 'selected';
+  layout: 'sheets' | 'single';
 }
 
 export function guessOrthoColumns(headers: string[]): Record<OrthoField, number> {
@@ -246,53 +272,86 @@ export function orthographyRouter(ctx: AppCtx) {
     res.json({ ok: true });
   });
 
+  /** 解析一张表：认列、逐行读取、统计。认不出必填列时返回 error */
+  function readSheet(table: Table): SheetResult | { error: string } {
+    const m = guessOrthoColumns(table.headers);
+    const missing = (Object.keys(ORTHO_FIELDS) as OrthoField[]).filter((k) => ORTHO_FIELDS[k].required && m[k] < 0);
+    if (missing.length) return { error: `没认出“${missing.map((k) => ORTHO_FIELDS[k].label).join('、')}”列，表头应为：${EXPORT_HEAD.join(' | ')}` };
+    const cell = (row: string[], k: OrthoField) => (m[k] >= 0 ? row[m[k]] ?? '' : '');
+    const rows: ImportRow[] = [];
+    const bad = new Set<string>();
+    const concepts = new Set<number>();
+    const counties = new Set<string>();
+    let skipped = 0;
+    for (const row of table.rows) {
+      const word = str(cell(row, 'word'), 100);
+      if (!word) {
+        if (row.some((c) => c !== '')) skipped++;
+        continue;
+      }
+      const pc = parseCounties(cell(row, 'counties'));
+      for (const x of pc.bad) bad.add(x);
+      for (const c of pc.counties) counties.add(countyKey(c));
+      const conceptNo = parseConceptNo(cell(row, 'conceptNo'));
+      if (conceptNo !== null) concepts.add(conceptNo);
+      rows.push({ conceptNo, phonetic: str(cell(row, 'phonetic'), 200), word, mandarin: str(cell(row, 'mandarin'), 100), note: str(cell(row, 'note'), 500), counties: pc.counties });
+    }
+    if (!rows.length) return { error: '表格里没有可导入的行（方言词列都是空的）' };
+    return { rows, skipped, concepts: concepts.size, counties: counties.size, bad: [...bad], headers: table.headers, mapping: m };
+  }
+
+  /** 解析结果暂存并生成预览 */
+  function stagePreview(userId: number, filename: string, sheet: string, dialect: string, d: SheetResult, sampleN: number) {
+    const token = stageData('orthography', userId, { rows: d.rows } satisfies Staged, filename);
+    return {
+      token, filename, sheet, dialect,
+      rows: d.rows.length, skipped: d.skipped, concepts: d.concepts, counties: d.counties, badCounties: d.bad,
+      headers: d.headers, mapping: d.mapping,
+      sample: d.rows.slice(0, sampleN).map((x) => ({ ...x, countiesText: formatCounties(x.counties) })),
+    };
+  }
+
   r.post('/import/preview', requireUser('admin'), tableUpload.single('file'), async (req, res) => {
     if (!req.file) return res.status(400).json({ error: '请选择文件' });
     try {
       const table = await parseTable(new Uint8Array(req.file.buffer), req.file.originalname);
-      const m = guessOrthoColumns(table.headers);
-      const missing = (Object.keys(ORTHO_FIELDS) as OrthoField[]).filter((k) => ORTHO_FIELDS[k].required && m[k] < 0);
-      if (missing.length) {
-        return res.status(400).json({ error: `没认出“${missing.map((k) => ORTHO_FIELDS[k].label).join('、')}”列，表头应为：${EXPORT_HEAD.join(' | ')}` });
-      }
-      const cell = (row: string[], k: OrthoField) => (m[k] >= 0 ? row[m[k]] ?? '' : '');
-      const rows: ImportRow[] = [];
-      const bad = new Set<string>();
-      const concepts = new Set<number>();
-      const counties = new Set<string>();
-      let skipped = 0;
-      for (const row of table.rows) {
-        const word = str(cell(row, 'word'), 100);
-        if (!word) {
-          if (row.some((c) => c !== '')) skipped++;
-          continue;
-        }
-        const pc = parseCounties(cell(row, 'counties'));
-        for (const x of pc.bad) bad.add(x);
-        for (const c of pc.counties) counties.add(countyKey(c));
-        const conceptNo = parseConceptNo(cell(row, 'conceptNo'));
-        if (conceptNo !== null) concepts.add(conceptNo);
-        rows.push({ conceptNo, phonetic: str(cell(row, 'phonetic'), 200), word, mandarin: str(cell(row, 'mandarin'), 100), note: str(cell(row, 'note'), 500), counties: pc.counties });
-      }
-      if (!rows.length) return res.status(400).json({ error: '表格里没有可导入的行（方言词列都是空的）' });
-      const token = stageData('orthography', req.user!.id, { rows } satisfies Staged, req.file.originalname);
-      res.json({
-        token,
-        filename: req.file.originalname,
-        dialect: dialectFromFilename(req.file.originalname),
-        rows: rows.length,
-        skipped,
-        concepts: concepts.size,
-        counties: counties.size,
-        badCounties: [...bad],
-        headers: table.headers,
-        mapping: m,
-        sample: rows.slice(0, 8).map((x) => ({ ...x, countiesText: formatCounties(x.counties) })),
-      });
+      const d = readSheet(table);
+      if ('error' in d) return res.status(400).json({ error: d.error });
+      res.json(stagePreview(req.user!.id, req.file.originalname, table.sheetName, dialectFromFilename(req.file.originalname), d, 8));
     } catch (err) {
       if (err instanceof TableError) return res.status(400).json({ error: err.message });
       throw err;
     }
+  });
+
+  /**
+   * 批量导入预览：一次选多个文件；xlsx 里每个有数据的工作表各算一份。
+   * 方言名：一个文件有多个工作表时取工作表名（“Sheet1”这类默认名除外），否则取文件名。
+   * 某个文件或工作表解析失败不影响其他的，失败的那份带 error 返回。
+   */
+  r.post('/import/preview-batch', requireUser('admin'), batchUpload.array('files', MAX_BATCH_FILES), async (req, res) => {
+    const files = (req.files ?? []) as Express.Multer.File[];
+    if (!files.length) return res.status(400).json({ error: '请选择文件' });
+    const items: unknown[] = [];
+    for (const f of files) {
+      const filename = f.originalname;
+      try {
+        const tables = await parseTables(new Uint8Array(f.buffer), filename);
+        for (const t of tables) {
+          const d = readSheet(t);
+          if ('error' in d) {
+            items.push({ filename, sheet: t.sheetName, error: d.error });
+            continue;
+          }
+          const dialect = tables.length > 1 && !DEFAULT_SHEET.test(t.sheetName.trim()) ? t.sheetName.trim().slice(0, 50) : dialectFromFilename(filename);
+          items.push(stagePreview(req.user!.id, filename, t.sheetName, dialect, d, 3));
+        }
+      } catch (err) {
+        if (err instanceof TableError) items.push({ filename, sheet: '', error: err.message });
+        else throw err;
+      }
+    }
+    res.json({ items });
   });
 
   r.post('/import/commit', requireUser('admin'), async (req, res) => {
@@ -315,21 +374,150 @@ export function orthographyRouter(ctx: AppCtx) {
     res.json({ dialect, mode, inserted: rows.length, removed });
   });
 
+  /**
+   * 批量导入提交：{ items: [{ token, dialect }], mode }，全部在一个事务里，要么都导入、要么都不导入。
+   * 覆盖模式下同一个方言只删一次（几份表是同一方言时，后一份不会把前一份刚导入的删掉）。
+   */
+  r.post('/import/commit-batch', requireUser('admin'), async (req, res) => {
+    const mode = req.body?.mode;
+    if (mode !== 'replace' && mode !== 'append') return res.status(400).json({ error: '请选择导入方式（覆盖该方言 / 追加）' });
+    const raw = Array.isArray(req.body?.items) ? (req.body.items as Array<Record<string, unknown>>) : [];
+    if (!raw.length) return res.status(400).json({ error: '没有要导入的表' });
+    const jobs: Array<{ token: string; dialect: string; filename: string; rows: ImportRow[] }> = [];
+    for (const it of raw) {
+      const dialect = str(it?.dialect, 50);
+      if (!dialect) return res.status(400).json({ error: '每份表都要填写方言名' });
+      const token = String(it?.token ?? '');
+      const s = takeData<Staged>(token, 'orthography', req.user!.id);
+      if (!s) return res.status(400).json({ error: '导入已过期，请重新上传' });
+      if (jobs.some((j) => j.token === token)) continue;
+      jobs.push({ token, dialect, filename: s.filename, rows: s.data.rows });
+    }
+    const removedBy = await ctx.db.tx(async (q) => {
+      const removed = new Map<string, number>();
+      if (mode === 'replace') {
+        for (const d of new Set(jobs.map((j) => j.dialect))) removed.set(d, (await q.query('delete from sy_orthography where dialect = $1', [d])).rowCount);
+      }
+      for (const j of jobs) await insertRows(q, j.dialect, j.rows, req.user!.id);
+      return removed;
+    });
+    for (const j of jobs) dropData(j.token);
+    const dialects = [...new Set(jobs.map((j) => j.dialect))].map((d) => ({
+      dialect: d,
+      inserted: jobs.filter((j) => j.dialect === d).reduce((s, j) => s + j.rows.length, 0),
+      removed: removedBy.get(d) ?? 0,
+    }));
+    const inserted = dialects.reduce((s, d) => s + d.inserted, 0);
+    const removed = dialects.reduce((s, d) => s + d.removed, 0);
+    await audit(ctx.db, req.user!.id, 'orthography_import', dialects.map((d) => d.dialect).join(','), {
+      mode, inserted, removed, files: jobs.map((j) => ({ file: j.filename, dialect: j.dialect, rows: j.rows.length })),
+    });
+    res.json({ mode, inserted, removed, dialects });
+  });
+
+  /** 按范围挑出要导出的条目；countyColumn = 'selected' 时区县列只保留所选区县 */
+  async function exportRows(scope: ExportScope): Promise<OrthoEntry[]> {
+    let list = await query('', scope.q);
+    if (scope.dialects.length) list = list.filter((e) => scope.dialects.includes(e.dialect));
+    if (scope.ids.length) {
+      const ids = new Set(scope.ids);
+      list = list.filter((e) => ids.has(e.id));
+    }
+    if (scope.counties.length) {
+      const out: OrthoEntry[] = [];
+      for (const e of list) {
+        const hit = e.counties.filter((c) => scope.counties.some((s) => countyMatches(c, s.province, s.county)));
+        if (hit.length) out.push(scope.countyColumn === 'selected' ? { ...e, counties: hit } : e);
+      }
+      list = out;
+    }
+    return list;
+  }
+
+  function readScope(b: Record<string, unknown> | undefined): ExportScope {
+    const arr = (v: unknown) => (Array.isArray(v) ? v : []);
+    return {
+      dialects: [...new Set(arr(b?.dialects).map((d) => str(d, 50)).filter(Boolean))],
+      // 区县用“省|区县”传（与 /counties 返回的一致）
+      counties: arr(b?.counties)
+        .map((k) => String(k ?? '').split('|'))
+        .filter((p) => p.length === 2 && p[0] && p[1])
+        .map(([province, county]) => ({ province, county })),
+      q: str(b?.q, 100),
+      ids: arr(b?.ids).map(Number).filter(Number.isInteger),
+      countyColumn: b?.countyColumn === 'selected' ? 'selected' : 'all',
+      layout: b?.layout === 'single' ? 'single' : 'sheets',
+    };
+  }
+
+  /** 生成 xlsx：多个方言时默认每个方言一个工作表（再导入时按工作表名识别方言）；layout = single 时合成一张表并加“方言”列 */
+  async function buildXlsx(list: OrthoEntry[], layout: 'sheets' | 'single'): Promise<Buffer> {
+    const wb = new ExcelJS.Workbook();
+    const sheetName = (s: string) => s.replace(/[\\/?*[\]:]/g, '').slice(0, 31) || '正字表';
+    const addSheet = (name: string, rows: OrthoEntry[], withDialect: boolean) => {
+      const ws = wb.addWorksheet(sheetName(name));
+      ws.addRow(withDialect ? [...EXPORT_HEAD, '方言'] : EXPORT_HEAD).font = { bold: true };
+      for (const e of rows) {
+        const row: Array<string | number> = [e.conceptNo ?? '', e.phonetic, e.word, e.mandarin, e.note, formatCounties(e.counties)];
+        if (withDialect) row.push(e.dialect);
+        ws.addRow(row);
+      }
+      ws.columns.forEach((col, i) => { col.width = [10, 16, 12, 12, 20, 60, 12][i] ?? 12; });
+      ws.views = [{ state: 'frozen', ySplit: 1 }];
+    };
+    const dialects = [...new Set(list.map((e) => e.dialect))];
+    if (layout === 'single' && dialects.length > 1) addSheet('正字表', list, true);
+    else if (!dialects.length) addSheet('正字表', [], false);
+    else for (const d of dialects) addSheet(d, list.filter((e) => e.dialect === d), false);
+    return Buffer.from(await wb.xlsx.writeBuffer());
+  }
+
+  /** 按方言导出全部（旧接口，保留） */
   r.get('/export', requireUser('admin'), async (req, res) => {
     const dialect = str(req.query.dialect, 50);
     const list = await query(dialect, '');
-    const wb = new ExcelJS.Workbook();
-    const ws = wb.addWorksheet((dialect || '正字表').replace(/[\\/?*[\]:]/g, '').slice(0, 31) || '正字表');
-    ws.addRow(EXPORT_HEAD).font = { bold: true };
-    for (const e of list) ws.addRow([e.conceptNo ?? '', e.phonetic, e.word, e.mandarin, e.note, formatCounties(e.counties)]);
-    ws.columns.forEach((col, i) => { col.width = [10, 16, 12, 12, 20, 60][i] ?? 12; });
-    ws.views = [{ state: 'frozen', ySplit: 1 }];
-    const name = `${dialect || '正字表'}_正字表.xlsx`;
     await audit(ctx.db, req.user!.id, 'orthography_export', dialect, { rows: list.length });
-    res.setHeader('content-type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    res.setHeader('content-disposition', `attachment; filename="orthography.xlsx"; filename*=UTF-8''${encodeURIComponent(name)}`);
-    res.end(Buffer.from(await wb.xlsx.writeBuffer()));
+    sendXlsx(res, `${dialect || '正字表'}_正字表.xlsx`, await buildXlsx(list, 'sheets'));
+  });
+
+  /**
+   * 按范围导出，两步：
+   *   POST /export/prepare { dialects, counties, q, ids, countyColumn, layout, dryRun }
+   *     dryRun = true 只返回条数（导出弹窗里实时显示）；否则生成文件暂存，返回 token
+   *   GET /export/download?token=  下载（10 分钟内有效，只能本人下载一次）
+   */
+  r.post('/export/prepare', requireUser('admin'), async (req, res) => {
+    const scope = readScope(req.body);
+    const list = await exportRows(scope);
+    const dialects = [...new Set(list.map((e) => e.dialect))];
+    if (req.body?.dryRun === true) return res.json({ rows: list.length, dialects });
+    if (!list.length) return res.status(400).json({ error: '所选范围内没有条目' });
+    const parts = [dialects.length === 1 ? dialects[0] : `${dialects.length}个方言`];
+    if (scope.counties.length === 1) parts.push(scope.counties[0].county);
+    else if (scope.counties.length > 1) parts.push(`${scope.counties.length}个区县`);
+    if (scope.ids.length) parts.push(`勾选${list.length}条`);
+    const filename = `${parts.join('_')}_正字表.xlsx`;
+    const token = stageData('orthography-export', req.user!.id, await buildXlsx(list, scope.layout), filename);
+    await audit(ctx.db, req.user!.id, 'orthography_export', dialects.join(','), {
+      rows: list.length, counties: scope.counties.length || undefined, q: scope.q || undefined, ids: scope.ids.length || undefined,
+      countyColumn: scope.countyColumn, layout: scope.layout,
+    });
+    res.json({ token, rows: list.length, dialects, filename });
+  });
+
+  r.get('/export/download', requireUser('admin'), (req, res) => {
+    const token = String(req.query.token ?? '');
+    const s = takeData<Buffer>(token, 'orthography-export', req.user!.id);
+    if (!s) return res.status(404).json({ error: '下载链接已过期，请重新导出' });
+    dropData(token);
+    sendXlsx(res, s.filename, s.data);
   });
 
   return r;
+}
+
+function sendXlsx(res: Response, name: string, buf: Buffer) {
+  res.setHeader('content-type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  res.setHeader('content-disposition', `attachment; filename="orthography.xlsx"; filename*=UTF-8''${encodeURIComponent(name)}`);
+  res.end(buf);
 }
