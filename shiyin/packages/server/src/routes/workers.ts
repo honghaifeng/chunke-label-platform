@@ -10,6 +10,7 @@ import { requireUser } from '../auth/session';
 import { expireOverdue } from '../packageLife';
 import { CURRENT } from './batches';
 import { intParams } from '../params';
+import { cappedInRange } from '../workerQuota';
 
 export function workersRouter(ctx: AppCtx) {
   const r = Router();
@@ -34,7 +35,11 @@ export function workersRouter(ctx: AppCtx) {
               (select count(*) from sy_packages p where p.claimed_by = u.id and p.status = 'submitted') as "reviewPackages",
               (select count(*) from sy_packages p where p.claimed_by = u.id and p.status = 'approved') as "approvedPackages",
               (select count(*) from sy_package_claims pc where pc.user_id = u.id and pc.outcome = 'expired') as "expiredPackages",
-              st.last_at as "lastRecordedAt"
+              st.last_at as "lastRecordedAt",
+              -- 正式批次有效发声：已提交待审 + 已通过（账号上限按这个算）
+              (select coalesce(sum(c.voice_sec), 0) from sy_recordings c join sy_packages p on p.id = c.package_id join sy_batches b on b.id = p.batch_id
+                where c.recorder_id = u.id and c.status in ${CURRENT} and b.phase = '正式') as "formalUsedSec",
+              $2 as "formalCapSec"
          from sy_users u
          left join sy_organizations o on o.id = u.org_id
          left join (
@@ -49,7 +54,7 @@ export function workersRouter(ctx: AppCtx) {
          ) st on st.recorder_id = u.id
         where u.role = 'recorder' and ($1 is null or u.org_id = $1)
         order by o.name nulls last, coalesce(st.settled_sec, 0) desc, u.id`,
-      [orgId],
+      [orgId, ctx.config.maxWorkerFormalSec],
     );
     res.json(rows.rows);
   });
@@ -131,7 +136,12 @@ export function workersRouter(ctx: AppCtx) {
                 where c.recorder_id = u.id and c.status = 'pending_review' and p.status = 'submitted') as review,
               (select coalesce(sum(c.duration_sec), 0) from sy_recordings c join sy_packages p on p.id = c.package_id
                 where c.recorder_id = u.id and c.status = 'pending_review' and p.status = 'claimed') as recording,
-              (select count(*) from sy_package_claims pc where pc.user_id = u.id and pc.outcome = 'expired') as expired
+              (select count(*) from sy_package_claims pc where pc.user_id = u.id and pc.outcome = 'expired') as expired,
+              -- 正式批次已通过的有效发声：区间开始前累计、到区间末尾累计（账号上限按审核通过先后封顶）
+              (select coalesce(sum(c.voice_sec), 0) from sy_recordings c join sy_packages p on p.id = c.package_id join sy_batches b on b.id = p.batch_id
+                where c.recorder_id = u.id and c.status = 'approved' and p.status = 'approved' and b.phase = '正式' and $1 is not null and p.reviewed_at < $1) as formal_before,
+              (select coalesce(sum(c.voice_sec), 0) from sy_recordings c join sy_packages p on p.id = c.package_id join sy_batches b on b.id = p.batch_id
+                where c.recorder_id = u.id and c.status = 'approved' and p.status = 'approved' and b.phase = '正式' and ($2 is null or p.reviewed_at < $2)) as formal_until
          from sy_users u
          left join sy_organizations o on o.id = u.org_id
          left join (
@@ -169,22 +179,25 @@ export function workersRouter(ctx: AppCtx) {
     const wb = new ExcelJS.Workbook();
     const ws = wb.addWorksheet('结算汇总');
     ws.addRow([`兼职时长结算表 · ${scope} · ${range}`]).font = { bold: true, size: 13 };
-    ws.addRow([`导出时间 ${bj(new Date())}（北京时间）。实际时长＝审核通过的录音的音频文件时长之和；待审核、录制中为导出时的情况，不计入实际时长。`]);
+    ws.addRow([`导出时间 ${bj(new Date())}（北京时间）。实际时长＝审核通过的录音的音频文件时长之和；待审核、录制中为导出时的情况，不计入实际时长。正式批次每个账号有效发声累计最多 ${ctx.config.maxWorkerFormalSec / 3600} 小时，超出部分不计入结算（按审核通过先后累计）。`]);
     ws.addRow([]);
     const head = ['姓名', '手机号', '组织', '省', '市', '区县', '实际时长（小时）', '实际时长（分钟）', '其中有效发声（小时）',
+      '正式有效发声（小时）', `计入结算（小时，账号上限 ${ctx.config.maxWorkerFormalSec / 3600} 小时）`,
       '通过任务包数', '通过录音条数', '其中强制提交', '待审核（小时）', '录制中（小时）', '超时次数', '账号状态'];
     const hr = ws.addRow(head);
     hr.font = { bold: true };
     hr.eachCell((c) => { c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFEFF3F8' } }; });
-    const t = { sec: 0, voice: 0, packs: 0, n: 0, forced: 0, review: 0, recording: 0, expired: 0 };
+    const t = { sec: 0, voice: 0, formal: 0, counted: 0, packs: 0, n: 0, forced: 0, review: 0, recording: 0, expired: 0 };
     for (const w of people.rows) {
-      ws.addRow([w.name, w.phone, w.org ?? '未分组', w.prov ?? '', w.city ?? '', w.county ?? '', h(w.sec), m(w.sec), h(w.voice),
+      w.formal = Math.max(0, w.formal_until - w.formal_before);
+      w.counted = cappedInRange(w.formal_before, w.formal_until, ctx.config.maxWorkerFormalSec);
+      ws.addRow([w.name, w.phone, w.org ?? '未分组', w.prov ?? '', w.city ?? '', w.county ?? '', h(w.sec), m(w.sec), h(w.voice), h(w.formal), h(w.counted),
         w.packs, w.n, w.forced, h(w.review), h(w.recording), w.expired, w.active ? '正常' : '已停用']);
       for (const k of Object.keys(t) as (keyof typeof t)[]) t[k] += Number(w[k]) || 0;
     }
-    const tr = ws.addRow([`合计 ${people.rows.length} 人`, '', '', '', '', '', h(t.sec), m(t.sec), h(t.voice), t.packs, t.n, t.forced, h(t.review), h(t.recording), t.expired, '']);
+    const tr = ws.addRow([`合计 ${people.rows.length} 人`, '', '', '', '', '', h(t.sec), m(t.sec), h(t.voice), h(t.formal), h(t.counted), t.packs, t.n, t.forced, h(t.review), h(t.recording), t.expired, '']);
     tr.font = { bold: true };
-    ws.columns.forEach((col, i) => { col.width = [10, 14, 14, 10, 10, 10, 16, 16, 18, 12, 12, 12, 14, 14, 10, 10][i] ?? 12; });
+    ws.columns.forEach((col, i) => { col.width = [10, 14, 14, 10, 10, 10, 16, 16, 18, 18, 26, 12, 12, 12, 14, 14, 10, 10][i] ?? 12; });
     ws.getColumn(2).numFmt = '@';
     ws.views = [{ state: 'frozen', ySplit: 4 }];
 

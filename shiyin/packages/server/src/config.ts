@@ -30,6 +30,10 @@ export interface Config {
   labelUrl: string;
   /** 推到标注平台时，项目负责人用平台的哪个账号（平台 users.username） */
   labelOwner: string;
+  /** 导出的 zip 保留几天，到期自动删除（导出记录保留，需要时重新导出） */
+  exportKeepDays: number;
+  /** 每个兼职账号在正式批次里最多计多少秒有效发声时长（默认 2 小时）；领包时参考时长会超出就不让领 */
+  maxWorkerFormalSec: number;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
@@ -52,6 +56,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     skipAudioDedup: env.SKIP_AUDIO_DEDUP === '1' && !production,
     labelUrl: (env.LABEL_URL ?? 'https://mark.tmpchunke.com').trim().replace(/\/+$/, ''),
     labelOwner: (env.LABEL_OWNER ?? 'admin').trim(),
+    exportKeepDays: Math.max(0.01, Number(env.EXPORT_KEEP_DAYS ?? 7) || 7),
+    maxWorkerFormalSec: Math.max(60, Number(env.MAX_WORKER_FORMAL_HOURS ?? 2) * 3600 || 7200),
   };
 }
 

@@ -13,6 +13,7 @@ import { CURRENT } from './batches';
 import { expireOverdue, reopenPackage } from '../packageLife';
 import { intParams } from '../params';
 import { nextSpeakerCode } from '../speakerCode';
+import { fmtDuration, formalQuota } from '../workerQuota';
 
 interface Home {
   home_province: string | null;
@@ -55,6 +56,7 @@ const PKG_COLS = `p.id, p.seq, p.name, p.size, p.status, p.claimed_at as "claime
   p.deadline_at as "deadlineAt", p.reviewed_at as "reviewedAt", p.review_note as "reviewNote", p.returned_count as "returnedCount",
   b.id as "batchId", b.name as "batchName", b.phase, g.id as "regionId", g.province, g.city, g.county, g.dialect,
   (select count(*) from sy_sentences s where s.package_id = p.id and s.status = 'done') as recorded,
+  (select coalesce(sum(s.ref_duration_sec), 0) from sy_sentences s where s.package_id = p.id) as "refSec",
   (select coalesce(sum(c.duration_sec), 0) from sy_recordings c where c.package_id = p.id and c.status in ${CURRENT}) as "durationSec"`;
 
 export function workerRouter(ctx: AppCtx) {
@@ -79,7 +81,8 @@ export function workerRouter(ctx: AppCtx) {
          from sy_recordings c left join sy_packages p on p.id = c.package_id
         where c.recorder_id = $1 and c.status in ${CURRENT}`, [req.user!.id],
     )).rows[0];
-    res.json({ ...u, stats, geoEnabled: !!ctx.config.amapKey });
+    const quota = await formalQuota(ctx.db, req.user!.id, ctx.config.maxWorkerFormalSec);
+    res.json({ ...u, stats, quota, geoEnabled: !!ctx.config.amapKey });
   });
 
   /** 修改家乡（会改变能领的任务包）。已有进行中的任务包时不能改 */
@@ -124,6 +127,7 @@ export function workerRouter(ctx: AppCtx) {
       matched: regionIds.length > 0,
       maxActive: ctx.config.maxActivePackages,
       packageHours: ctx.config.packageHours,
+      quota: await formalQuota(ctx.db, req.user!.id, ctx.config.maxWorkerFormalSec),
       mine: mine.rows,
       lost: lost.rows,
       available: available.rows,
@@ -139,6 +143,20 @@ export function workerRouter(ctx: AppCtx) {
     const result = await ctx.db.tx(async (q) => {
       const active = (await q.query<{ n: number }>(`select count(*) as n from sy_packages where claimed_by = $1 and status = 'claimed'`, [req.user!.id])).rows[0].n;
       if (active >= ctx.config.maxActivePackages) return { error: `你还有 ${active} 个任务包没提交，先录完提交再领新的`, status: 409 as const };
+      // 正式时长上限：这个包的参考时长加上已用、在录的会超过上限就不让领
+      const target = (await q.query<{ phase: string; ref: number }>(
+        `select b.phase, (select coalesce(sum(s.ref_duration_sec), 0) from sy_sentences s where s.package_id = p.id) as ref
+           from sy_packages p join sy_batches b on b.id = p.batch_id where p.id = $1`, [id],
+      )).rows[0];
+      if (target?.phase === '正式') {
+        const qt = await formalQuota(q, req.user!.id, ctx.config.maxWorkerFormalSec);
+        if (qt.usedSec + qt.reservedSec + Number(target.ref) > qt.capSec) {
+          return {
+            error: `每个账号正式录音最多 ${fmtDuration(qt.capSec)}，你还剩 ${fmtDuration(qt.remainingSec)}，这个包参考时长约 ${fmtDuration(Number(target.ref))}，超出了，不能领`,
+            status: 409 as const,
+          };
+        }
+      }
       const pkg = (await q.query<{ region_id: number }>(
         `update sy_packages as p set status = 'claimed', claimed_by = $2, claimed_at = now(), deadline_at = ts_add(now(), $4 * 3600),
                 review_note = null, returned_count = 0

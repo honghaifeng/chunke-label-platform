@@ -11,13 +11,15 @@ import QueueNotices from '../../components/QueueNotices.vue';
 
 interface Pkg {
   id: number; seq: number; name: string | null; size: number; status: 'open' | 'claimed' | 'submitted' | 'approved'; batchName: string; phase: string;
-  province: string; city: string; county: string; dialect: string; recorded: number; durationSec: number;
+  province: string; city: string; county: string; dialect: string; recorded: number; durationSec: number; refSec: number;
   claimedAt: string | null; deadlineAt: string | null; reviewedAt: string | null; reviewNote: string | null; returnedCount: number;
 }
 interface Lost { id: number; outcome: string; endedAt: string; seq: number; batchName: string; county: string }
 interface Stats { recordings: number; settledSec: number; reviewSec: number; activeSec: number; forced: number; approvedPackages: number }
 interface Me { displayName: string; orgName: string | null; homeProvince: string; homeCity: string; homeCounty: string; stats: Stats }
-interface Data { matched: boolean; maxActive: number; packageHours: number; mine: Pkg[]; available: Pkg[]; lost: Lost[] }
+/** 正式录音额度：每个账号正式批次有效发声最多 capSec（默认 2 小时） */
+interface Quota { capSec: number; usedSec: number; reservedSec: number; remainingSec: number }
+interface Data { matched: boolean; maxActive: number; packageHours: number; mine: Pkg[]; available: Pkg[]; lost: Lost[]; quota: Quota }
 
 const router = useRouter();
 const now = useNow();
@@ -28,6 +30,8 @@ const claiming = ref<number | null>(null);
 
 const active = computed(() => data.value?.mine.filter((p) => p.status === 'claimed') ?? []);
 const history = computed(() => data.value?.mine.filter((p) => p.status === 'submitted' || p.status === 'approved') ?? []);
+/** 正式包的参考时长超过剩余额度：不能领 */
+const overQuota = (p: Pkg) => p.phase === '正式' && !!data.value && p.refSec > data.value.quota.remainingSec;
 const full = computed(() => active.value.length >= (data.value?.maxActive ?? 1));
 /** 可领的包很多时先显示前几个（都是同一区县的句子，抢哪个都一样），需要再展开 */
 const SHOW = 5;
@@ -96,6 +100,7 @@ const place = (p: { city?: string; province?: string; county: string }) => `${p.
       <div class="nums">
         <div><span class="v ok">{{ fmtHours(me.stats.settledSec) }}</span><span class="l">实际时长</span></div>
         <div><span class="v">{{ fmtHours(me.stats.reviewSec) }}</span><span class="l">待审核</span></div>
+        <div v-if="data" title="正式录音每个账号最多这么多（按有效发声算，已提交和已通过的都算；超出部分不计时长）"><span class="v" :class="{ bad: data.quota.remainingSec < 60 }">{{ fmtHours(data.quota.remainingSec) }}</span><span class="l">正式额度剩余</span></div>
       </div>
     </div>
 
@@ -117,7 +122,8 @@ const place = (p: { city?: string; province?: string; county: string }) => `${p.
           <span class="small">{{ p.recorded }}/{{ p.size }}</span>
         </div>
         <div class="row between" style="margin-top: 8px">
-          <span class="small" :class="leftUrgent(p.deadlineAt, now) ? 'bad' : 'muted'"><Icon name="clock" :size="13" /> 剩 {{ fmtLeft(p.deadlineAt, now) }}</span>
+          <span v-if="!p.deadlineAt" class="small warn"><Icon name="clock" :size="13" /> 退回重录，不限时</span>
+          <span v-else class="small" :class="leftUrgent(p.deadlineAt, now) ? 'bad' : 'muted'"><Icon name="clock" :size="13" /> 剩 {{ fmtLeft(p.deadlineAt, now) }}</span>
           <span class="go">继续录音 <Icon name="chevron" /></span>
         </div>
       </RouterLink>
@@ -133,9 +139,10 @@ const place = (p: { city?: string; province?: string; county: string }) => `${p.
       <p class="muted small">共 {{ data.available.length }} 个，领哪个都可以。领取后需在 {{ fmtLimit(data.packageHours) }}内录完提交。</p>
       <div v-for="p in availableShown" :key="p.id" class="card pkg">
         <div class="row between"><b>{{ place(p) }} · {{ pkgName(p) }}</b><span class="tag">{{ p.size }} 句</span></div>
-        <div class="muted small">{{ p.batchName }} · {{ p.dialect }} · {{ p.phase }}</div>
-        <button class="btn primary block" style="margin-top: 10px" :disabled="claiming !== null || full" @click="claim(p)">
-          {{ claiming === p.id ? '抢单中…' : '抢单' }}
+        <div class="muted small">{{ p.batchName }} · {{ p.dialect }} · {{ p.phase }}<template v-if="p.refSec"> · 参考时长约 {{ fmtHours(p.refSec) }}</template></div>
+        <p v-if="overQuota(p)" class="note small">正式录音每个账号最多 {{ fmtHours(data.quota.capSec) }}，你还剩 {{ fmtHours(data.quota.remainingSec) }}，这个包放不下，不能领。</p>
+        <button class="btn primary block" style="margin-top: 10px" :disabled="claiming !== null || full || overQuota(p)" @click="claim(p)">
+          {{ claiming === p.id ? '抢单中…' : overQuota(p) ? '超出剩余额度' : '抢单' }}
         </button>
       </div>
       <button v-if="data.available.length > SHOW" class="btn block more" @click="showAll = !showAll">

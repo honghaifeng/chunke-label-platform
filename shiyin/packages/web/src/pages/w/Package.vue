@@ -326,7 +326,8 @@ onBeforeUnmount(() => document.removeEventListener('visibilitychange', onVisible
         </div>
         <div class="row between small" style="margin-top: 4px">
           <span class="muted">{{ pkg.batchName }}</span>
-          <span v-if="pkg.status === 'claimed'" :class="leftUrgent(pkg.deadlineAt, now) ? 'bad' : 'muted'">剩 {{ fmtLeft(pkg.deadlineAt, now) }}，超时自动释放</span>
+          <span v-if="pkg.status === 'claimed' && !pkg.deadlineAt" class="warn">审核退回，只需重录标出的句子，不限时</span>
+          <span v-else-if="pkg.status === 'claimed'" :class="leftUrgent(pkg.deadlineAt, now) ? 'bad' : 'muted'">剩 {{ fmtLeft(pkg.deadlineAt, now) }}，超时自动释放</span>
         </div>
         <p v-if="pkg.reviewNote" class="note small">审核退回：{{ pkg.reviewNote }}</p>
         <div class="progress" style="margin: 8px 0"><div :style="{ width: `${((counts.done + counts.pending) / Math.max(1, items.length)) * 100}%` }" /></div>

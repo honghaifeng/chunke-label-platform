@@ -79,7 +79,7 @@ export interface BatchExportOptions {
   supplier: string;
   /** 一级目录：试录 / 正式（默认取批次的阶段） */
   phase: '试录' | '正式';
-  /** 日期分区 ds_YYYYMMDD（默认北京时间今天） */
+  /** 日期分区 ds_YYYYMMDD，第 N 次返修提交写 ds_YYYYMMDD_N（默认北京时间今天） */
   dsDate: string;
   /** speaker_id 写大写 SPK001；默认 false，与样例和文件名一致写 spk001 */
   speakerIdUpper: boolean;
@@ -87,7 +87,18 @@ export interface BatchExportOptions {
   metaSuffix: string;
   /** 附带其它文件（拾音明细.csv、发音人信息.xlsx） */
   attachments: boolean;
+  /** 只导出这些区县（空 = 全部）。甲方验收按区县判定，合格的区县单独打包先交 */
+  regionIds: number[];
 }
+
+/** 日期分区：ds_20261015；第 N 次返修提交 ds_20261015_N（甲方命名规范） */
+export const DS_RE = /^\d{8}(_[1-9]\d{0,2})?$/;
+
+/** 区县 id 列表：数组或逗号分隔的字符串 */
+const parseIds = (v: unknown): number[] => {
+  const list = Array.isArray(v) ? v : typeof v === 'string' ? v.split(',') : [];
+  return [...new Set(list.map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+};
 
 /** 北京时间今天 YYYYMMDD */
 export const todayBeijing = (now = new Date()) => new Date(now.getTime() + 8 * 3600_000).toISOString().slice(0, 10).replace(/-/g, '');
@@ -106,7 +117,7 @@ export function normalizeBatchOptions(b: Record<string, unknown> | undefined, ba
   const phase = String(b?.phase ?? '').trim() || (batchPhase === '正式' ? '正式' : '试录');
   if (phase !== '试录' && phase !== '正式') return { error: '阶段只能是“试录”或“正式”' };
   const dsDate = String(b?.dsDate ?? '').trim() || todayBeijing(now);
-  if (!/^\d{8}$/.test(dsDate)) return { error: '日期分区格式为 YYYYMMDD' };
+  if (!DS_RE.test(dsDate)) return { error: '日期分区格式为 YYYYMMDD，返修提交写 YYYYMMDD_N（如 20261015_1）' };
   const metaSuffix = String(b?.metaSuffix ?? '').trim();
   if (!/^[_a-z0-9]{0,20}$/.test(metaSuffix)) return { error: 'metadata 后缀只能是小写字母、数字和下划线，如 _train' };
   const timing = b?.timing === undefined || b?.timing === '' ? 'file' : b.timing;
@@ -124,6 +135,7 @@ export function normalizeBatchOptions(b: Record<string, unknown> | undefined, ba
       speakerIdUpper: bool(b?.speakerIdUpper, false),
       metaSuffix,
       attachments: bool(b?.attachments, true),
+      regionIds: parseIds(b?.regionIds),
     },
   };
 }
@@ -139,7 +151,7 @@ export interface BatchExportPlan {
   /** 发音人信息表在包内的路径（其它文件下） */
   sheetPath: string;
   counties: Array<{ name: string; dir: string; area: string; audio: number; durationSec: number; voiceSec: number; length: number; forced: number }>;
-  totals: { audio: number; durationSec: number; voiceSec: number; bytes: number; forced: number; skippedForced: number };
+  totals: { audio: number; durationSec: number; voiceSec: number; bytes: number; forced: number; skippedForced: number; segmentSec: number };
   recordingIds: string[];
   /** 自检警告用的事实（validateDelivery 汇总成 warnings） */
   facts: { badTranscripts: string[]; noArea: string[]; overQuota: string[] };
@@ -179,8 +191,9 @@ export async function planBatchExport(db: Queryable, batchId: number, o: BatchEx
        left join sy_organizations o on o.id = u.org_id
        join sy_regions g on g.id = c.region_id
       where s.batch_id = $1 and c.status in ('pending_review', 'approved') and (not $2 or k.status = 'approved')
+        and (json_array_length($3) = 0 or c.region_id in (select value from json_each($3)))
       order by g.dialect_py, g.province_py, g.city_py, g.county_py, s.line_no nulls last, s.seq`,
-    [batchId, o.reviewedOnly],
+    [batchId, o.reviewedOnly, o.regionIds],
   )).rows;
 
   const maxSample = new Map((await db.query<{ speaker_id: number; m: number }>(
@@ -317,6 +330,8 @@ export async function planBatchExport(db: Queryable, batchId: number, o: BatchEx
       bytes: items.reduce((s, i) => s + i.bytes, 0),
       forced: counties.reduce((s, m) => s + m.forced, 0),
       skippedForced,
+      // 标注段总时长：metadata 里所有 segment 的 duration 之和（甲方日报“当日可交付量级”口径）
+      segmentSec: r3(counties.reduce((s, m) => s + m.length, 0)),
     },
     recordingIds: items.map((i) => i.recordingId),
     facts,

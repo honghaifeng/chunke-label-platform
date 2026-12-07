@@ -6,13 +6,14 @@
  */
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { lintTranscript, REVIEW_TAGS, type TextIssue } from '@shiyin/shared';
+import { diffText, lintTranscript, MIN_TEXT_ACCURACY, REVIEW_TAGS, textAccuracy, type TextIssue } from '@shiyin/shared';
 import { ApiError, get, patch, post, recordingAudioUrl } from '../../lib/api';
 import { toast } from '../../lib/toast';
 import { errMsg } from '../../lib/admin/run';
 import { CLAIM_OUTCOME, fmtDateTime, fmtHours, PACKAGE_STATUS, pkgName } from '../../lib/types';
 import Icon from '../../components/Icon.vue';
 import ConfirmDialog from '../../components/ConfirmDialog.vue';
+import { approvePackages, LowAccuracyError, lowAccuracyMessage } from '../../lib/admin/approve';
 
 interface Pkg {
   id: number; seq: number; name: string | null; size: number; status: string; batchId: number; batchName: string; regionId: number;
@@ -94,6 +95,18 @@ async function refreshHints() {
 }
 
 // ---------- 方言文本 ----------
+/** 全包方言文本正确率（按输入框里的当前文本实时算，标点不计；低于 95% 通过时会再确认） */
+const textStat = computed(() => {
+  let chars = 0;
+  let errors = 0;
+  for (const it of items.value) {
+    if (!it.recordingId) continue;
+    const d = diffText(it.rawTranscript, drafts[it.id] ?? it.transcript ?? it.rawTranscript);
+    chars += d.chars;
+    errors += d.errors;
+  }
+  return { chars, errors, acc: textAccuracy(chars, errors), low: textAccuracy(chars, errors) < MIN_TEXT_ACCURACY };
+});
 const lintOf = (it: Item): TextIssue[] => lintTranscript(drafts[it.id] ?? '');
 const dirty = (it: Item) => canEditText(it) && (drafts[it.id] ?? '').trim() !== (it.transcript ?? '');
 
@@ -288,12 +301,19 @@ async function findNext() {
   }
 }
 
-function approve() {
+function approve(force = false, lowMsg = '') {
   ask.value = {
-    title: '审核通过这个任务包？', message: `${pkg.value?.workerName ?? ''} 的 ${items.value.filter((i) => i.recordingId).length} 条录音计入实际时长。`, okText: '通过',
+    title: force ? '方言文本正确率不达标，仍然通过？' : '审核通过这个任务包？',
+    message: force ? lowMsg : `${pkg.value?.workerName ?? ''} 的 ${items.value.filter((i) => i.recordingId).length} 条录音计入实际时长。`,
+    okText: force ? '仍然通过' : '通过', danger: force,
     run: async () => {
       await flushDrafts();
-      await post('/api/review/packages/approve', { ids: [pid.value] });
+      try {
+        await approvePackages('/api/review/packages/approve', [pid.value], force);
+      } catch (err) {
+        if (err instanceof LowAccuracyError) return approve(true, lowAccuracyMessage(err, () => '本包'));
+        throw err;
+      }
       toast('已审核通过，时长已计入兼职');
       await load();
       await findNext();
@@ -375,12 +395,13 @@ onMounted(() => {
         </template>
         <span class="grow" />
         <template v-if="pkg">
-          <button v-if="pkg.status === 'submitted'" class="btn primary" :disabled="busy" @click="approve"><Icon name="check" /> 通过</button>
+          <button v-if="pkg.status === 'submitted'" class="btn primary" :disabled="busy" @click="approve()"><Icon name="check" /> 通过</button>
           <button v-if="reviewable" class="btn" :disabled="busy" @click="giveBack">打回{{ marked.size ? `所选（${marked.size} 句）` : '' }}</button>
           <button v-if="pkg.status === 'submitted'" class="btn danger" :disabled="busy" @click="voidPkg">作废</button>
         </template>
       </div>
       <div v-if="pkg" class="meta">
+        <div v-if="textStat.chars" :title="`审核后文本与甲方原文逐字比对（标点不计），低于 ${MIN_TEXT_ACCURACY * 100}% 通过时会提示`"><span>方言文本</span><b :class="{ bad: textStat.low }">{{ textStat.chars }} 字 · 错 {{ textStat.errors }} 字 · 正确率 {{ (textStat.acc * 100).toFixed(1) }}%</b></div>
         <div><span>批次</span>{{ pkg.batchName }}</div>
         <div><span>区县</span>{{ pkg.province }}{{ pkg.city }}{{ pkg.county }}<template v-if="pkg.dialect"> · {{ pkg.dialect }}</template></div>
         <div><span>兼职</span>{{ pkg.workerName ?? '—' }}<b v-if="pkg.workerActive === false" class="bad">（已停用）</b></div>

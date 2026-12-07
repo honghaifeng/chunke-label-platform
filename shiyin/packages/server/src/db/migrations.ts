@@ -383,6 +383,15 @@ create index if not exists sy_orthography_dialect_mandarin on sy_orthography(dia
       }
     },
   },
+  {
+    id: 'sy_007_export_purge_return_no_deadline',
+    sql: `
+-- 导出 zip 自动清理（到期、作废）：记下文件被删的时间，导出记录本身保留
+alter table sy_exports add column purged_at text;
+-- 审核打回的包不再倒计时：等原兼职重录，不会超时释放
+update sy_packages set deadline_at = null where status = 'claimed' and returned_count > 0;
+`,
+  },
 ];
 
 export async function migrate(db: Db): Promise<string[]> {

@@ -10,6 +10,7 @@ import type { AppCtx } from '../app';
 import { audit } from '../audit';
 import { requireUser } from '../auth/session';
 import { buildZip } from '../export/build';
+import { purgeExportFile } from '../export/cleanup';
 import { defaultExportOptions, normalizeOptions, type ExportOptions } from '../export/options';
 import { planExport, type ExportPlan } from '../export/plan';
 import { lastExportId, registerExport } from '../export/register';
@@ -102,12 +103,54 @@ export function exportsRouter(ctx: AppCtx) {
     const rows = await ctx.db.query(
       `select e.id, e.status, e.options, e.region_ids as "regionIds", e.created_at as "createdAt", e.finished_at as "finishedAt",
               e.audio_count as "audioCount", e.voice_sec as "voiceSec", e.bytes, e.progress, e.error, u.display_name as "createdBy",
-              e.kind, e.batch_id as "batchId", b.name as "batchName"
+              e.kind, e.batch_id as "batchId", b.name as "batchName", e.purged_at as "purgedAt",
+              case when e.status = 'done' and e.purged_at is null then ts_add(e.finished_at, $2 * 86400) end as "expiresAt"
          from sy_exports e join sy_users u on u.id = e.created_by left join sy_batches b on b.id = e.batch_id
         where ($1 is null or e.kind = $1) order by e.id desc limit 100`,
-      [typeof _req.query.kind === 'string' ? _req.query.kind : null],
+      [typeof _req.query.kind === 'string' ? _req.query.kind : null, ctx.config.exportKeepDays],
     );
     res.json(rows.rows);
+  });
+
+  /**
+   * 交付日报（甲方口径）：当日可交付量级 = 当日实际交付数据的标注段总时长（metadata 里所有 segment 的 duration 之和），
+   * 不用文件时长。按导出完成时间（北京时间）分日汇总；作废、失败的导出不算；当天没有导出就没有这一天（不写 0 以外的数）。
+   * from / to：YYYY-MM-DD（含两端），默认最近 30 天
+   */
+  r.get('/daily', async (req, res) => {
+    const day = (v: unknown) => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(`${v}T00:00:00Z`)) ? v : null);
+    if ((req.query.from && !day(req.query.from)) || (req.query.to && !day(req.query.to))) return res.status(400).json({ error: '日期格式应为 2026-12-01' });
+    const to = day(req.query.to) ?? new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
+    const from = day(req.query.from) ?? new Date(Date.parse(`${to}T00:00:00Z`) - 29 * 86400_000).toISOString().slice(0, 10);
+    if (from > to) return res.status(400).json({ error: '开始日期不能晚于结束日期' });
+    const rows = (await ctx.db.query<{
+      id: number; finished_at: string; options: { dsDate?: string; phase?: string }; report: { totals?: { segmentSec?: number; durationSec?: number; audio?: number }; counties?: Array<{ name: string; length?: number; audio?: number }> } | null;
+      audio_count: number; batch_name: string | null;
+    }>(
+      `select e.id, e.finished_at, e.options, e.report, e.audio_count, b.name as batch_name
+         from sy_exports e left join sy_batches b on b.id = e.batch_id
+        where e.status = 'done' and e.finished_at >= $1 and e.finished_at < $2
+        order by e.finished_at`,
+      [new Date(`${from}T00:00:00+08:00`), new Date(Date.parse(`${to}T00:00:00+08:00`) + 86400_000)],
+    )).rows;
+    type Day = { date: string; exports: number; audio: number; segmentSec: number; counties: string[]; batches: string[]; dsDates: string[]; ids: number[] };
+    const days = new Map<string, Day>();
+    for (const r of rows) {
+      const date = new Date(new Date(r.finished_at).getTime() + 8 * 3600_000).toISOString().slice(0, 10);
+      const d = days.get(date) ?? { date, exports: 0, audio: 0, segmentSec: 0, counties: [], batches: [], dsDates: [], ids: [] };
+      const t = r.report?.totals ?? {};
+      d.exports++;
+      d.ids.push(r.id);
+      d.audio += Number(r.audio_count) || 0;
+      // 老的导出记录没有 segmentSec：按各区县 dataset_info 的 length（同样是 segment duration 之和）补
+      d.segmentSec += Number(t.segmentSec ?? (r.report?.counties ?? []).reduce((s, c) => s + (Number(c.length) || 0), 0)) || 0;
+      for (const c of r.report?.counties ?? []) if (!d.counties.includes(c.name)) d.counties.push(c.name);
+      if (r.batch_name && !d.batches.includes(r.batch_name)) d.batches.push(r.batch_name);
+      if (r.options?.dsDate && !d.dsDates.includes(`ds_${r.options.dsDate}`)) d.dsDates.push(`ds_${r.options.dsDate}`);
+      days.set(date, d);
+    }
+    const list = [...days.values()].map((d) => ({ ...d, segmentSec: Math.round(d.segmentSec * 1000) / 1000 })).sort((a, b) => b.date.localeCompare(a.date));
+    res.json({ from, to, days: list, totalSec: Math.round(list.reduce((s, d) => s + d.segmentSec, 0) * 1000) / 1000 });
   });
 
   r.get('/:id', async (req, res) => {
@@ -118,8 +161,9 @@ export function exportsRouter(ctx: AppCtx) {
 
   r.get('/:id/download', async (req, res) => {
     const id = Number(req.params.id);
-    const row = (await ctx.db.query<{ status: string; kind: string; options: ExportOptions & { batchName?: string } }>('select status, kind, options from sy_exports where id = $1', [id])).rows[0];
+    const row = (await ctx.db.query<{ status: string; kind: string; options: ExportOptions & { batchName?: string }; purged_at: string | null }>('select status, kind, options, purged_at from sy_exports where id = $1', [id])).rows[0];
     if (!row || row.status !== 'done') return res.status(404).json({ error: '交付包不存在或还没生成好' });
+    if (row.purged_at) return res.status(410).json({ error: `交付包已超过保留期（${ctx.config.exportKeepDays} 天）被自动清理，需要时请在批次详情里重新导出（不勾“只导出新增”）` });
     const file = exportFile(id);
     let size = 0;
     try {
@@ -160,6 +204,8 @@ export function exportsRouter(ctx: AppCtx) {
       restored = r.rows.filter((x) => !x.exported_at).length;
       await q.query('delete from sy_batch_export_items where export_id = $1', [id]);
     });
+    // 作废的包不能再下载：zip 立即删掉，腾出磁盘
+    await purgeExportFile(ctx.db, ctx.config.dataDir, id).catch((err) => console.error('[export] 删除作废的导出文件失败', id, err));
     await audit(ctx.db, req.user!.id, 'export_void', String(id), { reason: String(req.body?.reason ?? '').slice(0, 200), restored });
     res.json({ ok: true, restored });
   });

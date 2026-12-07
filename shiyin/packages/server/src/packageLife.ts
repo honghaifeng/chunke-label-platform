@@ -1,15 +1,16 @@
 /**
  * 任务包生命周期：
  *   open ──抢单──▶ claimed（限时 PACKAGE_HOURS 小时）──提交──▶ submitted（待审核）──通过──▶ approved
- *                   │  超时 / 管理员收回 / 兼职放弃                │  退回修改：回到 claimed，重新计时
+ *                   │  超时 / 管理员收回 / 兼职放弃                │  退回修改：回到 claimed，不计时
  *                   ▼                                            │  作废重发：回到 open
  *                  open（包里已录的标 released，句子恢复未录）  ◀─┘
  * 兼职的“实际时长”只算 approved 的录音。
  */
-import { REVIEW_TAGS } from '@shiyin/shared';
+import { MIN_TEXT_ACCURACY, REVIEW_TAGS } from '@shiyin/shared';
 import { audit } from './audit';
 import type { Db, Queryable } from './db';
 import { syncPackageToLabel } from './labelBridge';
+import { packageTextStats } from './textStats';
 
 export type ClaimOutcome = 'approved' | 'expired' | 'released' | 'reclaimed' | 'voided';
 
@@ -79,7 +80,7 @@ export interface ReturnResult {
 }
 
 /**
- * 退回修改：包回到原兼职手里重新计时。勾选的句子作废（录音标 rejected，写上问题标签），兼职只需重录这些句子。
+ * 退回修改：包回到原兼职手里，不设截止时间（不会超时释放，等他重录）。勾选的句子作废（录音标 rejected，写上问题标签），兼职只需重录这些句子。
  * 待审核（submitted）和已通过（approved）的包都能打回。从 approved 打回时：
  *   - 没勾选的句子录音从 approved 改回 pending_review，重新提交后再审；
  *   - 重新打开这个兼职最后一条领取记录（清掉 ended_at、outcome）；
@@ -88,7 +89,7 @@ export interface ReturnResult {
  * 必须在事务里调用：SQLite 写事务是 BEGIN IMMEDIATE（整库写锁），不需要 PG 的 for update。
  * 已推到标注平台的录音（sy_label_tasks）不动；重新审核通过时 labelBridge 只补推还没推过的录音。
  */
-export async function returnPackage(q: Queryable, id: number, reviewer: number, hours: number, input: ReturnInput): Promise<ReturnResult> {
+export async function returnPackage(q: Queryable, id: number, reviewer: number, _hours: number, input: ReturnInput): Promise<ReturnResult> {
   // 原兼职是否还能用：拾音里没停用、平台账号也没停用（与登录的判断一致）
   const pkg = (await q.query<{ status: string; claimed_by: number | null; active: number | null }>(
     `select p.status, p.claimed_by, (u.active and u.platform_status in ('active', 'shiyin')) as active
@@ -107,10 +108,10 @@ export async function returnPackage(q: Queryable, id: number, reviewer: number, 
     if (exported && !input.force) throw new LifeError(409, `这个任务包里已有 ${exported} 条录音导出过`, { code: 'exported', exported });
   }
   const u = await q.query(
-    `update sy_packages set status = 'claimed', submitted_at = null, deadline_at = ts_add(now(), $3 * 3600),
-            reviewed_at = now(), reviewed_by = $2, review_note = $4, returned_count = returned_count + 1
-      where id = $1 and status = $5 returning id`,
-    [id, reviewer, hours, input.note, from],
+    `update sy_packages set status = 'claimed', submitted_at = null, deadline_at = null,
+            reviewed_at = now(), reviewed_by = $2, review_note = $3, returned_count = returned_count + 1
+      where id = $1 and status = $4 returning id`,
+    [id, reviewer, input.note, from],
   );
   if (!rows(u)) throw new LifeError(409, '任务包状态已变化，请刷新后重试');
   if (from === 'approved') {
@@ -149,12 +150,21 @@ export async function returnPackage(q: Queryable, id: number, reviewer: number, 
 const idList = (v: unknown): number[] => (Array.isArray(v) ? v.map(Number).filter(Number.isInteger) : []);
 
 /**
- * 审核通过（可批量）。每个包在同一个事务里推成标注平台的待标注任务（labelBridge）；
+ * 审核通过（可批量）。方言文本正确率低于 95% 的包（审核改字太多）默认拦下，返回 409 code=accuracy 和明细；确认后带 force 放行。
+ * 每个包在同一个事务里推成标注平台的待标注任务（labelBridge）；
  * filesDir 是录音文件所在目录（平台任务的 media_path 写绝对路径），见 batches.ts 的 labelFilesDir。
  */
-export async function reviewApprove(db: Db, reviewer: number, rawIds: unknown, filesDir: string): Promise<{ approved: number; labelTasks: number }> {
+export async function reviewApprove(db: Db, reviewer: number, rawIds: unknown, filesDir: string, force = false): Promise<{ approved: number; labelTasks: number }> {
   const ids = idList(rawIds);
   if (!ids.length) throw new LifeError(400, '请选择任务包');
+  if (!force) {
+    const stats = await packageTextStats(db, ids);
+    const low = [...stats].filter(([, s]) => s.textAccuracy !== null && s.textAccuracy < MIN_TEXT_ACCURACY)
+      .map(([id, s]) => ({ id, ...s }));
+    if (low.length) {
+      throw new LifeError(409, `有 ${low.length} 个任务包方言文本正确率低于 ${MIN_TEXT_ACCURACY * 100}%`, { code: 'accuracy', low, min: MIN_TEXT_ACCURACY });
+    }
+  }
   let n = 0;
   let labelTasks = 0;
   for (const id of ids) {
@@ -166,7 +176,7 @@ export async function reviewApprove(db: Db, reviewer: number, rawIds: unknown, f
     if (ok) n++;
   }
   if (!n) throw new LifeError(409, '只能审核“待审核”的任务包');
-  await audit(db, reviewer, 'package_approve', ids.join(','), { approved: n, labelTasks });
+  await audit(db, reviewer, 'package_approve', ids.join(','), { approved: n, labelTasks, force: force || undefined });
   return { approved: n, labelTasks };
 }
 

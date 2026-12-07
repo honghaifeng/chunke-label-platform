@@ -1,6 +1,8 @@
 /**
  * 需求批次（管理员）：导入甲方需求包 → 按区县每 N 句切任务包 → 发布给对应区县的兼职抢单 → 查看各包、各句的录音状态。
  */
+import { diffText } from '@shiyin/shared';
+import ExcelJS from 'exceljs';
 import { Router } from 'express';
 import multer from 'multer';
 import type { AppCtx } from '../app';
@@ -14,11 +16,12 @@ import { normalizeBatchOptions, planBatchExport, summarizeBatchPlan, validateDel
 import path from 'node:path';
 import { expireOverdue, LifeError, reopenPackage, reviewApprove, reviewReturn, reviewVoid } from '../packageLife';
 import { labelStatus, syncPackageToLabel } from '../labelBridge';
-import { deletePackage, EditError, moveSentences, splitPackage } from '../packageEdit';
+import { deletePackage, EditError, moveSentences, resplitBatch, splitPackage } from '../packageEdit';
 import { LocalStore } from '../storage';
 import { loadRegions, matchRegions } from '../regionMatch';
 import { intParams } from '../params';
 import { lastExportId, registerExport } from '../export/register';
+import { withTextStats } from '../textStats';
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -92,7 +95,7 @@ export function batchesRouter(ctx: AppCtx) {
     const staged = takeData<PackagePlan>(token, 'batch', req.user!.id);
     if (!staged) return res.status(400).json({ error: '导入已过期，请重新选择文件' });
     const name = String(req.body?.name ?? '').trim();
-    const phase = req.body?.phase === '正式' ? '正式' : '试录';
+    const phase = req.body?.phase === '试录' ? '试录' : '正式';
     const size = Number(req.body?.packageSize ?? 100);
     if (!name || name.length > 100) return res.status(400).json({ error: '请填写批次名称' });
     if (!Number.isInteger(size) || size < 1 || size > 1000) return res.status(400).json({ error: '每包句数需在 1～1000 之间' });
@@ -221,6 +224,7 @@ export function batchesRouter(ctx: AppCtx) {
               g.id as "regionId", g.province, g.city, g.county, u.id as "workerId", u.display_name as "workerName", o.name as "orgName",
               (select count(*) from sy_sentences s where s.package_id = p.id and s.status = 'done') as recorded,
               (select count(*) from sy_recordings c where c.package_id = p.id and c.status in ${CURRENT} and c.forced) as forced,
+              (select coalesce(sum(s.ref_duration_sec), 0) from sy_sentences s where s.package_id = p.id) as "refSec",
               (select coalesce(sum(c.duration_sec), 0) from sy_recordings c where c.package_id = p.id and c.status in ${CURRENT}) as "durationSec"
          from sy_packages p join sy_batches b on b.id = p.batch_id join sy_regions g on g.id = p.region_id
          left join sy_users u on u.id = p.claimed_by left join sy_organizations o on o.id = u.org_id
@@ -228,7 +232,7 @@ export function batchesRouter(ctx: AppCtx) {
       [status, batchId],
     );
     const total = (await ctx.db.query<{ n: number }>(`select count(*) as n from sy_packages p where ${where}`, [status, batchId])).rows[0].n;
-    res.json({ items: rows.rows, total, page, size });
+    res.json({ items: await withTextStats(ctx.db, rows.rows as Array<{ id: number }>), total, page, size });
   });
 
   /** 批次详情：每个区县的任务包及进度 */
@@ -246,6 +250,7 @@ export function batchesRouter(ctx: AppCtx) {
               u.id as "workerId", u.display_name as "workerName", o.name as "orgName",
               (select count(*) from sy_sentences s where s.package_id = p.id and s.status = 'done') as "recorded",
               (select count(*) from sy_recordings c where c.package_id = p.id and c.status in ${CURRENT} and c.forced) as "forced",
+              (select coalesce(sum(s.ref_duration_sec), 0) from sy_sentences s where s.package_id = p.id) as "refSec",
               (select coalesce(sum(c.duration_sec), 0) from sy_recordings c where c.package_id = p.id and c.status in ${CURRENT}) as "durationSec"
          from sy_packages p join sy_regions g on g.id = p.region_id
          left join sy_users u on u.id = p.claimed_by left join sy_organizations o on o.id = u.org_id
@@ -259,7 +264,7 @@ export function batchesRouter(ctx: AppCtx) {
         where s.batch_id = $1 and s.package_id is null order by g.province_py, g.city_py, g.county_py, s.seq`,
       [id],
     );
-    res.json({ batch, packages: pkgs.rows, unassigned: unassigned.rows });
+    res.json({ batch, packages: await withTextStats(ctx.db, pkgs.rows as Array<{ id: number }>), unassigned: unassigned.rows });
   });
 
   // ---------- 任务包编辑：移动句子、新建 / 拆分 / 删除任务包（只能动还没人领的包） ----------
@@ -286,6 +291,8 @@ export function batchesRouter(ctx: AppCtx) {
   }));
 
   /** 拆分任务包：按每包 size 句拆成几个包 */
+  /** 整批按新的每包句数重分（只动没人领过的包），body = { size } */
+  r.post('/:id/resplit', edit('batch_resplit', async (q, req) => resplitBatch(q, Number(req.params.id), Number(req.body?.size))));
   r.post('/packages/:pid/split', edit('package_split', async (q, req) => ({ created: await splitPackage(q, Number(req.params.pid), Number(req.body?.size)) })));
 
   /** 删除任务包：句子回到未分包 */
@@ -414,7 +421,7 @@ export function batchesRouter(ctx: AppCtx) {
   };
 
   /** 审核通过（可批量）：包里的录音计入兼职实际时长，并在同一个事务里推成标注平台的待标注任务 */
-  r.post('/packages/approve', life((req) => reviewApprove(ctx.db, req.user!.id, req.body?.ids, filesDir)));
+  r.post('/packages/approve', life((req) => reviewApprove(ctx.db, req.user!.id, req.body?.ids, filesDir, req.body?.force === true)));
 
   /** 标注平台：批次对应的项目、已推送 / 待推送条数，以及标注端地址 */
   r.get('/:id/label', async (req, res) => {
@@ -443,14 +450,67 @@ export function batchesRouter(ctx: AppCtx) {
   /** 作废重发：整包录音作废（不计时长），任务包重新开放给别人领 */
   r.post('/packages/:pid/void', life((req) => reviewVoid(ctx.db, req.user!.id, Number(req.params.pid))));
 
+  /**
+   * 正字修改记录（反馈甲方）：审核时改过“正确方言文本”的句子，逐句列出剔除了哪些字、哪些字改成了什么。
+   * 甲方允许剔除无法识别 / 无法发音的方言字（raw_transcript 不改，只改 transcript），但要把剔除情况反馈给他们。
+   * regionIds 可选（逗号分隔），只看部分区县
+   */
+  r.get('/:id/text-changes.xlsx', async (req, res) => {
+    const id = Number(req.params.id);
+    const batch = (await ctx.db.query<{ name: string }>('select name from sy_batches where id = $1', [id])).rows[0];
+    if (!batch) return res.status(404).json({ error: '批次不存在' });
+    const regionIds = String(req.query.regionIds ?? '').split(',').map(Number).filter((n) => Number.isInteger(n) && n > 0);
+    const rows = (await ctx.db.query<{
+      province: string; city: string; county: string; pkg: string; line_no: number | null; seq: number; mandarin: string; raw: string; transcript: string;
+      editor: string | null; edited_at: string | null;
+    }>(
+      `select g.province, g.city, g.county, coalesce(p.name, '第' || p.seq || '包') as pkg, s.line_no, s.seq, s.text_mandarin as mandarin,
+              s.text_dialect as raw, c.transcript, u.display_name as editor, c.transcript_edited_at as edited_at
+         from sy_recordings c join sy_sentences s on s.id = c.sentence_id join sy_packages p on p.id = c.package_id join sy_regions g on g.id = s.region_id
+         left join sy_users u on u.id = c.transcript_edited_by
+        where s.batch_id = $1 and c.status in ${CURRENT} and c.transcript <> s.text_dialect
+          and (json_array_length($2) = 0 or s.region_id in (select value from json_each($2)))
+        order by g.province_py, g.city_py, g.county_py, p.seq, s.seq`,
+      [id, regionIds],
+    )).rows;
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('正字修改记录');
+    ws.addRow(['省', '市', '区县', '任务包', '句子序号', '普通话', '甲方方言原文（raw_transcript）', '审核后文本（transcript）', '剔除的字', '改字（原→改）', '新增的字', '错误字数', '原文字数', '修改人', '修改时间']);
+    const removed = new Map<string, number>();
+    for (const r of rows) {
+      const d = diffText(r.raw, r.transcript);
+      for (const ch of d.deleted) removed.set(ch, (removed.get(ch) ?? 0) + 1);
+      ws.addRow([
+        r.province, r.city, r.county, r.pkg, r.line_no ?? r.seq, r.mandarin, r.raw, r.transcript,
+        d.deleted.join(' '), d.replaced.map(([a, b]) => `${a}→${b}`).join(' '), d.inserted.join(' '), d.errors, d.chars,
+        r.editor ?? '', r.edited_at ? new Date(r.edited_at).toLocaleString('zh-CN', { hour12: false, timeZone: 'Asia/Shanghai' }) : '',
+      ]);
+    }
+    ws.columns.forEach((c, i) => (c.width = [8, 10, 10, 10, 8, 24, 28, 28, 12, 16, 10, 8, 8, 10, 18][i] ?? 12));
+    ws.views = [{ state: 'frozen', ySplit: 1 }];
+    // 汇总：被剔除最多的字，方便甲方核对正字
+    const sum = wb.addWorksheet('剔除字汇总');
+    sum.addRow(['被剔除的字', '次数']);
+    for (const [ch, n] of [...removed].sort((a, b) => b[1] - a[1])) sum.addRow([ch, n]);
+    sum.columns.forEach((c) => (c.width = 14));
+    await audit(ctx.db, req.user!.id, 'text_changes_export', String(id), { rows: rows.length });
+    const buf = Buffer.from(await wb.xlsx.writeBuffer());
+    res.setHeader('content-type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('content-disposition', `attachment; filename="text_changes_${id}.xlsx"; filename*=UTF-8''${encodeURIComponent(`${batch.name}_正字修改记录.xlsx`)}`);
+    res.end(buf);
+  });
+
   /** 延长期限 */
   r.post('/packages/:pid/extend', async (req, res) => {
     const pid = Number(req.params.pid);
     const hours = Math.min(72, Math.max(0.01, Number(req.body?.hours ?? ctx.config.packageHours) || ctx.config.packageHours));
     const u = await ctx.db.query(
-      `update sy_packages set deadline_at = ts_add(max(deadline_at, now()), $2 * 3600) where id = $1 and status = 'claimed' returning deadline_at as "deadlineAt"`,
+      `update sy_packages set deadline_at = ts_add(max(deadline_at, now()), $2 * 3600) where id = $1 and status = 'claimed' and deadline_at is not null returning deadline_at as "deadlineAt"`,
       [pid, hours],
     );
+    if (!u.rows.length && (await ctx.db.query(`select 1 from sy_packages where id = $1 and status = 'claimed' and deadline_at is null`, [pid])).rowCount) {
+      return res.status(409).json({ error: '审核退回重录的任务包没有截止时间，不用延期' });
+    }
     if (!u.rows.length) return res.status(409).json({ error: '只能给“录制中”的任务包延期' });
     await audit(ctx.db, req.user!.id, 'package_extend', String(pid), { hours });
     res.json(u.rows[0]);
@@ -488,7 +548,7 @@ export function batchesRouter(ctx: AppCtx) {
     // 交付格式自检：有错误不导出
     const check = await validateDelivery(plan, ctx.store);
     if (!check.ok) return res.status(400).json({ error: `交付格式自检未通过（${check.errors.length} 项），请先处理`, errors: check.errors, warnings: check.warnings });
-    const regionIds = (await ctx.db.query<{ region_id: number }>('select distinct region_id from sy_packages where batch_id = $1', [id])).rows.map((x) => x.region_id);
+    const regionIds = o.regionIds.length ? o.regionIds : (await ctx.db.query<{ region_id: number }>('select distinct region_id from sy_packages where batch_id = $1', [id])).rows.map((x) => x.region_id);
     // 登记在写事务里重新核对“没有在跑的导出”，sample 号不会重复分配，见 export/register.ts
     const reg = await registerExport(ctx.db, seenId, async (q) => {
       const row = (await q.query<{ id: number }>(

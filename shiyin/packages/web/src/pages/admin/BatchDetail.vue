@@ -13,6 +13,8 @@ import ConfirmDialog from '../../components/ConfirmDialog.vue';
 import PackageDrawer from '../../components/PackageDrawer.vue';
 import SplitDialog from '../../components/SplitDialog.vue';
 import Pager from '../../components/Pager.vue';
+import { approvePackages, LowAccuracyError, lowAccuracyMessage } from '../../lib/admin/approve';
+import TextAccuracy from '../../components/TextAccuracy.vue';
 
 interface Batch { id: number; name: string; phase: string; status: 'draft' | 'published' | 'closed'; packageSize: number; createdAt: string }
 interface Pkg {
@@ -20,6 +22,7 @@ interface Pkg {
   deadlineAt: string | null; reviewedAt: string | null; returnedCount: number; lostClaims: number;
   regionId: number; province: string; city: string; county: string; dialect: string;
   workerId: number | null; workerName: string | null; orgName: string | null; recorded: number; forced: number; durationSec: number;
+  refSec: number; textChars: number; textErrors: number; textAccuracy: number | null;
 }
 interface Loose { id: number; seq: number; regionId: number; textDialect: string; textMandarin: string; province: string; city: string; county: string }
 interface ExportPreview {
@@ -31,7 +34,10 @@ interface ExportPreview {
   /** 交付格式自检：有 errors 不能导出 */
   check: { ok: boolean; errors: string[]; warnings: string[] };
 }
-interface ExportRow { id: number; status: string; createdAt: string; audioCount: number; bytes: number; progress: number; error: string | null; createdBy: string; batchId: number | null; options: { onlyNew?: boolean } }
+interface ExportRow {
+  id: number; status: string; createdAt: string; audioCount: number; bytes: number; progress: number; error: string | null; createdBy: string; batchId: number | null;
+  options: { onlyNew?: boolean; dsDate?: string }; regionIds: number[]; purgedAt: string | null; expiresAt: string | null;
+}
 
 const route = useRoute();
 const router = useRouter();
@@ -104,16 +110,17 @@ const stats = computed(() => {
 });
 
 // ---------- 确认弹窗（替代浏览器 confirm / prompt） ----------
-interface Ask { title: string; message: string; okText?: string; danger?: boolean; input?: string; run: () => Promise<unknown> }
+interface Ask { title: string; message: string; okText?: string; danger?: boolean; input?: string; resize?: boolean; run: () => Promise<unknown> }
 const ask = ref<Ask | null>(null);
 const askInput = ref('');
 const askBusy = ref(false);
 async function runAsk() {
-  if (!ask.value) return;
+  const a = ask.value;
+  if (!a) return;
   askBusy.value = true;
   try {
-    await ask.value.run();
-    ask.value = null;
+    await a.run();
+    if (ask.value === a) ask.value = null;
   } catch (err) {
     toast((err as Error).message, 'bad');
   } finally {
@@ -188,13 +195,19 @@ function pick(id: number) {
 function pickAll(on: boolean) {
   picked.value = new Set(on ? pickable.value.map((p) => p.id) : []);
 }
-function approvePicked() {
+const pkgLabel = (id: number) => { const p = pkgs.value.find((x) => x.id === id); return p ? `${p.county}${pkgName(p)}` : `#${id}`; };
+function approvePicked(force = false, lowMsg = '') {
   const ids = pickedSubmitted.value.map((p) => p.id);
   const n = ids.length;
   ask.value = {
-    title: `批量通过 ${n} 个任务包？`, message: '建议先抽查试听几句再批量通过。', okText: '全部通过',
+    title: force ? '方言文本正确率不达标，仍然通过？' : `批量通过 ${n} 个任务包？`, message: force ? lowMsg : '建议先抽查试听几句再批量通过。', okText: force ? '仍然通过' : '全部通过', danger: force,
     run: async () => {
-      await post('/api/batches/packages/approve', { ids });
+      try {
+        await approvePackages('/api/batches/packages/approve', ids, force);
+      } catch (err) {
+        if (err instanceof LowAccuracyError) return approvePicked(true, lowAccuracyMessage(err, (id) => pkgLabel(id)));
+        throw err;
+      }
       picked.value = new Set();
       await load();
       await loadExportPreview();
@@ -301,14 +314,21 @@ const exp = reactive({
   speakerIdUpper: false,
   metaSuffix: '',
   attachments: true,
+  /** 只导出这些区县（空 = 全部）：甲方按区县验收，合格的先单独打包交付 */
+  regionIds: [] as number[],
 });
+function toggleExpRegion(rid: number) {
+  const i = exp.regionIds.indexOf(rid);
+  if (i >= 0) exp.regionIds.splice(i, 1);
+  else exp.regionIds.push(rid);
+}
 const expPreview = ref<ExportPreview | null>(null);
 const exportsList = ref<ExportRow[]>([]);
 const expBusy = ref(false);
 /** 选项本身的格式问题（不发请求，直接提示） */
 const expOptError = computed(() => {
   if (!SUPPLIER_RE.test(exp.supplier.trim())) return '供应商拼音只能是小写字母和数字，如 hangzhouchunke';
-  if (!/^\d{8}$/.test(exp.dsDate.trim())) return '日期分区格式为 YYYYMMDD';
+  if (!/^\d{8}(_[1-9]\d{0,2})?$/.test(exp.dsDate.trim())) return '日期分区格式为 YYYYMMDD，第 N 次返修写 YYYYMMDD_N（如 20261015_1）';
   if (!/^[_a-z0-9]{0,20}$/.test(exp.metaSuffix.trim())) return 'metadata 后缀只能是小写字母、数字和下划线，如 _train';
   return '';
 });
@@ -388,6 +408,27 @@ async function init() {
 onMounted(init);
 
 const fmtTime = fmtDateTime;
+
+// ---------- 整体重分：按新的每包句数重切还没人领过的包 ----------
+const resplitSize = ref(0);
+const freePkgs = computed(() => pkgs.value.filter((p) => p.status === 'open' && !p.lostClaims && !p.recorded));
+function openResplit() {
+  if (!batch.value) return;
+  resplitSize.value = batch.value.packageSize;
+  ask.value = {
+    title: '调整每包句数，整体重新分包',
+    message: `只重分还没人领过的 ${freePkgs.value.length} 个包（共 ${freePkgs.value.reduce((s, p) => s + p.size, 0)} 句），每个区县按原来的句子顺序重新切；已被领取、录制中、待审核、已通过、领过又释放的包不动。重分后包的编号接在保留的包后面；原来的包全部已发布的区县，新包也直接发布。`,
+    okText: '重新分包', resize: true,
+    run: async () => {
+      const n = Number(resplitSize.value);
+      if (!Number.isInteger(n) || n < 1) throw new Error('每包句数至少 1 句');
+      const r = await post<{ removed: number; created: number; sentences: number }>(`/api/batches/${id}/resplit`, { size: n });
+      await load();
+      await loadExportPreview();
+      toast(r.removed ? `已把 ${r.removed} 个包（${r.sentences} 句）按每包 ${n} 句重分为 ${r.created} 个包` : `没有可以重分的包，已把每包句数改为 ${n}`);
+    },
+  };
+}
 const toExport = () => document.getElementById('export')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 const mb = (b: number) => (b > 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${(b / 1e6).toFixed(1)} MB`);
 </script>
@@ -408,6 +449,8 @@ const mb = (b: number) => (b > 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${(b / 1e6)
         <div class="sub">{{ batch.phase }} · 每包 {{ batch.packageSize }} 句 · {{ counties.length }} 个区县 · {{ pkgs.length }} 个任务包</div>
       </div>
       <div class="row">
+        <button class="btn" title="按新的每包句数重新分包（只动还没人领过的包）" @click="openResplit">调整每包句数</button>
+        <a class="btn" :href="`/api/batches/${id}/text-changes.xlsx`" title="审核时改过方言文本的句子：剔除了哪些字、改了哪些字，用于反馈甲方">正字修改记录</a>
         <button class="btn" title="跳到页面底部的导出面板" @click="toExport"><Icon name="download" /> 导出语音包</button>
         <button v-if="batch.status !== 'published'" class="btn primary" @click="setStatus('published')">全部发布</button>
         <button v-if="batch.status === 'published' && unpublished.length" class="btn primary" @click="publishPicked(true, unpublished)">发布剩余 {{ unpublished.length }} 包</button>
@@ -442,7 +485,7 @@ const mb = (b: number) => (b > 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${(b / 1e6)
             <span class="small muted">已选 {{ picked.size }} 个</span>
             <button v-if="pickedToPublish.length" class="btn sm primary" @click="publishPicked(true)"><Icon name="upload" /> 发布选中（{{ pickedToPublish.length }}）</button>
             <button v-if="pickedToHide.length" class="btn sm" @click="publishPicked(false)">取消发布（{{ pickedToHide.length }}）</button>
-            <button v-if="pickedSubmitted.length" class="btn sm primary" @click="approvePicked"><Icon name="check" /> 批量通过（{{ pickedSubmitted.length }}）</button>
+            <button v-if="pickedSubmitted.length" class="btn sm primary" @click="approvePicked()"><Icon name="check" /> 批量通过（{{ pickedSubmitted.length }}）</button>
             <button class="link" @click="picked = new Set()">清空</button>
           </template>
           <button class="btn sm" @click="load"><Icon name="refresh" /> 刷新</button>
@@ -457,7 +500,7 @@ const mb = (b: number) => (b > 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${(b / 1e6)
         <table class="grid">
           <thead><tr>
             <th style="width: 28px"><input type="checkbox" :disabled="!pickable.length" :checked="pickable.length > 0 && pickable.every((p) => picked.has(p.id))" title="全选本页可操作的包（还没人领的、待审核的）" @change="pickAll(($event.target as HTMLInputElement).checked)" /></th>
-            <th>区县</th><th>包</th><th>状态</th><th>领取人</th><th>进度</th><th>强制提交</th><th>录音时长</th><th>时间</th><th></th>
+            <th>区县</th><th>包</th><th>状态</th><th>领取人</th><th>进度</th><th>强制提交</th><th title="包里所有句子甲方参考时长之和">参考时长</th><th>录音时长</th><th title="审核后的方言文本与甲方原文逐字比对：总字数 · 错字数 · 错误占比；正确率低于 95% 标红">方言文本</th><th>时间</th><th></th>
           </tr></thead>
           <tbody>
             <tr v-for="p in paged" :key="p.id" class="clickable" :class="{ picked: picked.has(p.id) }" @click="drawerId = p.id">
@@ -476,9 +519,12 @@ const mb = (b: number) => (b > 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${(b / 1e6)
               <td>{{ p.workerName ?? '—' }}<div v-if="p.orgName" class="small muted">{{ p.orgName }}</div></td>
               <td style="min-width: 140px"><div class="row"><div class="progress grow"><div :style="{ width: `${p.size ? (p.recorded / p.size) * 100 : 0}%` }" /></div><span class="small">{{ p.recorded }}/{{ p.size }}</span></div></td>
               <td :class="p.forced ? 'warn' : 'muted'">{{ p.forced || '—' }}</td>
+              <td>{{ p.refSec ? fmtHours(p.refSec) : '—' }}</td>
               <td>{{ p.durationSec ? fmtHours(p.durationSec) : '—' }}</td>
+              <td><TextAccuracy :chars="p.textChars" :errors="p.textErrors" :accuracy="p.textAccuracy" /></td>
               <td class="small">
-                <template v-if="p.status === 'claimed'"><span :class="leftUrgent(p.deadlineAt, now) ? 'bad' : 'muted'">剩 {{ fmtLeft(p.deadlineAt, now) }}</span></template>
+                <template v-if="p.status === 'claimed' && !p.deadlineAt"><span class="warn">退回重录，不限时</span></template>
+                <template v-else-if="p.status === 'claimed'"><span :class="leftUrgent(p.deadlineAt, now) ? 'bad' : 'muted'">剩 {{ fmtLeft(p.deadlineAt, now) }}</span></template>
                 <template v-else-if="p.status === 'submitted'"><span class="muted">提交于 {{ fmtTime(p.submittedAt) }}</span></template>
                 <template v-else-if="p.status === 'approved'"><span class="muted">通过于 {{ fmtTime(p.reviewedAt) }}</span></template>
               </td>
@@ -549,13 +595,21 @@ const mb = (b: number) => (b > 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${(b / 1e6)
             </select>
           </label>
           <label class="row small">日期分区 ds_
-            <input v-model="exp.dsDate" class="input mono" style="width: 100px" placeholder="YYYYMMDD" />
+            <input v-model="exp.dsDate" class="input mono" style="width: 120px" placeholder="YYYYMMDD" title="首次提交 ds_日期；第 N 次返修提交在后面加 _N，如 20261015_1" />
           </label>
         </div>
         <div class="row">
           <label class="row small"><input v-model="exp.reviewedOnly" type="checkbox" /> 只导出审核通过的任务包</label>
           <label class="row small"><input v-model="exp.onlyNew" type="checkbox" /> 只导出上次之后新增的</label>
           <label class="row small"><input v-model="exp.includeForced" type="checkbox" /> 包含强制提交的</label>
+        </div>
+        <div class="exp-counties">
+          <span class="small">区县：</span>
+          <label class="row small"><input type="checkbox" :checked="!exp.regionIds.length" @change="exp.regionIds = []" /> 全部</label>
+          <label v-for="[rid, n] in counties" :key="rid" class="row small">
+            <input type="checkbox" :checked="exp.regionIds.includes(rid)" @change="toggleExpRegion(rid)" /> {{ n }}
+          </label>
+          <span class="small muted">甲方按区县验收：合格的区县可以单独打包先交，返修的区县修好后另交</span>
         </div>
         <details class="exp-adv">
           <summary>高级选项（默认与测试通过的样例一致，一般不用改）</summary>
@@ -608,12 +662,16 @@ const mb = (b: number) => (b > 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${(b / 1e6)
             <tr v-for="e in exportsList" :key="e.id">
               <td>#{{ e.id }}</td>
               <td class="small">{{ fmtTime(e.createdAt) }}</td>
-              <td class="small">{{ e.options.onlyNew ? '新增' : '全部' }}</td>
+              <td class="small">{{ e.options.onlyNew ? '新增' : '全部' }}<template v-if="e.options.dsDate"> · ds_{{ e.options.dsDate }}</template><template v-if="e.regionIds?.length && e.regionIds.length < counties.length"> · {{ e.regionIds.length }} 个区县</template></td>
               <td>{{ e.audioCount }}</td>
               <td>{{ e.bytes ? mb(e.bytes) : '' }}</td>
               <td><span class="tag" :class="e.status === 'done' ? 'ok' : e.status === 'failed' ? 'bad' : 'blue'">{{ { running: `生成中 ${Math.round(e.progress * 100)}%`, done: '已完成', failed: '失败', voided: '已作废' }[e.status] }}</span><div v-if="e.error" class="bad small">{{ e.error }}</div></td>
               <td class="small">{{ e.createdBy }}</td>
-              <td><a v-if="e.status === 'done'" class="btn sm primary" :href="`/api/exports/${e.id}/download`"><Icon name="download" /> 下载</a></td>
+              <td>
+                <a v-if="e.status === 'done' && !e.purgedAt" class="btn sm primary" :href="`/api/exports/${e.id}/download`"><Icon name="download" /> 下载</a>
+                <span v-else-if="e.purgedAt" class="small muted" title="导出文件到期后自动删除，释放磁盘；需要时重新导出（不勾“只导出新增”）">文件已清理</span>
+                <div v-if="e.expiresAt" class="small muted">{{ fmtTime(e.expiresAt) }} 后自动删除</div>
+              </td>
             </tr>
           </tbody>
         </table>
@@ -624,6 +682,7 @@ const mb = (b: number) => (b > 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${(b / 1e6)
     <SplitDialog v-if="splitTarget" :pkg="splitTarget" @close="splitTarget = null" @done="load(); loadExportPreview()" />
     <ConfirmDialog v-if="ask" :title="ask.title" :message="ask.message" :ok-text="ask.okText" :danger="ask.danger" :busy="askBusy" @confirm="runAsk" @cancel="ask = null">
       <input v-if="ask.input" v-model="askInput" class="input" :placeholder="ask.input" autofocus />
+      <label v-if="ask.resize" class="row small">每包句数 <input v-model.number="resplitSize" type="number" min="1" max="5000" class="input" style="width: 100px" autofocus /></label>
     </ConfirmDialog>
     </template>
   </div>
@@ -668,6 +727,7 @@ tr:hover .icon-btn { opacity: 1; }
 .exp-opts .input { height: 30px; padding: 0 8px; margin: 0; font-size: 13px; }
 .exp-opts select.input { width: auto; }
 .exp-tree { border: 1px solid var(--line); border-radius: 8px; background: #fafafa; padding: 8px 12px; margin-bottom: 10px; line-height: 1.6; overflow-x: auto; white-space: nowrap; }
+.exp-counties { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; margin: 6px 0 8px; }
 .exp-adv { margin: 4px 0 10px; }
 .exp-adv summary { cursor: pointer; color: var(--muted); font-size: 13px; }
 .exp-adv[open] summary { margin-bottom: 6px; }

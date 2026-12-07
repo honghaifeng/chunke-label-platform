@@ -28,7 +28,8 @@ export function useAsk() {
     busy.value = true;
     try {
       await a.run();
-      ask.value = null;
+      // run 里可能换成了下一个确认框（如正确率不达标再确认一次），那就别关
+      if (ask.value === a) ask.value = null;
     } catch (err) {
       toast(errMsg(err), 'bad');
     } finally {

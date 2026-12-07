@@ -16,6 +16,8 @@ interface Worker {
   homeProvince: string; homeCity: string; homeCounty: string; locSource: string; orgId: number | null; orgName: string | null;
   recordings: number; settledSec: number; settledVoiceSec: number; reviewSec: number; activeSec: number; forced: number; failedTakes: number;
   activePackages: number; reviewPackages: number; approvedPackages: number; expiredPackages: number; lastRecordedAt: string | null;
+  /** 正式批次有效发声（已提交 + 已通过）与账号上限 */
+  formalUsedSec: number; formalCapSec: number;
 }
 interface Org { id: number; name: string }
 
@@ -240,7 +242,7 @@ const who = (w: Worker) => [w.gender ? GENDER_LABEL[w.gender] : '', w.age ? `${w
         <table class="grid">
           <thead><tr>
             <th style="width: 28px"><input type="checkbox" :checked="allPicked" :disabled="!paged.length" @change="pickAll(($event.target as HTMLInputElement).checked)" /></th>
-            <th>姓名</th><th>组织</th><th>家乡</th><th>实际时长</th><th>待审核 / 录制中</th><th>任务包<br /><span class="th-sub">通过 / 待审 / 进行</span></th><th>超时 / 强制</th><th>最近录音</th><th>审核权限</th><th></th>
+            <th>姓名</th><th>组织</th><th>家乡</th><th>实际时长</th><th title="正式批次有效发声（已提交待审 + 已通过）/ 账号上限；超出上限的部分不计入结算，领包时会超上限的包不让领">正式额度</th><th>待审核 / 录制中</th><th>任务包<br /><span class="th-sub">通过 / 待审 / 进行</span></th><th>超时 / 强制</th><th>最近录音</th><th>审核权限</th><th></th>
           </tr></thead>
           <tbody>
             <tr v-for="w in paged" :key="w.id" :class="{ off: !w.active }">
@@ -257,6 +259,7 @@ const who = (w: Worker) => [w.gender ? GENDER_LABEL[w.gender] : '', w.age ? `${w
                 <span v-if="w.locSource === 'gps'" class="tag" style="margin-left: 4px" title="注册时用定位获取"><Icon name="location" :size="12" /></span>
               </td>
               <td><b class="ok">{{ fmtHours(w.settledSec) }}</b></td>
+              <td :class="{ bad: w.formalUsedSec >= w.formalCapSec, warn: w.formalUsedSec < w.formalCapSec && w.formalUsedSec >= w.formalCapSec * 0.9 }">{{ fmtHours(w.formalUsedSec) }} / {{ fmtHours(w.formalCapSec) }}</td>
               <td>{{ w.reviewSec ? fmtHours(w.reviewSec) : '—' }}<div class="small muted">{{ w.activeSec ? fmtHours(w.activeSec) : '—' }}</div></td>
               <td>{{ w.approvedPackages }} / {{ w.reviewPackages }} / {{ w.activePackages }}</td>
               <td><span :class="w.expiredPackages ? 'warn' : 'muted'">{{ w.expiredPackages }}</span> / <span :class="w.forced ? 'warn' : 'muted'">{{ w.forced }}</span></td>
@@ -275,7 +278,7 @@ const who = (w: Worker) => [w.gender ? GENDER_LABEL[w.gender] : '', w.age ? `${w
                 </div>
               </td>
             </tr>
-            <tr v-if="!paged.length"><td colspan="11" class="empty">{{ workers.length ? '没有符合条件的兼职' : '还没有兼职。在“组织与邀请”里生成邀请链接发给兼职。' }}</td></tr>
+            <tr v-if="!paged.length"><td colspan="12" class="empty">{{ workers.length ? '没有符合条件的兼职' : '还没有兼职。在“组织与邀请”里生成邀请链接发给兼职。' }}</td></tr>
           </tbody>
         </table>
       </div>

@@ -11,6 +11,7 @@ import { intParams } from '../params';
 import { entriesForRegion, hintsFor, type OrthoEntry, type OrthoHint } from '../orthography';
 import { expireOverdue, LifeError, reviewApprove, reviewReturn, reviewVoid } from '../packageLife';
 import { CURRENT, labelFilesDir } from './batches';
+import { withTextStats } from '../textStats';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const STATUSES = ['submitted', 'approved', 'claimed', 'open', 'all'];
@@ -64,6 +65,7 @@ export function reviewRouter(ctx: AppCtx) {
               g.id as "regionId", g.province, g.city, g.county, u.id as "workerId", u.display_name as "workerName", o.name as "orgName",
               (select count(*) from sy_sentences s where s.package_id = p.id and s.status = 'done') as recorded,
               (select count(*) from sy_recordings c where c.package_id = p.id and c.status in ${CURRENT} and c.forced) as forced,
+              (select coalesce(sum(s.ref_duration_sec), 0) from sy_sentences s where s.package_id = p.id) as "refSec",
               (select coalesce(sum(c.duration_sec), 0) from sy_recordings c where c.package_id = p.id and c.status in ${CURRENT}) as "durationSec"
          from sy_packages p join sy_batches b on b.id = p.batch_id join sy_regions g on g.id = p.region_id
          left join sy_users u on u.id = p.claimed_by left join sy_organizations o on o.id = u.org_id
@@ -71,7 +73,7 @@ export function reviewRouter(ctx: AppCtx) {
       [status, batchId],
     );
     const total = (await ctx.db.query<{ n: number }>(`select count(*) as n from sy_packages p where ${where}`, [status, batchId])).rows[0].n;
-    res.json({ items: rows.rows, total, page, size });
+    res.json({ items: await withTextStats(ctx.db, rows.rows as Array<{ id: number }>), total, page, size });
   });
 
   /** 审核列表的批次下拉（审核员调不了 /api/batches） */
@@ -137,7 +139,7 @@ export function reviewRouter(ctx: AppCtx) {
   });
 
   // 审核通过时同一事务里推到标注平台（与管理员审核一致）
-  r.post('/packages/approve', life((req) => reviewApprove(ctx.db, req.user!.id, req.body?.ids, labelFilesDir(ctx))));
+  r.post('/packages/approve', life((req) => reviewApprove(ctx.db, req.user!.id, req.body?.ids, labelFilesDir(ctx), req.body?.force === true)));
   r.post('/packages/:pid/return', life((req) => reviewReturn(ctx.db, req.user!.id, ctx.config.packageHours, Number(req.params.pid), req.body)));
   r.post('/packages/:pid/void', life((req) => reviewVoid(ctx.db, req.user!.id, Number(req.params.pid))));
 

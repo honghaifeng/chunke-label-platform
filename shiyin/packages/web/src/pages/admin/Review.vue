@@ -12,11 +12,14 @@ import { fmtDateTime, fmtHours, fmtLeft, leftUrgent, pkgName } from '../../lib/t
 import Icon from '../../components/Icon.vue';
 import ConfirmDialog from '../../components/ConfirmDialog.vue';
 import Pager from '../../components/Pager.vue';
+import { approvePackages, LowAccuracyError, lowAccuracyMessage } from '../../lib/admin/approve';
+import TextAccuracy from '../../components/TextAccuracy.vue';
 
 interface Pkg {
   id: number; seq: number; name: string | null; size: number; status: string; claimedAt: string | null; submittedAt: string | null; deadlineAt: string | null;
   reviewedAt: string | null; returnedCount: number; batchId: number; batchName: string; province: string; city: string; county: string;
   workerId: number | null; workerName: string | null; orgName: string | null; recorded: number; forced: number; durationSec: number;
+  refSec: number; textChars: number; textErrors: number; textAccuracy: number | null;
 }
 
 const now = useNow();
@@ -81,12 +84,21 @@ function pick(id: number) {
   picked.value = s;
 }
 const { ask, busy: askBusy, open: openAsk, confirm: runAsk, cancel: cancelAsk } = useAsk();
-function approvePicked() {
+function approvePicked(force = false, lowMsg = '') {
   const ids = [...picked.value];
   openAsk({
-    title: `批量通过选中的 ${ids.length} 个任务包？`, message: '建议先抽查试听几句再批量通过。', okText: '全部通过',
+    title: force ? '方言文本正确率不达标，仍然通过？' : `批量通过选中的 ${ids.length} 个任务包？`, message: force ? lowMsg : '建议先抽查试听几句再批量通过。', okText: force ? '仍然通过' : '全部通过', danger: force,
     run: async () => {
-      await post('/api/review/packages/approve', { ids });
+      try {
+        await approvePackages('/api/review/packages/approve', ids, force);
+      } catch (err) {
+        if (err instanceof LowAccuracyError) {
+          const label = (id: number) => { const p = items.value.find((x) => x.id === id); return p ? `${p.county} ${p.name || `第 ${p.seq} 包`}` : `#${id}`; };
+          return approvePicked(true, lowAccuracyMessage(err, label));
+        }
+        throw err;
+      }
+      picked.value = new Set();
       toast(`已通过 ${ids.length} 个任务包`);
       await load();
     },
@@ -110,14 +122,14 @@ function approvePicked() {
       <div class="toolbar">
         <select v-model="batchId" class="input"><option value="">全部批次</option><option v-for="b in batches" :key="b.id" :value="String(b.id)">{{ b.name }}</option></select>
         <span class="grow" />
-        <button v-if="tab === 'submitted' && picked.size" class="btn sm primary" @click="approvePicked"><Icon name="check" /> 批量通过（{{ picked.size }}）</button>
+        <button v-if="tab === 'submitted' && picked.size" class="btn sm primary" @click="approvePicked()"><Icon name="check" /> 批量通过（{{ picked.size }}）</button>
         <button class="btn sm" @click="load"><Icon name="refresh" /> 刷新</button>
       </div>
       <div class="table-wrap">
         <table class="grid">
           <thead><tr>
             <th v-if="tab === 'submitted'" style="width: 28px"><input type="checkbox" :checked="allPicked" :disabled="!items.length" @change="picked = new Set(($event.target as HTMLInputElement).checked ? items.map((p) => p.id) : [])" /></th>
-            <th>批次</th><th>区县 · 包</th><th>兼职</th><th>句数</th><th>录音时长</th><th>强制提交</th>
+            <th>批次</th><th>区县 · 包</th><th>兼职</th><th>句数</th><th title="包里所有句子甲方参考时长之和">参考时长</th><th>录音时长</th><th title="审核后的方言文本与甲方原文逐字比对：总字数 · 错字数 · 错误占比；正确率低于 95% 标红">方言文本</th><th>强制提交</th>
             <th>{{ tab === 'claimed' ? '剩余时间' : tab === 'approved' ? '通过时间' : '提交时间' }}</th><th></th>
           </tr></thead>
           <tbody>
@@ -127,10 +139,13 @@ function approvePicked() {
               <td>{{ p.city || p.province }} · <b>{{ p.county }}</b> · {{ pkgName(p) }}<span v-if="p.returnedCount" class="tag warn" style="margin-left: 6px">退回过 {{ p.returnedCount }} 次</span></td>
               <td>{{ p.workerName }}<div v-if="p.orgName" class="small muted">{{ p.orgName }}</div></td>
               <td>{{ p.recorded }}/{{ p.size }}</td>
+              <td>{{ p.refSec ? fmtHours(p.refSec) : '—' }}</td>
               <td>{{ fmtHours(p.durationSec) }}</td>
+              <td><TextAccuracy :chars="p.textChars" :errors="p.textErrors" :accuracy="p.textAccuracy" /></td>
               <td :class="p.forced ? 'warn' : 'muted'">{{ p.forced || '—' }}</td>
               <td class="small">
-                <span v-if="tab === 'claimed'" :class="leftUrgent(p.deadlineAt, now) ? 'bad' : 'muted'">剩 {{ fmtLeft(p.deadlineAt, now) }}</span>
+                <span v-if="tab === 'claimed' && !p.deadlineAt" class="warn">退回重录，不限时</span>
+                <span v-else-if="tab === 'claimed'" :class="leftUrgent(p.deadlineAt, now) ? 'bad' : 'muted'">剩 {{ fmtLeft(p.deadlineAt, now) }}</span>
                 <span v-else class="muted">{{ fmtDateTime(tab === 'approved' ? p.reviewedAt : p.submittedAt) }}</span>
               </td>
               <td><button class="btn sm" :class="{ primary: tab === 'submitted' }" @click.stop="openPkg(p.id)">{{ tab === 'submitted' ? '审核' : '查看' }}</button></td>

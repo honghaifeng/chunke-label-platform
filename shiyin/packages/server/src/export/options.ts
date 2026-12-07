@@ -51,7 +51,7 @@ export function normalizeOptions(raw: Partial<ExportOptions> | undefined): { err
   o.supplier = String(o.supplier ?? '').trim();
   if (!/^[a-z0-9]{1,40}$/.test(o.supplier)) return { error: '供应商拼音只能是小写字母和数字（如 hangzhouchunke）' };
   if (o.phase !== '试录' && o.phase !== '正式') return { error: '阶段只能是“试录”或“正式”' };
-  if (!/^\d{8}$/.test(o.dsDate)) return { error: '日期分区格式为 YYYYMMDD' };
+  if (!/^\d{8}(_[1-9]\d{0,2})?$/.test(o.dsDate)) return { error: '日期分区格式为 YYYYMMDD，返修提交写 YYYYMMDD_N' };
   if (!/^[_a-z0-9]{0,20}$/.test(o.metaSuffix)) return { error: 'metadata 后缀只能是小写字母、数字和下划线，如 _train' };
   if (o.timing !== 'voice' && o.timing !== 'file') return { error: '时间戳口径不正确' };
   o.noisyLabel = String(o.noisyLabel ?? '').trim();

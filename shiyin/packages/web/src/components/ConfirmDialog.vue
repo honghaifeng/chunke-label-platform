@@ -52,7 +52,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKey));
 .dlg-icon { flex: none; width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center; background: var(--accent-weak); color: var(--accent); }
 .dlg-icon.danger { background: var(--red-weak); color: var(--red); }
 .dlg-title { font-size: 16px; font-weight: 600; line-height: 36px; }
-.dlg-msg { font-size: 13px; color: var(--muted); line-height: 1.6; margin-top: -4px; }
+.dlg-msg { font-size: 13px; color: var(--muted); line-height: 1.6; margin-top: -4px; white-space: pre-line; }
 .dlg-body { padding: 10px 18px 16px 66px; }
 .icon-btn { border: 0; background: none; color: var(--faint); padding: 6px; border-radius: 6px; display: grid; place-items: center; }
 .icon-btn:hover { background: #f3f4f6; color: var(--ink); }

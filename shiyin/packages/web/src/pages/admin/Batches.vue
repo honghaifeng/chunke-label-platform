@@ -23,7 +23,7 @@ const error = ref('');
 const showImport = ref(false);
 const pre = ref<Preview | null>(null);
 const name = ref('');
-const phase = ref<'试录' | '正式'>('试录');
+const phase = ref<'试录' | '正式'>('正式');
 const size = ref(100);
 const busy = ref(false);
 const importError = ref('');
@@ -64,7 +64,8 @@ async function pick(e: Event) {
     if (!useful.length) throw new Error('所选内容里没有 *_metadata.jsonl，请选甲方需求包的文件夹');
     pre.value = await postForm<Preview>('/api/batches/import/preview', f, { timeoutMs: 10 * 60_000 });
     name.value = pre.value.suggestedName;
-    phase.value = /正式/.test(name.value) ? '正式' : '试录';
+    // 默认正式；只有文件夹名写明“试录”时才选试录
+    phase.value = /试录/.test(name.value) ? '试录' : '正式';
   } catch (err) {
     importError.value = (err as Error).message;
   } finally {

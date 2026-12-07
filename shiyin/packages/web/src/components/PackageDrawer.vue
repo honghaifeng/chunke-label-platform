@@ -11,6 +11,7 @@ import { CLAIM_OUTCOME, fmtDateTime, fmtHours, fmtLeft, leftUrgent, PACKAGE_STAT
 import ConfirmDialog from './ConfirmDialog.vue';
 import Icon from './Icon.vue';
 import SplitDialog from './SplitDialog.vue';
+import { approvePackages, LowAccuracyError, lowAccuracyMessage } from '../lib/admin/approve';
 
 interface Pkg {
   id: number; seq: number; name: string | null; published: boolean; size: number; status: string; batchId: number; regionId: number; province: string; city: string; county: string; workerName: string | null;
@@ -95,7 +96,7 @@ async function runAsk() {
   const a = ask.value;
   if (!a) return;
   await a.run();
-  ask.value = null;
+  if (ask.value === a) ask.value = null;
 }
 
 const reviewing = computed(() => pkg.value?.status === 'submitted');
@@ -148,11 +149,27 @@ function toggle(id: number) {
   marked.value = s;
 }
 
-const approve = () => act(() => post('/api/batches/packages/approve', { ids: [props.pkgId] }), '已审核通过，时长已计入兼职').then((ok) => { showNext.value = ok && !!props.nextId; });
+/**
+ * 通过；方言文本正确率低于 95% 时先弹确认（可以取消后打回），确认后带 force 再通过。
+ * then：通过后做什么（显示“下一个”或直接打开下一个包）
+ */
+async function approveChecked(okMsg: string, then: (ok: boolean) => void) {
+  try {
+    await approvePackages('/api/batches/packages/approve', [props.pkgId]);
+    then(await act(async () => {}, okMsg));
+  } catch (err) {
+    if (!(err instanceof LowAccuracyError)) return toast((err as Error).message, 'bad');
+    ask.value = {
+      title: '方言文本正确率不达标，仍然通过？', message: lowAccuracyMessage(err, () => '本包'), okText: '仍然通过', danger: true,
+      run: async () => then(await act(() => approvePackages('/api/batches/packages/approve', [props.pkgId], true), okMsg)),
+    };
+  }
+}
+const approve = () => approveChecked('已审核通过，时长已计入兼职', (ok) => { showNext.value = ok && !!props.nextId; });
 /** 通过后直接打开下一个待审核的包 */
-async function approveNext() {
+function approveNext() {
   const next = props.nextId;
-  if ((await act(() => post('/api/batches/packages/approve', { ids: [props.pkgId] }), '已审核通过')) && next) emit('open', next);
+  return approveChecked('已审核通过', (ok) => { if (ok && next) emit('open', next); });
 }
 
 /** 试听：可以播完自动播下一句，连着听完一整包 */
@@ -245,7 +262,8 @@ const cols = computed(() => (editable.value ? 4 : reviewing.value ? 8 : 7));
     <div v-if="pkg" class="drawer-body">
       <div v-if="!editable" class="meta">
         <div v-if="pkg.claimedAt"><span>领取</span>{{ fmtDateTime(pkg.claimedAt) }}</div>
-        <div v-if="pkg.status === 'claimed'"><span>截止</span><b :class="leftUrgent(pkg.deadlineAt, now) ? 'bad' : ''">{{ fmtDateTime(pkg.deadlineAt) }}（剩 {{ fmtLeft(pkg.deadlineAt, now) }}）</b></div>
+        <div v-if="pkg.status === 'claimed' && !pkg.deadlineAt"><span>截止</span><b class="warn">审核退回重录，不限时（不会超时释放）</b></div>
+        <div v-else-if="pkg.status === 'claimed'"><span>截止</span><b :class="leftUrgent(pkg.deadlineAt, now) ? 'bad' : ''">{{ fmtDateTime(pkg.deadlineAt) }}（剩 {{ fmtLeft(pkg.deadlineAt, now) }}）</b></div>
         <div v-if="pkg.submittedAt"><span>提交</span>{{ fmtDateTime(pkg.submittedAt) }}</div>
         <div v-if="pkg.reviewedAt"><span>审核</span>{{ fmtDateTime(pkg.reviewedAt) }} {{ pkg.reviewerName }}</div>
         <div v-if="pkg.returnedCount"><span>退回</span>{{ pkg.returnedCount }} 次<template v-if="pkg.reviewNote">：{{ pkg.reviewNote }}</template></div>
@@ -266,7 +284,7 @@ const cols = computed(() => (editable.value ? 4 : reviewing.value ? 8 : 7));
         </div>
       </div>
       <div v-else-if="pkg.status === 'claimed'" class="row" style="margin-bottom: 12px">
-        <button class="btn sm" :disabled="busy" @click="extend"><Icon name="clock" /> 延期</button>
+        <button v-if="pkg.deadlineAt" class="btn sm" :disabled="busy" @click="extend"><Icon name="clock" /> 延期</button>
         <button class="btn sm danger" :disabled="busy" @click="reclaim">收回</button>
       </div>
       <p v-if="showNext && nextId" class="banner ok row between">

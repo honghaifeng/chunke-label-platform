@@ -92,3 +92,52 @@ export async function deletePackage(q: Queryable, packageId: number): Promise<vo
   await q.query('update sy_sentences set package_id = null where package_id = $1', [packageId]);
   await q.query('delete from sy_packages where id = $1', [packageId]);
 }
+
+/**
+ * 按新的每包句数整体重分：只动“没人领过”的包（open、从没有领取记录、没有录音），
+ * 被领过的（录制中、待审核、已通过、领了又释放的）原样保留。
+ * 每个区县把可重分包里的句子按原顺序合在一起，重新切成每包 size 句；新包编号接在保留的包后面。
+ * 新包的发布状态：这个区县被重分的包全部已发布才发布，否则都不发布（管理员再勾选发布）。
+ * 未分包的句子不动。同时把批次的 package_size 改成 size（之后拆包等默认用它）。
+ */
+export async function resplitBatch(q: Queryable, batchId: number, size: number): Promise<{ removed: number; created: number; sentences: number; regions: number }> {
+  if (!Number.isInteger(size) || size < 1 || size > 5000) throw new EditError('每包句数应在 1～5000 之间', 400);
+  if (!(await q.query('select 1 from sy_batches where id = $1', [batchId])).rowCount) throw new EditError('批次不存在', 404);
+  const free = (await q.query<{ id: number; region_id: number; published: boolean }>(
+    `select p.id, p.region_id, p.published from sy_packages p
+      where p.batch_id = $1 and p.status = 'open'
+        and not exists (select 1 from sy_package_claims pc where pc.package_id = p.id)
+        and not exists (select 1 from sy_recordings c where c.package_id = p.id)
+      order by p.region_id, p.seq`,
+    [batchId],
+  )).rows;
+  const byRegion = new Map<number, { ids: number[]; published: boolean }>();
+  for (const p of free) {
+    const g = byRegion.get(p.region_id) ?? { ids: [], published: true };
+    g.ids.push(p.id);
+    g.published &&= !!p.published;
+    byRegion.set(p.region_id, g);
+  }
+  let created = 0;
+  let sentences = 0;
+  for (const [regionId, g] of byRegion) {
+    // 原顺序：先按原包编号，再按句子在包里的顺序
+    const ids = (await q.query<{ id: number }>(
+      `select s.id from sy_sentences s join sy_packages p on p.id = s.package_id where s.package_id in (select value from json_each($1)) order by p.seq, s.seq`, [g.ids],
+    )).rows.map((r) => r.id);
+    await q.query('update sy_sentences set package_id = null where package_id in (select value from json_each($1))', [g.ids]);
+    await q.query('delete from sy_packages where id in (select value from json_each($1))', [g.ids]);
+    let seq = (await q.query<{ n: number }>('select coalesce(max(seq), 0) as n from sy_packages where batch_id = $1 and region_id = $2', [batchId, regionId])).rows[0].n;
+    for (let i = 0; i < ids.length; i += size) {
+      const chunk = ids.slice(i, i + size);
+      const pid = (await q.query<{ id: number }>(
+        'insert into sy_packages(batch_id, region_id, seq, size, published) values ($1, $2, $3, $4, $5) returning id', [batchId, regionId, ++seq, chunk.length, g.published],
+      )).rows[0].id;
+      await q.query('update sy_sentences set package_id = $2 where id in (select value from json_each($1))', [chunk, pid]);
+      created++;
+    }
+    sentences += ids.length;
+  }
+  await q.query('update sy_batches set package_size = $2 where id = $1', [batchId, size]);
+  return { removed: free.length, created, sentences, regions: byRegion.size };
+}
