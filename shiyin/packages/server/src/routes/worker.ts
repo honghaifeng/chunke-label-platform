@@ -11,6 +11,7 @@ import { requireUser } from '../auth/session';
 import type { Queryable } from '../db';
 import { CURRENT } from './batches';
 import { expireOverdue, reopenPackage } from '../packageLife';
+import { logLine, logWho, uaTag } from '../log';
 import { intParams } from '../params';
 import { nextSpeakerCode } from '../speakerCode';
 import { fmtDuration, formalQuota } from '../workerQuota';
@@ -80,9 +81,23 @@ export function workerRouter(ctx: AppCtx) {
     const b = (req.body ?? {}) as Record<string, unknown>;
     const str = (v: unknown, n: number) => String(v ?? '').slice(0, n);
     const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
-    await audit(ctx.db, uid, 'client_error', str(b.kind, 40), {
+    // 环境参数（屏幕、内存、网络、存储、页面状态等）：只收一层的简单值，最多 40 项
+    const env: Record<string, string | number | boolean | null> = {};
+    if (b.env && typeof b.env === 'object') {
+      for (const [k, v] of Object.entries(b.env as Record<string, unknown>).slice(0, 40)) {
+        env[k.slice(0, 40)] = typeof v === 'number' || typeof v === 'boolean' || v === null ? v : str(v, 120);
+      }
+    }
+    const detail = {
       name: str(b.name, 80), message: str(b.message, 300), ua: str(b.ua, 300), path: str(b.path, 100),
-      usage: num(b.usage), quota: num(b.quota), online: b.online === true,
+      usage: num(b.usage), quota: num(b.quota), online: b.online === true, env,
+    };
+    await audit(ctx.db, uid, 'client_error', str(b.kind, 40), detail);
+    logLine('warn', 'client-error', {
+      kind: str(b.kind, 40), user: logWho(req), err: JSON.stringify(`${detail.name} ${detail.message}`.trim()),
+      browser: JSON.stringify(uaTag(detail.ua)), page: detail.path, online: detail.online,
+      storage: detail.quota ? `${Math.round((detail.usage ?? 0) / 1048576)}MB/${Math.round(detail.quota / 1048576)}MB` : null,
+      env, ua: JSON.stringify(detail.ua),
     });
     res.json({ ok: true });
   });

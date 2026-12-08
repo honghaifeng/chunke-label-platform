@@ -6,6 +6,7 @@ import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue';
 import type { QcIssue } from '@shiyin/shared';
 import { MicResumeTimeoutError, MicSession, preloadWorklet, type ProcessingFlags } from './recorder';
 import { processInBackground, warmUpProcessor, type ProcessedRecording } from './process';
+import { reportClientError } from './recordingQueue';
 
 export type TakePhase = 'idle' | 'opening' | 'arming' | 'speaking' | 'finishing' | 'processing' | 'review';
 
@@ -61,6 +62,7 @@ export function useTake() {
       if (fresh) await new Promise((r) => setTimeout(r, WARMUP_MS));
     } catch (err) {
       phase.value = 'idle';
+      reportClientError('mic_open', err);
       const e = err as DOMException;
       error.value =
         err instanceof MicResumeTimeoutError ? err.message
@@ -106,6 +108,7 @@ export function useTake() {
       audioSrc.value = URL.createObjectURL(new Blob([r.wav as BlobPart], { type: 'audio/wav' }));
       phase.value = 'review';
     } catch (err) {
+      reportClientError('process', err);
       error.value = `处理失败：${(err as Error).message}`;
       phase.value = 'idle';
     }

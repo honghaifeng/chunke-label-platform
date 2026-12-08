@@ -185,24 +185,70 @@ export function errName(err: unknown): string {
   return String(err).slice(0, 40);
 }
 
+/** 页面切到后台的次数、最近一次在后台待了多久（华为 / 微信切后台后最容易出问题） */
+const bg = { hidden: 0, lastHiddenAt: 0, lastHiddenSec: 0 };
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') {
+    bg.hidden++;
+    bg.lastHiddenAt = Date.now();
+  } else if (bg.lastHiddenAt) {
+    bg.lastHiddenSec = Math.round((Date.now() - bg.lastHiddenAt) / 1000);
+  }
+});
+
+/** 诊断用的环境参数：屏幕、内存、网络、存储、页面状态、队列状态。拿不到的项就不填 */
+async function clientEnv(): Promise<Record<string, string | number | boolean | null>> {
+  const nav = navigator as Navigator & {
+    deviceMemory?: number;
+    connection?: { effectiveType?: string; downlink?: number; rtt?: number; saveData?: boolean; type?: string };
+  };
+  const c = nav.connection;
+  const persisted = await navigator.storage?.persisted?.().catch(() => null);
+  return {
+    screen: `${screen.width}x${screen.height}@${window.devicePixelRatio}`,
+    viewport: `${window.innerWidth}x${window.innerHeight}`,
+    memGB: nav.deviceMemory ?? null,
+    cpu: navigator.hardwareConcurrency ?? null,
+    net: c ? [c.type, c.effectiveType].filter(Boolean).join('/') || null : null,
+    downlink: c?.downlink ?? null,
+    rtt: c?.rtt ?? null,
+    saveData: c?.saveData ?? null,
+    lang: navigator.language,
+    visible: document.visibilityState,
+    pageSec: Math.round(performance.now() / 1000),
+    bgCount: bg.hidden,
+    lastBgSec: bg.lastHiddenSec || null,
+    persisted: persisted ?? null,
+    idb: typeof indexedDB !== 'undefined',
+    cookie: navigator.cookieEnabled,
+    pending: recQueue.pending,
+    direct: recQueue.direct,
+    storageBroken: recQueue.storageBroken,
+    uploaded: recQueue.uploaded,
+  };
+}
+
 /**
- * 把手机端的存储错误报给后台（审计“client_error”），用来统计哪些机型、浏览器出问题。
+ * 把手机端的错误（存储、麦克风、录音处理、页面脚本）报给后台：审计“client_error”，服务器日志 [client-error]，
+ * 带浏览器、机型和上面的环境参数，用来排查哪些机型、浏览器出问题。
  * 每种错误每次打开页面最多报 5 次；报不上去就算了，不影响录音。
  */
 const reported = new Map<string, number>();
 export function reportClientError(kind: string, err: unknown) {
   const n = reported.get(kind) ?? 0;
-  if (n >= 5 || auth.user?.id == null) return;
+  // 读不出来会每 5 秒重试一次，报 2 次就够了
+  if (n >= (kind === 'idb_read' ? 2 : 5) || auth.user?.id == null) return;
   reported.set(kind, n + 1);
   const e = err as { name?: string; message?: string } | null;
   void (async () => {
     const est = await navigator.storage?.estimate?.().catch(() => null);
+    const env = await clientEnv().catch(() => ({}));
     await fetch('/api/w/client-error', {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-shiyin': '1' },
       body: JSON.stringify({
         kind, name: e?.name ?? '', message: String(e?.message ?? err ?? '').slice(0, 300), ua: navigator.userAgent,
-        usage: est?.usage ?? null, quota: est?.quota ?? null, online: navigator.onLine, path: location.pathname,
+        usage: est?.usage ?? null, quota: est?.quota ?? null, online: navigator.onLine, path: location.pathname, env,
       }),
     });
   })().catch(() => {});
@@ -415,6 +461,9 @@ export function startRecordingQueue() {
     void drainRecordings(true);
   });
   window.addEventListener('offline', () => (recQueue.online = false));
+  // 页面脚本报错也报给后台（每种每次打开页面最多 5 条）
+  window.addEventListener('error', (e) => reportClientError('js_error', e.error ?? new Error(`${e.message} @${e.filename}:${e.lineno}`)));
+  window.addEventListener('unhandledrejection', (e) => reportClientError('js_rejection', e.reason));
   // 申请持久存储，减少浏览器清理本地录音（不支持或被拒绝都没关系）
   void navigator.storage?.persist?.().catch(() => false);
   // 换账号 / 重新登录：重算“我的”和“别人的”，并立即上传

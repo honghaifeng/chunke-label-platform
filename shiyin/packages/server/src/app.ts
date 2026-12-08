@@ -6,6 +6,7 @@ import { requireAccessCode } from './auth';
 import { loadUser, requireCsrfHeader } from './auth/session';
 import type { Config } from './config';
 import type { Db } from './db';
+import { logLine, logWho, requestErrorLog, uaTag } from './log';
 import { m0Router } from './m0';
 import { authRouter } from './routes/auth';
 import { batchesRouter } from './routes/batches';
@@ -53,6 +54,8 @@ export function createApp(ctx: AppCtx) {
 
   // 正式功能：账号登录 + 写操作必须带安全请求头
   app.use('/api', requireCsrfHeader, loadUser(ctx.db));
+  // 接口报错打日志（带账号、浏览器），便于排查兼职反馈的问题
+  app.use('/api', requestErrorLog);
   app.use('/api/auth', authRouter(ctx));
   app.use('/api/users', usersRouter(ctx));
   app.use('/api/regions/:regionId/sentences', corpusRouter(ctx));
@@ -78,11 +81,12 @@ export function createApp(ctx: AppCtx) {
     app.get(/^\/(?!api\/).*/, (_req, res) => res.sendFile(path.join(ctx.config.webDist, 'index.html')));
   }
 
-  app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+  app.use((err: unknown, req: Request, res: Response, _next: NextFunction) => {
     if (err instanceof multer.MulterError) {
       return res.status(400).json({ error: err.code === 'LIMIT_FILE_SIZE' ? '录音文件过大' : `上传错误：${err.message}` });
     }
     if ((err as { type?: string })?.type === 'entity.parse.failed') return res.status(400).json({ error: '请求内容不是合法 JSON' });
+    logLine('error', 'api-exception', { req: `${req.method} ${req.originalUrl.split('?')[0]}`, user: logWho(req), browser: JSON.stringify(uaTag(req.get('user-agent') ?? '')) });
     console.error(err);
     res.status(500).json({ error: '服务器内部错误' });
   });
