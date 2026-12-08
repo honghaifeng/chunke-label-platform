@@ -99,7 +99,7 @@ export const BATCH_STATUS = {
   closed: { label: '已结束', tone: 'st st-closed' },
 } as const;
 export const CLAIM_OUTCOME: Record<string, string> = {
-  approved: '审核通过', expired: '超时释放', released: '主动放弃', reclaimed: '管理员收回', voided: '作废重发',
+  approved: '审核通过', expired: '超时释放', released: '主动放弃', reclaimed: '管理员重新委派', voided: '作废重发',
 };
 
 /** 任务包时限：12 → “12 小时”；0.1 → “6 分钟” */

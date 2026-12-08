@@ -15,6 +15,7 @@ import Icon from '../../components/Icon.vue';
 import ConfirmDialog from '../../components/ConfirmDialog.vue';
 import { approvePackages, LowAccuracyError, lowAccuracyMessage } from '../../lib/admin/approve';
 import { isReturning, toastReturned, undoReturn, undoReturnInfo, undoReturnMessage, type UndoReturnInfo } from '../../lib/admin/undoReturn';
+import { auth } from '../../lib/auth';
 
 interface Pkg {
   id: number; seq: number; name: string | null; size: number; status: string; batchId: number; batchName: string; regionId: number;
@@ -370,6 +371,23 @@ function undoPkg() {
     },
   };
 }
+/** 重新委派（只管理员，录制中的包）：作废当前兼职在这个包里的录音，任务包重新发布给别人领 */
+const isAdmin = computed(() => auth.user?.role === 'admin');
+function reassign() {
+  const p = pkg.value;
+  if (!p) return;
+  const n = totals.value.recorded;
+  ask.value = {
+    title: `重新委派：把这个任务包从 ${p.workerName ?? '兼职'} 手里收回？`,
+    message: `${p.workerName ?? '兼职'} 在这个包里已录的 ${n} 句（${fmtHours(totals.value.duration)}）将全部作废，不计时长（后台“语音明细”里仍能查看）；任务包重新发布，所有兼职都可以领取。\n此操作不能撤销。`,
+    okText: n ? `作废 ${n} 句录音并重新委派` : '重新委派', danger: true,
+    run: async () => {
+      await post(`/api/batches/packages/${pid.value}/reclaim`);
+      toast('已重新委派：录音已作废，任务包已重新发布');
+      await load();
+    },
+  };
+}
 function voidPkg() {
   ask.value = {
     title: '作废这个任务包？', message: '包里的录音全部作废、不计时长，任务包重新开放给其他人领取。', okText: '作废重发', danger: true,
@@ -413,6 +431,7 @@ onMounted(() => {
           <button v-if="pkg.status === 'submitted'" class="btn primary" :disabled="busy" @click="approve()"><Icon name="check" /> 通过</button>
           <button v-if="reviewable" class="btn" :disabled="busy" @click="giveBack">打回{{ marked.size ? `所选（${marked.size} 句）` : '' }}</button>
           <button v-if="pkg.status === 'submitted'" class="btn danger" :disabled="busy" @click="voidPkg">作废</button>
+          <button v-if="isAdmin && pkg.status === 'claimed'" class="btn danger" :disabled="busy" title="作废当前兼职的录音，任务包重新发布给别人领" @click="reassign">重新委派</button>
           <button v-if="undo" class="btn" :disabled="busy || !undo.ok" :title="undo.ok ? '审核点错了：恢复到打回前的状态' : undo.reason" @click="undoPkg">撤销打回</button>
           <span v-if="undo && !undo.ok" class="small muted">{{ undo.reason }}</span>
         </template>

@@ -105,7 +105,7 @@ const place = (p: { city?: string; province?: string; county: string }) => `${p.
     </div>
 
     <div v-for="l in data?.lost ?? []" :key="`${l.id}-${l.endedAt}`" class="banner warn small">
-      {{ l.county }} 第 {{ l.seq }} 包{{ l.outcome === 'expired' ? '超时没提交，已自动释放' : l.outcome === 'voided' ? '审核未通过，已作废' : '已被管理员收回' }}（{{ fmtDateTime(l.endedAt) }}），这个包里录的不计时长。
+      {{ l.county }} 第 {{ l.seq }} 包{{ l.outcome === 'expired' ? '超时没提交，已自动释放' : l.outcome === 'voided' ? '审核未通过，已作废' : '已被管理员重新委派给其他人' }}（{{ fmtDateTime(l.endedAt) }}），这个包里录的不计时长。
     </div>
 
     <template v-if="active.length">

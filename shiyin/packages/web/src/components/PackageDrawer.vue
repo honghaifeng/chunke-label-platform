@@ -1,6 +1,7 @@
 <script setup lang="ts">
 /**
- * 任务包抽屉：逐句试听、历次领取记录；待审核的包在这里审核（通过 / 退回修改 / 作废重发），录制中的可以延期、收回。
+ * 任务包抽屉：逐句试听、历次领取记录；待审核的包在这里审核（通过 / 退回修改 / 作废重发），录制中的可以延期。
+ * 换人录（作废录音、重新发布）在审核页的“重新委派”，不放在这里，免得和“撤销打回”等按钮挨着误点。
  * 还没人领的包（传了 targets 时）可以调整：勾选句子移到别的包 / 新建包 / 移出到未分包，按每包 N 句拆分，删除包。
  */
 import { computed, nextTick, onMounted, ref, watch } from 'vue';
@@ -243,12 +244,6 @@ function undoPkg() {
     run: () => act(() => undoReturn(props.pkgId)),
   };
 }
-function reclaim() {
-  ask.value = {
-    title: `收回 ${pkg.value?.workerName} 领的任务包？`, message: '已录的不计时长（后台仍可查看），其他人可以重新领取。', okText: '收回', danger: true,
-    run: () => act(() => post(`/api/batches/packages/${props.pkgId}/reclaim`), '已收回'),
-  };
-}
 const itemState = (it: Item) => (it.status !== 'done' ? ['未录', ''] : it.forced ? ['强制提交', 'warn'] : ['已录', 'ok']);
 /** 调整模式下“状态/时长/录制次数”都是空的，不显示 */
 const cols = computed(() => (editable.value ? 4 : reviewing.value ? 8 : 7));
@@ -303,7 +298,6 @@ const cols = computed(() => (editable.value ? 4 : reviewing.value ? 8 : 7));
         <button v-if="pkg.deadlineAt" class="btn sm" :disabled="busy" @click="extend"><Icon name="clock" /> 延期</button>
         <button v-if="undo" class="btn sm" :disabled="busy || !undo.ok" :title="undo.ok ? '审核点错了：恢复到打回前的状态' : undo.reason" @click="undoPkg">撤销打回</button>
         <span v-if="undo && !undo.ok" class="small muted">{{ undo.reason }}</span>
-        <button class="btn sm danger" :disabled="busy" @click="reclaim">收回</button>
       </div>
       <p v-if="showNext && nextId" class="banner ok row between">
         <span>已审核通过</span>
