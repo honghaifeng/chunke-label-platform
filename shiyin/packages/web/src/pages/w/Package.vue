@@ -140,9 +140,10 @@ async function submitTake(forced: boolean) {
   const uid = auth.user?.id;
   saveError.value = '';
   saving.value = true;
+  let mode: 'queued' | 'direct';
   try {
     if (uid == null) throw new Error('未登录');
-    await enqueueRecording(
+    mode = await enqueueRecording(
       {
         id: uuid(), sentenceId: it.sentenceId, speakerId: 0, transcript: it.textDialect, noiseScene: noiseScene.value,
         clientCreatedAt: new Date().toISOString(), clientAnalysis: r.final, device: take.deviceInfo(), forced,
@@ -152,14 +153,19 @@ async function submitTake(forced: boolean) {
       { userId: uid, packageId: pid },
     );
   } catch (err) {
-    // 写入本地队列失败（存储满、无痕模式等）：保留这条录音，让兼职再点一次
-    console.error('录音写入本地队列失败', err);
-    saveError.value = '保存失败，请不要离开页面。可以再点一次提交重试，多次失败请联系管理员。';
+    // 本地存不进、直接上传也失败（多半是网络不通）：保留这条录音，让兼职再点一次
+    console.error('录音保存失败', err);
+    saveError.value = `保存失败：${(err as Error).message}。请不要离开页面，检查网络后再点一次提交；多次失败请截图联系管理员。`;
     return;
   } finally {
     saving.value = false;
   }
-  await refreshPending().catch(() => {});
+  if (mode === 'direct') {
+    // 已直接传到服务器：重新拉任务包，这句显示为已录
+    await sync();
+  } else {
+    await refreshPending().catch(() => {});
+  }
   nextTodo();
 }
 

@@ -9,7 +9,8 @@ onMounted(() => startRecordingQueue());
 </script>
 
 <template>
-  <div v-if="!quiet || recQueue.pending || !recQueue.online" class="qbar">
+  <div v-if="!quiet || recQueue.pending || !recQueue.online || recQueue.storageBroken" class="qbar">
+    <span v-if="recQueue.storageBroken" class="warn" title="这个浏览器不让网页在手机上暂存录音，录完会直接上传，请保持网络畅通">手机暂存不可用，录音直接上传 ·</span>
     <span v-if="recQueue.progress" class="ok-text">正在上传第 {{ recQueue.progress.current }}/{{ recQueue.progress.total }} 条</span>
     <span v-else :class="{ warn: !recQueue.online }">{{ recQueue.online ? '' : '离线 · ' }}待上传 {{ recQueue.pending }}</span>
     <span v-if="recQueue.pending && recQueue.retryError && !recQueue.progress" class="err" :title="recQueue.retryError">{{ recQueue.retryError }}</span>

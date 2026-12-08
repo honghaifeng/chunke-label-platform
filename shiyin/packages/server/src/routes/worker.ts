@@ -64,6 +64,29 @@ export function workerRouter(ctx: AppCtx) {
   r.use(requireUser('recorder'));
   intParams(r, 'id');
 
+  /**
+   * 手机端存储错误上报（华为浏览器、微信内置浏览器存不进录音等），记进审计 client_error，用于统计机型 / 浏览器。
+   * 每个账号每小时最多记 30 条，字段截断，防止刷屏。
+   */
+  const errCount = new Map<number, { n: number; reset: number }>();
+  r.post('/client-error', async (req, res) => {
+    const uid = req.user!.id;
+    const now = Date.now();
+    const c = errCount.get(uid);
+    const cur = c && c.reset > now ? c : { n: 0, reset: now + 3_600_000 };
+    cur.n++;
+    errCount.set(uid, cur);
+    if (cur.n > 30) return res.json({ ok: true, skipped: true });
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    const str = (v: unknown, n: number) => String(v ?? '').slice(0, n);
+    const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+    await audit(ctx.db, uid, 'client_error', str(b.kind, 40), {
+      name: str(b.name, 80), message: str(b.message, 300), ua: str(b.ua, 300), path: str(b.path, 100),
+      usage: num(b.usage), quota: num(b.quota), online: b.online === true,
+    });
+    res.json({ ok: true });
+  });
+
   r.get('/me', async (req, res) => {
     const u = (await ctx.db.query(
       `select u.id, u.display_name as "displayName", u.phone, u.gender, u.age, u.occupation, u.home_province as "homeProvince",
