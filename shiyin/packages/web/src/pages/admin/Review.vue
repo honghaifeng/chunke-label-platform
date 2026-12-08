@@ -14,12 +14,15 @@ import ConfirmDialog from '../../components/ConfirmDialog.vue';
 import Pager from '../../components/Pager.vue';
 import { approvePackages, LowAccuracyError, lowAccuracyMessage } from '../../lib/admin/approve';
 import TextAccuracy from '../../components/TextAccuracy.vue';
+import { isReturning, undoReturn, undoReturnInfo, undoReturnMessage, type UndoReturnInfo } from '../../lib/admin/undoReturn';
 
 interface Pkg {
   id: number; seq: number; name: string | null; size: number; status: string; claimedAt: string | null; submittedAt: string | null; deadlineAt: string | null;
   reviewedAt: string | null; returnedCount: number; batchId: number; batchName: string; province: string; city: string; county: string;
   workerId: number | null; workerName: string | null; orgName: string | null; recorded: number; forced: number; durationSec: number;
   refSec: number; textChars: number; textErrors: number; textAccuracy: number | null;
+  /** 打回之后兼职新录的条数（0 才能撤销打回） */
+  newSinceReturn: number;
 }
 
 const now = useNow();
@@ -84,6 +87,27 @@ function pick(id: number) {
   picked.value = s;
 }
 const { ask, busy: askBusy, open: openAsk, confirm: runAsk, cancel: cancelAsk } = useAsk();
+
+/** 录制中的退回包：撤销打回（先问后端能不能撤、恢复成什么） */
+async function undoRow(p: Pkg) {
+  let i: UndoReturnInfo;
+  try {
+    i = await undoReturnInfo(p.id);
+  } catch (err) {
+    return toast(errMsg(err), 'bad');
+  }
+  if (!i.ok) {
+    toast(i.reason ?? '不能撤销', 'bad');
+    return load();
+  }
+  openAsk({
+    title: `撤销打回 ${p.county} · ${pkgName(p)}？`, message: undoReturnMessage(i, p.workerName), okText: '撤销打回',
+    run: async () => {
+      await undoReturn(p.id);
+      await load();
+    },
+  });
+}
 function approvePicked(force = false, lowMsg = '') {
   const ids = [...picked.value];
   openAsk({
@@ -148,7 +172,13 @@ function approvePicked(force = false, lowMsg = '') {
                 <span v-else-if="tab === 'claimed'" :class="leftUrgent(p.deadlineAt, now) ? 'bad' : 'muted'">剩 {{ fmtLeft(p.deadlineAt, now) }}</span>
                 <span v-else class="muted">{{ fmtDateTime(tab === 'approved' ? p.reviewedAt : p.submittedAt) }}</span>
               </td>
-              <td><button class="btn sm" :class="{ primary: tab === 'submitted' }" @click.stop="openPkg(p.id)">{{ tab === 'submitted' ? '审核' : '查看' }}</button></td>
+              <td class="nowrap">
+                <button
+                  v-if="tab === 'claimed' && isReturning(p)" class="btn sm" :disabled="askBusy || p.newSinceReturn > 0"
+                  :title="p.newSinceReturn ? `兼职打回后已重录 ${p.newSinceReturn} 条，不能撤销` : '审核点错了：恢复到打回前的状态'" @click.stop="undoRow(p)"
+                >撤销打回</button>
+                <button class="btn sm" :class="{ primary: tab === 'submitted' }" @click.stop="openPkg(p.id)">{{ tab === 'submitted' ? '审核' : '查看' }}</button>
+              </td>
             </tr>
             <tr v-if="list && !items.length"><td colspan="9" class="empty">{{ tab === 'submitted' ? '没有待审核的任务包' : '没有记录' }}</td></tr>
           </tbody>

@@ -77,6 +77,8 @@ export interface ReturnResult {
   from: string;
   /** 包里已导出过的录音条数（只有从 approved 打回时才统计） */
   exported: number;
+  /** 打回前的提交、审核时间和审核人（记进审计，撤销打回时恢复） */
+  prev?: { submittedAt: unknown; reviewedAt: unknown; reviewedBy: number | null };
 }
 
 /**
@@ -91,8 +93,8 @@ export interface ReturnResult {
  */
 export async function returnPackage(q: Queryable, id: number, reviewer: number, _hours: number, input: ReturnInput): Promise<ReturnResult> {
   // 原兼职是否还能用：拾音里没停用、平台账号也没停用（与登录的判断一致）
-  const pkg = (await q.query<{ status: string; claimed_by: number | null; active: number | null }>(
-    `select p.status, p.claimed_by, (u.active and u.platform_status in ('active', 'shiyin')) as active
+  const pkg = (await q.query<{ status: string; claimed_by: number | null; active: number | null; submitted_at: unknown; reviewed_at: unknown; reviewed_by: number | null }>(
+    `select p.status, p.claimed_by, (u.active and u.platform_status in ('active', 'shiyin')) as active, p.submitted_at, p.reviewed_at, p.reviewed_by
        from sy_packages p left join sy_users u on u.id = p.claimed_by where p.id = $1`, [id],
   )).rows[0];
   if (!pkg) throw new LifeError(404, '任务包不存在');
@@ -142,7 +144,7 @@ export async function returnPackage(q: Queryable, id: number, reviewer: number, 
   }
   // 已通过的录音改回待审核：重新提交后再审
   if (from === 'approved') await q.query(`update sy_recordings set status = 'pending_review' where package_id = $1 and status = 'approved'`, [id]);
-  return { rejected, from, exported };
+  return { rejected, from, exported, prev: { submittedAt: pkg.submitted_at, reviewedAt: pkg.reviewed_at, reviewedBy: pkg.reviewed_by } };
 }
 
 // ---------- 审核操作（batches.ts 管理员接口、review.ts 审核员接口共用）：参数校验 + 事务 + 审计 ----------
@@ -197,6 +199,7 @@ export async function reviewReturn(db: Db, reviewer: number, hours: number, pid:
   await audit(db, reviewer, 'package_return', String(pid), {
     from: out.from, sentences: sentenceIds.length, rejected: out.rejected, note,
     tags: Object.keys(tags).length ? tags : undefined, exported: out.exported || undefined, force: force || undefined,
+    submittedAt: out.prev?.submittedAt ?? null, reviewedAt: out.prev?.reviewedAt ?? null, reviewedBy: out.prev?.reviewedBy ?? null,
   });
   return out;
 }
@@ -206,4 +209,96 @@ export async function reviewVoid(db: Db, reviewer: number, pid: number): Promise
   if (!(await db.tx((q) => reopenPackage(q, pid, 'voided', ['submitted'])))) throw new LifeError(409, '只能作废“待审核”的任务包');
   await audit(db, reviewer, 'package_void', String(pid));
   return { ok: true };
+}
+
+// ---------- 撤销打回（审核误触）----------
+
+export interface UndoReturnInfo {
+  ok: boolean;
+  /** 不能撤销的原因 */
+  reason?: string;
+  /** 撤销后回到的状态：submitted / approved */
+  from: string | null;
+  /** 要恢复的录音句数（打回时勾选重录的句子） */
+  restore: number;
+  /** 打回之后兼职新录的条数（> 0 不能撤销） */
+  newRecordings: number;
+}
+
+interface ReturnAudit { from?: string; submittedAt?: string | null; reviewedAt?: string | null; reviewedBy?: number | null }
+
+async function lastReturnAudit(q: Queryable, pid: number): Promise<ReturnAudit | null> {
+  const r = (await q.query<{ detail: ReturnAudit | string | null }>(
+    `select detail from audit_log where action = $2 and target = $1 order by id desc limit 1`, [String(pid), 'shiyin.package_return'],
+  )).rows[0];
+  if (!r?.detail) return null;
+  return typeof r.detail === 'string' ? JSON.parse(r.detail) : r.detail;
+}
+
+/** 打回中的句子可恢复的录音：每句取它在这个包里最近的一条录音，必须是打回时作废的（rejected，且早于打回时间） */
+async function restorable(q: Queryable, pid: number, returnedAt: unknown) {
+  return (await q.query<{ sentence_id: number; recording_id: string | null; rec_status: string | null; rec_at: unknown }>(
+    `select s.id as sentence_id, c.id as recording_id, c.status as rec_status, c.created_at as rec_at
+       from sy_sentences s
+       left join sy_recordings c on c.id = (select x.id from sy_recordings x where x.sentence_id = s.id and x.package_id = $1 and x.status <> 'machine_failed'
+                                       order by x.created_at desc limit 1)
+      where s.package_id = $1 and s.status = 'available'`, [pid],
+  )).rows.map((r) => ({ ...r, ok: r.rec_status === 'rejected' && !!r.rec_at && new Date(r.rec_at as string).getTime() <= new Date(returnedAt as string).getTime() }));
+}
+
+/** 能不能撤销打回：包在“打回重录中”、兼职打回后还没录过、打回作废的句子都能找回原录音 */
+export async function returnUndoInfo(q: Queryable, pid: number): Promise<UndoReturnInfo> {
+  const pkg = (await q.query<{ status: string; returned_count: number; deadline_at: unknown; reviewed_at: unknown }>(
+    `select status, returned_count, deadline_at, reviewed_at from sy_packages where id = $1`, [pid],
+  )).rows[0];
+  const no = (reason: string, extra: Partial<UndoReturnInfo> = {}): UndoReturnInfo => ({ ok: false, reason, from: null, restore: 0, newRecordings: 0, ...extra });
+  if (!pkg) return no('任务包不存在');
+  if (pkg.status !== 'claimed' || !pkg.returned_count || pkg.deadline_at || !pkg.reviewed_at) return no('这个任务包不在“打回重录中”');
+  const a = await lastReturnAudit(q, pid);
+  const from = a?.from === 'approved' || a?.from === 'submitted' ? a.from : null;
+  if (!from) return no('找不到这次打回的记录，不能撤销');
+  const newRecordings = Number((await q.query<{ n: number }>(
+    `select count(*) as n from sy_recordings where package_id = $1 and created_at > $2 and status <> 'machine_failed'`, [pid, pkg.reviewed_at],
+  )).rows[0].n);
+  if (newRecordings) return no(`兼职打回后已经重录了 ${newRecordings} 条，不能撤销；等他提交后正常审核`, { from, newRecordings });
+  const list = await restorable(q, pid, pkg.reviewed_at);
+  const bad = list.filter((x) => !x.ok).length;
+  if (bad) return no(`有 ${bad} 句找不到打回前的录音，不能撤销`, { from });
+  return { ok: true, from, restore: list.length, newRecordings: 0 };
+}
+
+/** 撤销打回：恢复打回前的状态（待审核 / 已通过），打回时作废的录音恢复，打回次数减 1，退回原因清掉 */
+export async function undoReturn(q: Queryable, pid: number): Promise<UndoReturnInfo> {
+  const pkg = (await q.query<{ reviewed_at: unknown }>(`select reviewed_at from sy_packages where id = $1`, [pid])).rows[0];
+  const info = await returnUndoInfo(q, pid);
+  if (!pkg || !info.ok) throw new LifeError(409, info.reason ?? '不能撤销');
+  const from = info.from!;
+  const a = (await lastReturnAudit(q, pid)) ?? {};
+  const target = from === 'approved' ? 'approved' : 'pending_review';
+  for (const x of await restorable(q, pid, pkg.reviewed_at)) {
+    await q.query(`update sy_recordings set status = $2, review_tags = null where id = $1`, [x.recording_id, target]);
+    await q.query(`update sy_sentences set status = 'done', recording_id = $2, lease_until = null where id = $1 and status = 'available'`, [x.sentence_id, x.recording_id]);
+  }
+  if (from === 'approved') {
+    await q.query(`update sy_recordings set status = 'approved' where package_id = $1 and status = 'pending_review'`, [pid]);
+    await q.query(`update sy_package_claims set ended_at = now(), outcome = 'approved' where package_id = $1 and ended_at is null`, [pid]);
+  }
+  // 老的打回记录没有原提交 / 审核时间：提交时间用打回时间代替；已通过的审核时间用打回时间代替、审核人不变
+  const submittedAt = a.submittedAt ?? pkg.reviewed_at;
+  const reviewedAt = a.reviewedAt !== undefined ? a.reviewedAt : from === 'approved' ? pkg.reviewed_at : null;
+  const reviewedBy = a.reviewedBy !== undefined ? a.reviewedBy : null;
+  const u = await q.query(
+    `update sy_packages set status = $2, submitted_at = $3, reviewed_at = $4, reviewed_by = coalesce($5, case when $2 = 'approved' then reviewed_by end),
+            review_note = null, deadline_at = null, returned_count = max(returned_count - 1, 0)
+      where id = $1 and status = 'claimed' returning id`,
+    [pid, from, submittedAt, reviewedAt, reviewedBy],
+  );
+  if (!rows(u)) throw new LifeError(409, '任务包状态已变化，请刷新后重试');
+  return info;
+}
+
+export async function reviewUndoReturn(db: Db, actor: number, pid: number): Promise<UndoReturnInfo> {
+  const out = await db.tx((q) => undoReturn(q, pid));
+  await audit(db, actor, 'package_return_undo', String(pid), { from: out.from, restored: out.restore });
+  return out;
 }

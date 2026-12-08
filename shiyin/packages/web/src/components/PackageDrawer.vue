@@ -12,6 +12,7 @@ import ConfirmDialog from './ConfirmDialog.vue';
 import Icon from './Icon.vue';
 import SplitDialog from './SplitDialog.vue';
 import { approvePackages, LowAccuracyError, lowAccuracyMessage } from '../lib/admin/approve';
+import { isReturning, toastReturned, undoReturn, undoReturnInfo, undoReturnMessage, type UndoReturnInfo } from '../lib/admin/undoReturn';
 
 interface Pkg {
   id: number; seq: number; name: string | null; published: boolean; size: number; status: string; batchId: number; regionId: number; province: string; city: string; county: string; workerName: string | null;
@@ -40,6 +41,8 @@ const note = ref('');
 const busy = ref(false);
 /** 审核通过后提示“审核下一个” */
 const showNext = ref(false);
+/** 打回重录中的包：能不能撤销打回 */
+const undo = ref<UndoReturnInfo | null>(null);
 
 async function load() {
   let d: { package: Pkg; items: Item[]; claims: Claim[] };
@@ -55,6 +58,7 @@ async function load() {
   pkg.value = d.package;
   items.value = d.items;
   claims.value = d.claims;
+  undo.value = isReturning(d.package) ? await undoReturnInfo(props.pkgId).catch(() => null) : null;
   marked.value = new Set();
   note.value = '';
 }
@@ -200,8 +204,12 @@ function giveBack() {
   if (!marked.value.size && !note.value.trim()) return toast('请勾选要重录的句子，或写明退回原因', 'bad');
   ask.value = {
     title: `退回给 ${pkg.value?.workerName} 修改？`,
-    message: `${marked.value.size ? `勾选的 ${marked.value.size} 句需要重录，` : ''}截止时间重新计算。`, okText: '退回修改',
-    run: () => act(() => post(`/api/batches/packages/${props.pkgId}/return`, { sentenceIds: [...marked.value], note: note.value.trim() }), '已退回'),
+    message: `${marked.value.size ? `勾选的 ${marked.value.size} 句需要重录，` : ''}不限时，等兼职重录。点错了可以“撤销打回”。`, okText: '退回修改',
+    run: async () => {
+      if (await act(() => post(`/api/batches/packages/${props.pkgId}/return`, { sentenceIds: [...marked.value], note: note.value.trim() }))) {
+        toastReturned('已退回', props.pkgId, async () => { emit('changed'); await load(); });
+      }
+    },
   };
 }
 function voidPkg() {
@@ -225,6 +233,14 @@ function extend() {
         deadlineAt = (await post<{ deadlineAt: string }>(`/api/batches/packages/${props.pkgId}/extend`, { hours: h })).deadlineAt ?? null;
       }, () => `已延期 ${h} 小时，新的截止时间 ${fmtDateTime(deadlineAt ?? pkg.value?.deadlineAt ?? null)}`);
     },
+  };
+}
+function undoPkg() {
+  const i = undo.value;
+  if (!i?.ok) return;
+  ask.value = {
+    title: '撤销这次打回？', message: undoReturnMessage(i, pkg.value?.workerName), okText: '撤销打回',
+    run: () => act(() => undoReturn(props.pkgId)),
   };
 }
 function reclaim() {
@@ -285,6 +301,8 @@ const cols = computed(() => (editable.value ? 4 : reviewing.value ? 8 : 7));
       </div>
       <div v-else-if="pkg.status === 'claimed'" class="row" style="margin-bottom: 12px">
         <button v-if="pkg.deadlineAt" class="btn sm" :disabled="busy" @click="extend"><Icon name="clock" /> 延期</button>
+        <button v-if="undo" class="btn sm" :disabled="busy || !undo.ok" :title="undo.ok ? '审核点错了：恢复到打回前的状态' : undo.reason" @click="undoPkg">撤销打回</button>
+        <span v-if="undo && !undo.ok" class="small muted">{{ undo.reason }}</span>
         <button class="btn sm danger" :disabled="busy" @click="reclaim">收回</button>
       </div>
       <p v-if="showNext && nextId" class="banner ok row between">

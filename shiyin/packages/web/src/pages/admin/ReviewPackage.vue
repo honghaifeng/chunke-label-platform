@@ -14,6 +14,7 @@ import { CLAIM_OUTCOME, fmtDateTime, fmtHours, PACKAGE_STATUS, pkgName } from '.
 import Icon from '../../components/Icon.vue';
 import ConfirmDialog from '../../components/ConfirmDialog.vue';
 import { approvePackages, LowAccuracyError, lowAccuracyMessage } from '../../lib/admin/approve';
+import { isReturning, toastReturned, undoReturn, undoReturnInfo, undoReturnMessage, type UndoReturnInfo } from '../../lib/admin/undoReturn';
 
 interface Pkg {
   id: number; seq: number; name: string | null; size: number; status: string; batchId: number; batchName: string; regionId: number;
@@ -57,6 +58,8 @@ const nextId = ref<number | null>(null);
 
 const canEditText = (it: Item) => !!it.recordingId && (it.recordingStatus === 'pending_review' || it.recordingStatus === 'approved');
 const reviewable = computed(() => pkg.value?.status === 'submitted' || pkg.value?.status === 'approved');
+/** 打回重录中的包：能不能撤销打回（误触时恢复） */
+const undo = ref<UndoReturnInfo | null>(null);
 
 async function load(keepState = false) {
   error.value = '';
@@ -66,6 +69,7 @@ async function load(keepState = false) {
     items.value = d.items;
     claims.value = d.claims;
     exported.value = d.exported;
+    undo.value = isReturning(d.package) ? await undoReturnInfo(pid.value).catch(() => null) : null;
     // 通知菜单刷新待审数（通过、打回、作废后都会重新加载）
     window.dispatchEvent(new Event('sy:review-changed'));
     for (const it of d.items) if (!keepState || drafts[it.id] === undefined) drafts[it.id] = it.transcript ?? it.rawTranscript;
@@ -329,7 +333,7 @@ async function doReturn(force: boolean) {
   };
   try {
     const r = await post<{ rejected: number }>(`/api/review/packages/${pid.value}/return`, body);
-    toast(`已打回给 ${pkg.value?.workerName ?? '兼职'}${r.rejected ? `，${r.rejected} 句需要重录` : ''}`);
+    toastReturned(`已打回给 ${pkg.value?.workerName ?? '兼职'}${r.rejected ? `，${r.rejected} 句需要重录` : ''}`, pid.value, () => load());
     await load();
   } catch (err) {
     if (!force && err instanceof ApiError && err.status === 409 && err.code === 'exported') {
@@ -346,12 +350,23 @@ async function doReturn(force: boolean) {
 function giveBack() {
   ask.value = {
     title: `打回给 ${pkg.value?.workerName ?? '兼职'} 重录？`,
-    message: `${marked.value.size ? `所选 ${marked.value.size} 句需要重录` : '没有勾选句子，只退回让兼职看备注'}；${pkg.value?.status === 'approved' ? '其余句子回到待审核，重新提交后再审；' : ''}截止时间重新计算。`,
+    message: `${marked.value.size ? `所选 ${marked.value.size} 句需要重录` : '没有勾选句子，只退回让兼职看备注'}；${pkg.value?.status === 'approved' ? '其余句子回到待审核，重新提交后再审；' : ''}不限时，等兼职重录。点错了可以“撤销打回”。`,
     okText: '打回', withNote: true,
     run: async () => {
       if (!marked.value.size && !note.value.trim()) throw new Error('请勾选要重录的句子，或写明退回原因');
       await flushDrafts();
       await doReturn(false);
+    },
+  };
+}
+function undoPkg() {
+  const i = undo.value;
+  if (!i?.ok) return;
+  ask.value = {
+    title: '撤销这次打回？', message: undoReturnMessage(i, pkg.value?.workerName), okText: '撤销打回',
+    run: async () => {
+      await undoReturn(pid.value);
+      await load();
     },
   };
 }
@@ -398,6 +413,8 @@ onMounted(() => {
           <button v-if="pkg.status === 'submitted'" class="btn primary" :disabled="busy" @click="approve()"><Icon name="check" /> 通过</button>
           <button v-if="reviewable" class="btn" :disabled="busy" @click="giveBack">打回{{ marked.size ? `所选（${marked.size} 句）` : '' }}</button>
           <button v-if="pkg.status === 'submitted'" class="btn danger" :disabled="busy" @click="voidPkg">作废</button>
+          <button v-if="undo" class="btn" :disabled="busy || !undo.ok" :title="undo.ok ? '审核点错了：恢复到打回前的状态' : undo.reason" @click="undoPkg">撤销打回</button>
+          <span v-if="undo && !undo.ok" class="small muted">{{ undo.reason }}</span>
         </template>
       </div>
       <div v-if="pkg" class="meta">

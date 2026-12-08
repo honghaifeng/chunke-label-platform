@@ -9,7 +9,7 @@ import { audit } from '../audit';
 import { requireReviewer } from '../auth/session';
 import { intParams } from '../params';
 import { entriesForRegion, hintsFor, type OrthoEntry, type OrthoHint } from '../orthography';
-import { expireOverdue, LifeError, reviewApprove, reviewReturn, reviewVoid } from '../packageLife';
+import { expireOverdue, LifeError, returnUndoInfo, reviewApprove, reviewReturn, reviewUndoReturn, reviewVoid } from '../packageLife';
 import { CURRENT, labelFilesDir } from './batches';
 import { withTextStats } from '../textStats';
 
@@ -66,7 +66,8 @@ export function reviewRouter(ctx: AppCtx) {
               (select count(*) from sy_sentences s where s.package_id = p.id and s.status = 'done') as recorded,
               (select count(*) from sy_recordings c where c.package_id = p.id and c.status in ${CURRENT} and c.forced) as forced,
               (select coalesce(sum(s.ref_duration_sec), 0) from sy_sentences s where s.package_id = p.id) as "refSec",
-              (select coalesce(sum(c.duration_sec), 0) from sy_recordings c where c.package_id = p.id and c.status in ${CURRENT}) as "durationSec"
+              (select coalesce(sum(c.duration_sec), 0) from sy_recordings c where c.package_id = p.id and c.status in ${CURRENT}) as "durationSec",
+              (select count(*) from sy_recordings c where c.package_id = p.id and c.created_at > p.reviewed_at and c.status <> 'machine_failed') as "newSinceReturn"
          from sy_packages p join sy_batches b on b.id = p.batch_id join sy_regions g on g.id = p.region_id
          left join sy_users u on u.id = p.claimed_by left join sy_organizations o on o.id = u.org_id
         where ${where} order by ${order} limit ${size} offset ${(page - 1) * size}`,
@@ -142,6 +143,13 @@ export function reviewRouter(ctx: AppCtx) {
   r.post('/packages/approve', life((req) => reviewApprove(ctx.db, req.user!.id, req.body?.ids, labelFilesDir(ctx), req.body?.force === true)));
   r.post('/packages/:pid/return', life((req) => reviewReturn(ctx.db, req.user!.id, ctx.config.packageHours, Number(req.params.pid), req.body)));
   r.post('/packages/:pid/void', life((req) => reviewVoid(ctx.db, req.user!.id, Number(req.params.pid))));
+
+  /** 撤销打回（误触）：能不能撤、撤销后回到什么状态、恢复几句 */
+  r.get('/packages/:pid/undo-return', async (req, res) => {
+    res.json(await returnUndoInfo(ctx.db, Number(req.params.pid)));
+  });
+  /** 撤销打回：兼职打回后还没重录时，恢复到打回前（待审核 / 已通过） */
+  r.post('/packages/:pid/undo-return', life((req) => reviewUndoReturn(ctx.db, req.user!.id, Number(req.params.pid))));
 
   /**
    * 修改“正确方言文本”：{ transcript } 改成新文本；{ revert: true } 还原成甲方方言原文（sentences.text_dialect）。
