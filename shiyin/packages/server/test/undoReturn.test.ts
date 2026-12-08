@@ -192,6 +192,19 @@ describe('撤销打回', () => {
     expect(new Date(after.package.submittedAt).getTime()).toBe(new Date(returnedAt).getTime());
   });
 
+
+  it('更早版本的打回（审计里没有 from，只写备注没勾句子）：按待审核恢复', async () => {
+    const batchId = await importBatch('撤销很早的记录', ['竹山县'], 2, 2, undefined, '己');
+    const pid = (await detail(batchId)).packages[0].id;
+    const w = await worker('竹山县');
+    await claimRecordSubmit(w, pid);
+    expect((await admin.post(`/api/review/packages/${pid}/return`, { sentenceIds: [], note: '只写备注' })).status).toBe(200);
+    await s.db.query(`update audit_log set detail = '{"sentences":0,"note":"只写备注"}' where action = 'shiyin.package_return' and target = $1`, [String(pid)]);
+    expect((await admin.get(`/api/review/packages/${pid}/undo-return`)).body).toMatchObject({ ok: true, from: 'submitted', restore: 0 });
+    expect((await admin.post(`/api/review/packages/${pid}/undo-return`)).status).toBe(200);
+    expect((await pkgOf(pid)).package.status).toBe('submitted');
+  });
+
   it('兼职不能调撤销接口；没打回过的包不能撤', async () => {
     const batchId = await importBatch('撤销权限', ['竹山县'], 2, 2, undefined, '戊');
     const pid = (await detail(batchId)).packages[0].id;

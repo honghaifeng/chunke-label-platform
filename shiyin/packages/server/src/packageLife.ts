@@ -255,7 +255,8 @@ export async function returnUndoInfo(q: Queryable, pid: number): Promise<UndoRet
   if (!pkg) return no('任务包不存在');
   if (pkg.status !== 'claimed' || !pkg.returned_count || pkg.deadline_at || !pkg.reviewed_at) return no('这个任务包不在“打回重录中”');
   const a = await lastReturnAudit(q, pid);
-  const from = a?.from === 'approved' || a?.from === 'submitted' ? a.from : null;
+  // 很早的版本只能打回待审核的包，审计里没记 from：按待审核算
+  const from = a?.from === 'approved' || a?.from === 'submitted' ? a.from : a ? 'submitted' : null;
   if (!from) return no('找不到这次打回的记录，不能撤销');
   const newRecordings = Number((await q.query<{ n: number }>(
     `select count(*) as n from sy_recordings where package_id = $1 and created_at > $2 and status <> 'machine_failed'`, [pid, pkg.reviewed_at],
