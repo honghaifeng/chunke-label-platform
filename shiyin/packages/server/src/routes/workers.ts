@@ -39,7 +39,9 @@ export function workersRouter(ctx: AppCtx) {
               -- 正式批次有效发声：已提交待审 + 已通过（账号上限按这个算）
               (select coalesce(sum(c.voice_sec), 0) from sy_recordings c join sy_packages p on p.id = c.package_id join sy_batches b on b.id = p.batch_id
                 where c.recorder_id = u.id and c.status in ${CURRENT} and b.phase = '正式') as "formalUsedSec",
-              $2 as "formalCapSec"
+              $2 as "formalCapSec",
+              (select count(*) from sy_client_rejections cr where cr.recorder_id = u.id) as "clientRejected",
+              (select coalesce(sum(cr.duration_sec), 0) from sy_client_rejections cr where cr.recorder_id = u.id) as "clientRejectedSec"
          from sy_users u
          left join sy_organizations o on o.id = u.org_id
          left join (
@@ -132,6 +134,8 @@ export function workersRouter(ctx: AppCtx) {
               u.home_province as prov, u.home_city as city, u.home_county as county,
               coalesce(a.sec, 0) as sec, coalesce(a.voice, 0) as voice, coalesce(a.n, 0) as n,
               coalesce(a.forced, 0) as forced, coalesce(a.packs, 0) as packs,
+              (select coalesce(sum(cr.duration_sec), 0) from sy_client_rejections cr where cr.recorder_id = u.id) as rejected_sec,
+              (select count(*) from sy_client_rejections cr where cr.recorder_id = u.id) as rejected_n,
               (select coalesce(sum(c.duration_sec), 0) from sy_recordings c join sy_packages p on p.id = c.package_id
                 where c.recorder_id = u.id and c.status = 'pending_review' and p.status = 'submitted') as review,
               (select coalesce(sum(c.duration_sec), 0) from sy_recordings c join sy_packages p on p.id = c.package_id
@@ -183,21 +187,21 @@ export function workersRouter(ctx: AppCtx) {
     ws.addRow([]);
     const head = ['姓名', '手机号', '组织', '省', '市', '区县', '实际时长（小时）', '实际时长（分钟）', '其中有效发声（小时）',
       '正式有效发声（小时）', `计入结算（小时，账号上限 ${ctx.config.maxWorkerFormalSec / 3600} 小时）`,
-      '通过任务包数', '通过录音条数', '其中强制提交', '待审核（小时）', '录制中（小时）', '超时次数', '账号状态'];
+      '通过任务包数', '通过录音条数', '其中强制提交', '待审核（小时）', '录制中（小时）', '超时次数', '账号状态', '甲方退回条数（已扣除）', '甲方退回时长（小时，已扣除）'];
     const hr = ws.addRow(head);
     hr.font = { bold: true };
     hr.eachCell((c) => { c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFEFF3F8' } }; });
-    const t = { sec: 0, voice: 0, formal: 0, counted: 0, packs: 0, n: 0, forced: 0, review: 0, recording: 0, expired: 0 };
+    const t = { sec: 0, voice: 0, formal: 0, counted: 0, packs: 0, n: 0, forced: 0, review: 0, recording: 0, expired: 0, rejected_n: 0, rejected_sec: 0 };
     for (const w of people.rows) {
       w.formal = Math.max(0, w.formal_until - w.formal_before);
       w.counted = cappedInRange(w.formal_before, w.formal_until, ctx.config.maxWorkerFormalSec);
       ws.addRow([w.name, w.phone, w.org ?? '未分组', w.prov ?? '', w.city ?? '', w.county ?? '', h(w.sec), m(w.sec), h(w.voice), h(w.formal), h(w.counted),
-        w.packs, w.n, w.forced, h(w.review), h(w.recording), w.expired, w.active ? '正常' : '已停用']);
+        w.packs, w.n, w.forced, h(w.review), h(w.recording), w.expired, w.active ? '正常' : '已停用', w.rejected_n, h(w.rejected_sec)]);
       for (const k of Object.keys(t) as (keyof typeof t)[]) t[k] += Number(w[k]) || 0;
     }
-    const tr = ws.addRow([`合计 ${people.rows.length} 人`, '', '', '', '', '', h(t.sec), m(t.sec), h(t.voice), h(t.formal), h(t.counted), t.packs, t.n, t.forced, h(t.review), h(t.recording), t.expired, '']);
+    const tr = ws.addRow([`合计 ${people.rows.length} 人`, '', '', '', '', '', h(t.sec), m(t.sec), h(t.voice), h(t.formal), h(t.counted), t.packs, t.n, t.forced, h(t.review), h(t.recording), t.expired, '', t.rejected_n, h(t.rejected_sec)]);
     tr.font = { bold: true };
-    ws.columns.forEach((col, i) => { col.width = [10, 14, 14, 10, 10, 10, 16, 16, 18, 18, 26, 12, 12, 12, 14, 14, 10, 10][i] ?? 12; });
+    ws.columns.forEach((col, i) => { col.width = [10, 14, 14, 10, 10, 10, 16, 16, 18, 18, 26, 12, 12, 12, 14, 14, 10, 10, 18, 22][i] ?? 12; });
     ws.getColumn(2).numFmt = '@';
     ws.views = [{ state: 'frozen', ySplit: 4 }];
 
@@ -209,6 +213,26 @@ export function workersRouter(ctx: AppCtx) {
     }
     ps.columns.forEach((col, i) => { col.width = [10, 14, 14, 24, 10, 10, 10, 8, 8, 12, 12, 14, 10, 18][i] ?? 12; });
     ps.views = [{ state: 'frozen', ySplit: 1 }];
+
+    // 甲方退回明细（不限日期）：这些录音已作废，不在上面的实际时长里
+    const rej = await ctx.db.query<Record<string, any>>(
+      `select w.display_name as name, w.phone, o.name as org, b.name as batch, g.province, g.city, g.county, r.audio_id, r.text_dialect,
+              r.duration_sec, r.reason, r.created_at, cu.display_name as by
+         from sy_client_rejections r
+         join sy_users w on w.id = r.recorder_id left join sy_organizations o on o.id = w.org_id
+         join sy_batches b on b.id = r.batch_id left join sy_regions g on g.id = r.region_id left join sy_users cu on cu.id = r.created_by
+        where (($1 is null and not $2) or w.org_id = $1 or ($2 and w.org_id is null))
+        order by o.name nulls last, w.display_name, r.created_at`,
+      [orgId, noOrg],
+    );
+    const rs = wb.addWorksheet('甲方退回明细');
+    rs.addRow(['姓名', '手机号', '组织', '批次', '省', '市', '区县', '音频编号', '方言文本', '时长（秒）', '退回原因', '退回时间', '操作人']).font = { bold: true };
+    for (const x of rej.rows) {
+      rs.addRow([x.name, x.phone, x.org ?? '未分组', x.batch, x.province, x.city, x.county, x.audio_id, x.text_dialect, Math.round(Number(x.duration_sec) * 1000) / 1000, x.reason, bj(x.created_at), x.by]);
+    }
+    rs.columns.forEach((col, i) => { col.width = [10, 14, 14, 24, 10, 10, 10, 40, 30, 10, 30, 18, 10][i] ?? 12; });
+    rs.getColumn(2).numFmt = '@';
+    rs.views = [{ state: 'frozen', ySplit: 1 }];
 
     const name = `兼职时长结算_${scope}_${from || to ? `${from ?? ''}~${to ?? ''}` : '全部'}.xlsx`;
     await audit(ctx.db, req.user!.id, 'settlement_export', scope, { from, to, people: people.rows.length });

@@ -120,7 +120,14 @@ export function workerRouter(ctx: AppCtx) {
         where c.recorder_id = $1 and c.status in ${CURRENT}`, [req.user!.id],
     )).rows[0];
     const quota = await formalQuota(ctx.db, req.user!.id, ctx.config.maxWorkerFormalSec);
-    res.json({ ...u, stats, quota, geoEnabled: !!ctx.config.amapKey });
+    // 甲方退回的句子：录音作废，时长已从实际时长里扣除
+    const clientRejected = (await ctx.db.query(
+      `select r.audio_id as "audioId", r.text_dialect as text, r.duration_sec as "durationSec", r.reason, r.created_at as "createdAt",
+              b.name as "batchName", g.county
+         from sy_client_rejections r join sy_batches b on b.id = r.batch_id left join sy_regions g on g.id = r.region_id
+        where r.recorder_id = $1 order by r.created_at desc, r.id desc limit 500`, [req.user!.id],
+    )).rows;
+    res.json({ ...u, stats, quota, clientRejected, geoEnabled: !!ctx.config.amapKey });
   });
 
   /** 修改家乡（会改变能领的任务包）。已有进行中的任务包时不能改 */

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /** 任务包审核：跨批次列出待审核 / 录制中 / 已通过的任务包；点一行进入整页审核（/admin/review/:pid），待审核的可以批量通过 */
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { get, post } from '../../lib/api';
 import { useNow } from '../../lib/now';
@@ -23,6 +23,8 @@ interface Pkg {
   refSec: number; textChars: number; textErrors: number; textAccuracy: number | null;
   /** 打回之后兼职新录的条数（0 才能撤销打回） */
   newSinceReturn: number;
+  /** 正在审核这个包的人（审核页开着的） */
+  reviewing: Array<{ name: string; since: string; mine: boolean }>;
 }
 
 const now = useNow();
@@ -55,7 +57,7 @@ async function load() {
       return;
     }
     list.value = l;
-    picked.value = new Set();
+    picked.value = new Set(l.items.filter((x) => picked.value.has(x.id)).map((x) => x.id));
   } catch (err) {
     error.value = errMsg(err);
   }
@@ -72,6 +74,11 @@ onMounted(() => {
   void loadBatches();
   void load();
 });
+// 每 15 秒静默刷新一次，及时看到别人正在审核哪些包、哪些包刚被审完（页面在后台时不刷）
+const timer = window.setInterval(() => {
+  if (document.visibilityState === 'visible') void load();
+}, 15_000);
+onUnmounted(() => window.clearInterval(timer));
 watch([tab, batchId], () => {
   page.value = 1;
   void load();
@@ -160,7 +167,7 @@ function approvePicked(force = false, lowMsg = '') {
             <tr v-for="p in items" :key="p.id" class="clickable" @click="openPkg(p.id)">
               <td v-if="tab === 'submitted'" @click.stop><input type="checkbox" :checked="picked.has(p.id)" @change="pick(p.id)" /></td>
               <td class="small">{{ p.batchName }}</td>
-              <td>{{ p.city || p.province }} · <b>{{ p.county }}</b> · {{ pkgName(p) }}<span v-if="p.returnedCount" class="tag warn" style="margin-left: 6px">退回过 {{ p.returnedCount }} 次</span></td>
+              <td>{{ p.city || p.province }} · <b>{{ p.county }}</b> · {{ pkgName(p) }}<span v-if="p.returnedCount" class="tag warn" style="margin-left: 6px">退回过 {{ p.returnedCount }} 次</span><span v-for="v in p.reviewing" :key="v.name" class="tag" :class="v.mine ? 'blue' : 'bad'" style="margin-left: 6px" :title="`${fmtDateTime(v.since)} 打开`">{{ v.mine ? '我' : v.name }} 审核中</span></td>
               <td>{{ p.workerName }}<div v-if="p.orgName" class="small muted">{{ p.orgName }}</div></td>
               <td>{{ p.recorded }}/{{ p.size }}</td>
               <td>{{ p.refSec ? fmtHours(p.refSec) : '—' }}</td>

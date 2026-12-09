@@ -12,6 +12,7 @@ import { entriesForRegion, hintsFor, type OrthoEntry, type OrthoHint } from '../
 import { expireOverdue, LifeError, returnUndoInfo, reviewApprove, reviewReturn, reviewUndoReturn, reviewVoid } from '../packageLife';
 import { CURRENT, labelFilesDir } from './batches';
 import { withTextStats } from '../textStats';
+import { leavePresence, presenceOf, touchPresence } from '../reviewPresence';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const STATUSES = ['submitted', 'approved', 'claimed', 'open', 'all'];
@@ -74,7 +75,24 @@ export function reviewRouter(ctx: AppCtx) {
       [status, batchId],
     );
     const total = (await ctx.db.query<{ n: number }>(`select count(*) as n from sy_packages p where ${where}`, [status, batchId])).rows[0].n;
-    res.json({ items: await withTextStats(ctx.db, rows.rows as Array<{ id: number }>), total, page, size });
+    const items = await withTextStats(ctx.db, rows.rows as Array<{ id: number }>);
+    // 谁正在审核（审核页心跳记在内存里）；mine = 当前用户自己
+    const pres = presenceOf(items.map((i) => i.id));
+    res.json({
+      items: items.map((i) => ({ ...i, reviewing: (pres.get(i.id) ?? []).map((v) => ({ name: v.name, since: new Date(v.since).toISOString(), mine: v.userId === req.user!.id })) })),
+      total, page, size,
+    });
+  });
+
+  /** 审核页心跳（打开时和之后每 20 秒）：记下我在审核这个包，返回其他也在审核的人；leave = 离开页面 */
+  r.post('/packages/:pid/presence', (req, res) => {
+    const pid = Number(req.params.pid);
+    if (req.body?.leave) {
+      leavePresence(pid, req.user!.id);
+      return res.json({ others: [] });
+    }
+    const others = touchPresence(pid, req.user!.id, req.user!.displayName || req.user!.username);
+    res.json({ others: others.map((v) => ({ name: v.name, since: new Date(v.since).toISOString() })) });
   });
 
   /** 审核列表的批次下拉（审核员调不了 /api/batches） */

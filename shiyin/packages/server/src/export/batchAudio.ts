@@ -90,6 +90,8 @@ export interface BatchExportOptions {
   speakerSheet: boolean;
   /** 只导出这些区县（空 = 全部）。甲方验收按区县判定，合格的区县单独打包先交 */
   regionIds: number[];
+  /** 只导出这些任务包（空 = 不限）。推送时按区县选任务包，和 regionIds 同时给时两个条件都要满足 */
+  packageIds: number[];
 }
 
 /** 日期分区：ds_20261015；第 N 次返修提交 ds_20261015_N（甲方命名规范） */
@@ -137,6 +139,7 @@ export function normalizeBatchOptions(b: Record<string, unknown> | undefined, ba
       metaSuffix,
       speakerSheet: bool(b?.speakerSheet, false),
       regionIds: parseIds(b?.regionIds),
+      packageIds: parseIds(b?.packageIds),
     },
   };
 }
@@ -189,8 +192,9 @@ export async function planBatchExport(db: Queryable, batchId: number, o: BatchEx
        join sy_regions g on g.id = c.region_id
       where s.batch_id = $1 and c.status in ('pending_review', 'approved') and (not $2 or k.status = 'approved')
         and (json_array_length($3) = 0 or c.region_id in (select value from json_each($3)))
+        and (json_array_length($4) = 0 or s.package_id in (select value from json_each($4)))
       order by g.dialect_py, g.province_py, g.city_py, g.county_py, s.line_no nulls last, s.seq`,
-    [batchId, o.reviewedOnly, o.regionIds],
+    [batchId, o.reviewedOnly, o.regionIds, o.packageIds],
   )).rows;
 
   const maxSample = new Map((await db.query<{ speaker_id: number; m: number }>(

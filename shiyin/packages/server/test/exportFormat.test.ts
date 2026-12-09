@@ -474,3 +474,95 @@ describe('与测试通过的样例逐项对照', () => {
     }
   });
 });
+
+describe('推送范围：按区县选任务包', () => {
+  it('pushable 列出每个任务包可推送条数和时长；packageIds 只导出选中的任务包', async () => {
+    const p = (await admin.get(`/api/batches/${sampleBatch}/export/pushable?onlyNew=false`)).body.packages as Array<{ id: number; regionId: number; audio: number; durationSec: number; pushedSec: number }>;
+    expect(p).toHaveLength(SAMPLE_COUNTIES.length);
+    const total = Object.values(sampleRecs).reduce((a, l) => a + l.length, 0);
+    expect(p.reduce((a, x) => a + x.audio, 0)).toBe(total);
+    expect(p.every((x) => x.durationSec > 0 && x.pushedSec === 0)).toBe(true);
+    // 只选第一个任务包
+    const one = p[0];
+    const plan = await planBatchExport(s.db, sampleBatch, opts({ supplier: 'chunke', onlyNew: false, packageIds: [one.id] }));
+    expect(plan.items).toHaveLength(one.audio);
+    expect(plan.counties).toHaveLength(1);
+    const pre = (await admin.get(`/api/batches/${sampleBatch}/export/preview?supplier=chunke&onlyNew=false&packageIds=${one.id},${p[1].id}`)).body;
+    expect(pre.totals.audio).toBe(one.audio + p[1].audio);
+    // 只要审核通过：把一个包改成待审核，可推送变 0
+    await s.db.query(`update sy_packages set status = 'submitted' where id = $1`, [one.id]);
+    try {
+      const p2 = (await admin.get(`/api/batches/${sampleBatch}/export/pushable?onlyNew=false`)).body.packages as Array<{ id: number; audio: number }>;
+      expect(p2.find((x) => x.id === one.id)!.audio).toBe(0);
+      const p3 = (await admin.get(`/api/batches/${sampleBatch}/export/pushable?onlyNew=false&reviewedOnly=false`)).body.packages as Array<{ id: number; audio: number }>;
+      expect(p3.find((x) => x.id === one.id)!.audio).toBe(one.audio);
+    } finally {
+      await s.db.query(`update sy_packages set status = 'approved' where id = $1`, [one.id]);
+    }
+  });
+});
+
+describe('甲方退回（按句）', () => {
+  it('按音频文件名 / 方言文本匹配；退回后录音作废、句子进新任务包、记台账', async () => {
+    const county = SAMPLE_COUNTIES[0].county;
+    const recId = sampleRecs[county][0];
+    const row = (await s.db.query<{ text_dialect: string; package_id: number; size: number }>(
+      `select s.text_dialect, s.package_id, k.size from sy_sentences s join sy_packages k on k.id = s.package_id where s.recording_id = $1`, [recId],
+    )).rows[0];
+    expect(row).toBeTruthy();
+    // 按方言文本匹配，拿到音频编号；再用带路径和 .wav 的文件名匹配
+    const m1 = (await admin.post(`/api/batches/${sampleBatch}/client-reject/match`, { text: `${row.text_dialect}\n不存在的一行` })).body;
+    const hit = m1.matched.find((x: { recordingId: string }) => x.recordingId === recId);
+    expect(hit, JSON.stringify(m1)).toBeTruthy();
+    expect(m1.unmatched).toEqual(['不存在的一行']);
+    const m2 = (await admin.post(`/api/batches/${sampleBatch}/client-reject/match`, { text: `xx/audio/${hit.audioId.toUpperCase()}.wav` })).body;
+    expect(m2.matched.map((x: { recordingId: string }) => x.recordingId)).toEqual([recId]);
+
+    expect((await admin.post(`/api/batches/${sampleBatch}/client-reject`, { recordingIds: [recId] })).status).toBe(400); // 没写原因
+    const r = await admin.post(`/api/batches/${sampleBatch}/client-reject`, { recordingIds: [recId], reason: '发音不标准' });
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    expect(r.body.rejected).toBe(1);
+    expect(r.body.packages).toHaveLength(1);
+    const np = r.body.packages[0].id;
+
+    const rec = (await s.db.query<{ status: string; review_tags: string[] }>('select status, review_tags from sy_recordings where id = $1', [recId])).rows[0];
+    expect(rec.status).toBe('rejected');
+    expect(rec.review_tags).toEqual(['甲方退回']);
+    const sent = (await s.db.query<{ status: string; package_id: number; recording_id: string | null }>(
+      'select status, package_id, recording_id from sy_sentences where id = $1', [hit.sentenceId],
+    )).rows[0];
+    expect(sent).toEqual({ status: 'available', package_id: np, recording_id: null });
+    const pk = (await s.db.query<{ status: string; published: boolean; size: number; name: string }>('select status, published, size, name from sy_packages where id = $1', [np])).rows[0];
+    expect(pk).toMatchObject({ status: 'open', published: false, size: 1 });
+    expect(pk.name).toMatch(/^甲方退回/);
+    expect((await s.db.query<{ size: number }>('select size from sy_packages where id = $1', [row.package_id])).rows[0].size).toBe(row.size - 1);
+
+    // 台账、再次退回同一条被拒、不再导出
+    const list = (await admin.get(`/api/batches/${sampleBatch}/client-rejections`)).body;
+    expect(list).toHaveLength(1);
+    expect(list[0]).toMatchObject({ audioId: hit.audioId, reason: '发音不标准', toPackageId: np });
+    expect((await admin.post(`/api/batches/${sampleBatch}/client-reject`, { recordingIds: [recId], reason: 'x' })).status).toBe(409);
+    const plan = await planBatchExport(s.db, sampleBatch, opts({ supplier: 'chunke', onlyNew: false }));
+    expect(plan.recordingIds).not.toContain(recId);
+    // 内部明细带“甲方退回”表
+    const x = await admin.get(`/api/batches/${sampleBatch}/internal-detail.xlsx`);
+    expect(x.status).toBe(200);
+  });
+});
+
+describe('数据大屏', () => {
+  it('按区县 / 兼职 / 组织 / 每日汇总；可按批次筛选；能导出 Excel', async () => {
+    const all = (await admin.get('/api/stats/overview')).body;
+    expect(all.days).toHaveLength(30);
+    const d = (await admin.get(`/api/stats/overview?batchId=${sampleBatch}`)).body;
+    expect(d.counties.length).toBeGreaterThanOrEqual(SAMPLE_COUNTIES.length);
+    const c = d.counties.find((x: { county: string }) => x.county === SAMPLE_COUNTIES[0].county);
+    expect(c.sentences).toBeGreaterThan(0);
+    expect(c.approvedSec).toBeGreaterThan(0);
+    expect(c.rejected).toBe(1); // 上面甲方退回了一条
+    expect(d.totals.approvedSec).toBeCloseTo(d.counties.reduce((a: number, x: { approvedSec: number }) => a + x.approvedSec, 0), 3);
+    const x = await admin.get(`/api/stats/overview.xlsx?batchId=${sampleBatch}`);
+    expect(x.status).toBe(200);
+    expect((await s.client().get('/api/stats/overview')).status).toBe(401);
+  });
+});

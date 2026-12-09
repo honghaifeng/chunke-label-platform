@@ -6,6 +6,7 @@ defineProps<{ name: keyof typeof PATHS; size?: number }>();
 <script lang="ts">
 export const PATHS = {
   batch: 'M4 7h16M4 12h16M4 17h10',
+  chart: 'M4 20h16M7 16v-5M12 16V6M17 16v-8',
   package: 'M21 8 12 3 3 8v8l9 5 9-5V8ZM3 8l9 5 9-5M12 13v8',
   mic: 'M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3ZM5 11a7 7 0 0 0 14 0M12 18v3',
   users: 'M16 19v-1a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v1M9 10a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM22 19v-1a4 4 0 0 0-3-3.9M16 4.1a3 3 0 0 1 0 5.8',

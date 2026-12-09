@@ -33,7 +33,8 @@ async function pickSentences(q: Queryable, batchId: number, sentenceIds: number[
   return { ids: rows.map((r) => r.id), regionId: rows[0].region_id, from };
 }
 
-async function refresh(q: Queryable, packageIds: number[]) {
+/** 重算任务包句数；移空了、从没有过录音的 open 包删掉 */
+export async function refreshPackages(q: Queryable, packageIds: number[]) {
   if (!packageIds.length) return;
   await q.query(`update sy_packages as p set size = (select count(*) from sy_sentences s where s.package_id = p.id) where p.id in (select value from json_each($1))`, [packageIds]);
   // 移空了、从没有过录音的包直接删掉（领取记录随之删除）
@@ -43,7 +44,7 @@ async function refresh(q: Queryable, packageIds: number[]) {
   );
 }
 
-async function newPackage(q: Queryable, batchId: number, regionId: number, published = false): Promise<number> {
+export async function newPackage(q: Queryable, batchId: number, regionId: number, published = false): Promise<number> {
   const seq = (await q.query<{ n: number }>('select coalesce(max(seq), 0) + 1 as n from sy_packages where batch_id = $1 and region_id = $2', [batchId, regionId])).rows[0].n;
   return (await q.query<{ id: number }>('insert into sy_packages(batch_id, region_id, seq, size, published) values ($1, $2, $3, 0, $4) returning id', [batchId, regionId, seq, published ? 1 : 0])).rows[0].id;
 }
@@ -63,7 +64,7 @@ export async function moveSentences(q: Queryable, batchId: number, sentenceIds: 
     to = target;
   }
   await q.query('update sy_sentences set package_id = $2 where id in (select value from json_each($1))', [s.ids, to]);
-  await refresh(q, [...new Set([...s.from, ...(to ? [to] : [])])]);
+  await refreshPackages(q, [...new Set([...s.from, ...(to ? [to] : [])])]);
   return to;
 }
 

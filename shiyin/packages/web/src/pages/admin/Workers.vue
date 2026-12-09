@@ -18,6 +18,8 @@ interface Worker {
   activePackages: number; reviewPackages: number; approvedPackages: number; expiredPackages: number; lastRecordedAt: string | null;
   /** 正式批次有效发声（已提交 + 已通过）与账号上限 */
   formalUsedSec: number; formalCapSec: number;
+  /** 甲方退回（录音作废，已从实际时长扣除） */
+  clientRejected: number; clientRejectedSec: number;
 }
 interface Org { id: number; name: string }
 
@@ -258,7 +260,7 @@ const who = (w: Worker) => [w.gender ? GENDER_LABEL[w.gender] : '', w.age ? `${w
                 <button class="home-btn" title="修改家乡" @click="editHome(w)">{{ home(w) }}<Icon name="edit" :size="12" /></button>
                 <span v-if="w.locSource === 'gps'" class="tag" style="margin-left: 4px" title="注册时用定位获取"><Icon name="location" :size="12" /></span>
               </td>
-              <td><b class="ok">{{ fmtHours(w.settledSec) }}</b></td>
+              <td><b class="ok">{{ fmtHours(w.settledSec) }}</b><div v-if="w.clientRejected" class="small bad" :title="`甲方退回 ${w.clientRejected} 句，录音已作废，${fmtHours(w.clientRejectedSec)} 已从实际时长扣除（明细见结算表“甲方退回明细”）`">甲方退回 {{ w.clientRejected }} 句 −{{ fmtHours(w.clientRejectedSec) }}</div></td>
               <td :class="{ bad: w.formalUsedSec >= w.formalCapSec, warn: w.formalUsedSec < w.formalCapSec && w.formalUsedSec >= w.formalCapSec * 0.9 }">{{ fmtHours(w.formalUsedSec) }} / {{ fmtHours(w.formalCapSec) }}</td>
               <td>{{ w.reviewSec ? fmtHours(w.reviewSec) : '—' }}<div class="small muted">{{ w.activeSec ? fmtHours(w.activeSec) : '—' }}</div></td>
               <td>{{ w.approvedPackages }} / {{ w.reviewPackages }} / {{ w.activePackages }}</td>

@@ -3,13 +3,15 @@ import { onMounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { get, patch } from '../../lib/api';
 import { logout } from '../../lib/auth';
-import { fmtHours, GENDER_LABEL } from '../../lib/types';
+import { fmtDateTime, fmtHours, GENDER_LABEL } from '../../lib/types';
 import Icon from '../../components/Icon.vue';
 import RegionPicker, { type Place } from '../../components/RegionPicker.vue';
 
 interface Me {
   displayName: string; phone: string; gender: string; age: number; occupation: string; orgName: string | null; geoEnabled: boolean;
   homeProvince: string; homeCity: string; homeCounty: string; stats: { recordings: number; settledSec: number; reviewSec: number; activeSec: number; forced: number; approvedPackages: number };
+  /** 甲方退回的句子（录音作废，时长已扣除） */
+  clientRejected?: Array<{ audioId: string; text: string; durationSec: number; reason: string; createdAt: string; batchName: string; county: string | null }>;
 }
 
 const router = useRouter();
@@ -74,6 +76,14 @@ async function out() {
           <div><span class="v">{{ me.stats.forced }}</span><span class="l">强制提交</span></div>
         </div>
       </div>
+      <div v-if="me.clientRejected?.length" class="card">
+        <b>甲方退回 {{ me.clientRejected.length }} 句</b>
+        <div class="muted small" style="margin: 4px 0 8px">甲方验收没通过的句子，录音已作废，共 {{ fmtHours(me.clientRejected.reduce((a, r) => a + r.durationSec, 0)) }} 已从实际时长里扣除。</div>
+        <div v-for="(r, i) in me.clientRejected" :key="i" class="rej">
+          <div>{{ r.text }}</div>
+          <div class="muted small">{{ fmtDateTime(r.createdAt) }} · {{ r.durationSec.toFixed(1) }} 秒 · {{ r.reason }}</div>
+        </div>
+      </div>
       <div class="card">
         <div class="row between">
           <div><div class="muted small">家乡</div><b>{{ me.homeProvince }}{{ me.homeCity !== me.homeProvince ? me.homeCity : '' }}{{ me.homeCounty }}</b></div>
@@ -98,4 +108,5 @@ async function out() {
 .nums .v { font-size: 18px; font-weight: 600; }
 .nums .l { font-size: 12px; color: var(--muted); }
 .back { display: inline-flex; align-items: center; gap: 2px; }
+.rej { padding: 6px 0; border-top: 1px solid #f3f4f6; }
 </style>

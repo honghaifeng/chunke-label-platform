@@ -15,6 +15,7 @@ import { geoRouter, joinRouter } from './routes/join';
 import { orgsRouter } from './routes/orgs';
 import { workerRouter } from './routes/worker';
 import { workersRouter } from './routes/workers';
+import { statsRouter } from './routes/stats';
 import { exportsRouter } from './routes/exports';
 import { recordingsRouter } from './routes/recordings';
 import { speakersRouter } from './routes/speakers';
@@ -66,6 +67,7 @@ export function createApp(ctx: AppCtx) {
   app.use('/api/batches', batchesRouter(ctx));
   app.use('/api/orgs', orgsRouter(ctx));
   app.use('/api/workers', workersRouter(ctx));
+  app.use('/api/stats', statsRouter(ctx));
   app.use('/api/w', workerRouter(ctx));
   app.use('/api/join', joinRouter(ctx));
   app.use('/api/geo', geoRouter(ctx));

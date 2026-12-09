@@ -315,8 +315,10 @@ async function flushDrafts() {
 
 async function findNext() {
   try {
-    const l = await get<{ items: Array<{ id: number }> }>(`/api/review/packages?status=submitted&size=5`);
-    nextId.value = l.items.find((p) => p.id !== pid.value)?.id ?? null;
+    const l = await get<{ items: Array<{ id: number; reviewing?: Array<{ mine: boolean }> }> }>(`/api/review/packages?status=submitted&size=20`);
+    // 优先跳到没人在审的包
+    const cand = l.items.filter((p) => p.id !== pid.value);
+    nextId.value = (cand.find((p) => !p.reviewing?.some((v) => !v.mine)) ?? cand[0])?.id ?? null;
   } catch {
     nextId.value = null;
   }
@@ -431,6 +433,41 @@ onMounted(() => {
   void load();
   void loadEntries();
 });
+
+/**
+ * 审核中标记：打开后每 20 秒告诉服务器“我在审核这个包”，列表里别人能看到；离开页面 / 换包时告诉服务器离开。
+ * 别人也开着这个包时，顶部提示，避免重复审核。
+ */
+const othersReviewing = ref<Array<{ name: string; since: string }>>([]);
+async function heartbeat() {
+  if (document.visibilityState !== 'visible') return;
+  try {
+    othersReviewing.value = (await post<{ others: Array<{ name: string; since: string }> }>(`/api/review/packages/${pid.value}/presence`, {})).others;
+  } catch {
+    // 心跳失败不影响审核
+  }
+}
+function leave(id: number) {
+  // keepalive：关页面时请求也能发出去
+  void fetch(`/api/review/packages/${id}/presence`, { method: 'POST', keepalive: true, headers: { 'content-type': 'application/json', 'x-shiyin': '1' }, body: '{"leave":true}' }).catch(() => {});
+}
+const hbTimer = window.setInterval(heartbeat, 20_000);
+onMounted(() => void heartbeat());
+watch(pid, (now, before) => {
+  if (before) leave(before);
+  othersReviewing.value = [];
+  void heartbeat();
+});
+const onVisible = () => void heartbeat();
+const onPageHide = () => leave(pid.value);
+document.addEventListener('visibilitychange', onVisible);
+window.addEventListener('pagehide', onPageHide);
+onUnmounted(() => {
+  window.clearInterval(hbTimer);
+  document.removeEventListener('visibilitychange', onVisible);
+  window.removeEventListener('pagehide', onPageHide);
+  leave(pid.value);
+});
 </script>
 
 <template>
@@ -469,6 +506,7 @@ onMounted(() => {
         <RouterLink class="btn sm primary" :to="`/admin/review/${nextId}`">审核下一个 →</RouterLink>
       </p>
     </div>
+    <p v-if="othersReviewing.length && pkg?.status === 'submitted'" class="banner warn">{{ othersReviewing.map((o) => o.name).join('、') }} 也在审核这个包（{{ fmtDateTime(othersReviewing[0].since) }} 打开），请确认分工，避免重复审核。</p>
     <p v-if="error" class="banner bad">{{ error }}</p>
 
     <div class="body">

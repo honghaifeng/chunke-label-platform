@@ -407,6 +407,31 @@ alter table sy_exports add column oss_started_at text;
 alter table sy_exports add column oss_finished_at text;
 `,
   },
+  {
+    id: 'sy_009_client_rejections',
+    sql: `
+-- 甲方按句退回的台账：录音作废、不计时长，句子放进新任务包重录；记下音频编号、兼职、时长、原因，作为扣除时长的依据
+create table if not exists sy_client_rejections (
+  id integer primary key autoincrement,
+  batch_id integer not null references sy_batches(id),
+  recording_id text not null unique references sy_recordings(id),
+  sentence_id integer not null references sy_sentences(id),
+  from_package_id integer references sy_packages(id) on delete set null,
+  to_package_id integer references sy_packages(id) on delete set null,
+  recorder_id integer references users(id),
+  region_id integer references sy_regions(id),
+  audio_id text not null,
+  text_dialect text,
+  duration_sec real not null default 0,
+  voice_sec real not null default 0,
+  reason text,
+  created_by integer references users(id),
+  created_at text not null default ${NOW}
+);
+create index if not exists sy_client_rejections_batch on sy_client_rejections(batch_id);
+create index if not exists sy_client_rejections_recorder on sy_client_rejections(recorder_id);
+`,
+  },
 ];
 
 export async function migrate(db: Db): Promise<string[]> {

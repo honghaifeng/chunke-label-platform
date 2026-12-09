@@ -13,6 +13,7 @@ import { expandUploads, PackageError, parseAliPackage, splitPackages, type Packa
 import { dropData, stageData, takeData } from '../import/staging';
 import { buildZip } from '../export/build';
 import { normalizeBatchOptions, planBatchExport, summarizeBatchPlan, validateDelivery } from '../export/batchAudio';
+import { clientReject, listClientRejections, matchClientReject, RejectError } from '../clientReject';
 import { internalDetailWorkbook } from '../export/internalDetail';
 import path from 'node:path';
 import { expireOverdue, LifeError, reopenPackage, reviewApprove, reviewReturn, reviewVoid } from '../packageLife';
@@ -552,6 +553,61 @@ export function batchesRouter(ctx: AppCtx) {
     res.json({ ...summarizeBatchPlan(plan), options: c.o, check });
   });
 
+  /**
+   * 推送前选范围：每个任务包按当前勾选（只要审核通过 / 只要新增 / 含强制提交）能导出多少条、多少时长，
+   * 以及每个任务包已交付（有效导出里）和已上传到甲方 OSS 的时长。前端按区县汇总，勾任务包推送。
+   */
+  r.get('/:id/export/pushable', async (req, res) => {
+    const id = Number(req.params.id);
+    const q = req.query as Record<string, string | undefined>;
+    const flag = (v: string | undefined, def: boolean) => (v === undefined || v === '' ? def : v === 'true' || v === '1');
+    const rows = (await ctx.db.query(
+      `with rc as (
+         select s.package_id, c.duration_sec, c.voice_sec, c.forced, c.exported_at,
+                exists (select 1 from sy_batch_export_items i join sy_exports e on e.id = i.export_id
+                         where i.recording_id = c.id and e.status = 'done' and e.oss_status = 'done') as pushed
+           from sy_sentences s join sy_recordings c on c.id = s.recording_id and c.status in ('pending_review', 'approved')
+          where s.batch_id = $1),
+       j as (
+         select k.id, k.region_id, k.seq, rc.package_id, rc.duration_sec, rc.voice_sec, rc.forced, rc.exported_at, rc.pushed,
+                ((not $2 or k.status = 'approved') and (not $3 or rc.exported_at is null) and ($4 or not rc.forced)) as ok
+           from sy_packages k left join rc on rc.package_id = k.id
+          where k.batch_id = $1)
+       select id, region_id as "regionId",
+              count(package_id) filter (where ok) as audio,
+              coalesce(sum(duration_sec) filter (where ok), 0) as "durationSec",
+              coalesce(sum(voice_sec) filter (where ok), 0) as "voiceSec",
+              count(package_id) filter (where ok and forced) as forced,
+              coalesce(sum(duration_sec) filter (where exported_at is not null), 0) as "exportedSec",
+              coalesce(sum(duration_sec) filter (where pushed), 0) as "pushedSec",
+              coalesce(sum(voice_sec) filter (where pushed), 0) as "pushedVoiceSec"
+         from j
+        group by id, region_id, seq
+        order by region_id, seq`,
+      [id, flag(q.reviewedOnly, true), flag(q.onlyNew, true), flag(q.includeForced, true)],
+    )).rows;
+    res.json({ packages: rows });
+  });
+
+  // ---------- 甲方退回（按句）：匹配清单 → 退回（录音作废、句子进新任务包）→ 台账 ----------
+  r.post('/:id/client-reject/match', async (req, res) => {
+    res.json(await matchClientReject(ctx.db, Number(req.params.id), String(req.body?.text ?? '')));
+  });
+  r.post('/:id/client-reject', async (req, res) => {
+    const id = Number(req.params.id);
+    try {
+      const out = await ctx.db.tx((q) => clientReject(q, id, req.user!.id, req.body?.recordingIds, req.body?.reason));
+      await audit(ctx.db, req.user!.id, 'client_reject', String(id), { rejected: out.rejected, packages: out.packages.map((p) => p.id), reason: String(req.body?.reason ?? '').slice(0, 200) });
+      res.json(out);
+    } catch (err) {
+      if (err instanceof RejectError) return res.status(err.status).json({ error: err.message });
+      throw err;
+    }
+  });
+  r.get('/:id/client-rejections', async (req, res) => {
+    res.json(await listClientRejections(ctx.db, { batchId: Number(req.params.id) }));
+  });
+
   /** 生成交付包（后台），完成后在“导出记录”里下载 */
   r.post('/:id/export', async (req, res) => {
     const id = Number(req.params.id);
@@ -565,7 +621,10 @@ export function batchesRouter(ctx: AppCtx) {
     // 交付格式自检：有错误不导出
     const check = await validateDelivery(plan, ctx.store);
     if (!check.ok) return res.status(400).json({ error: `交付格式自检未通过（${check.errors.length} 项），请先处理`, errors: check.errors, warnings: check.warnings });
-    const regionIds = o.regionIds.length ? o.regionIds : (await ctx.db.query<{ region_id: number }>('select distinct region_id from sy_packages where batch_id = $1', [id])).rows.map((x) => x.region_id);
+    // 记下涉及的区县：按任务包选的，取这些任务包所在的区县
+    const regionIds = o.packageIds.length
+      ? (await ctx.db.query<{ region_id: number }>('select distinct region_id from sy_packages where id in (select value from json_each($1))', [o.packageIds])).rows.map((x) => x.region_id).filter((x) => !o.regionIds.length || o.regionIds.includes(x))
+      : o.regionIds.length ? o.regionIds : (await ctx.db.query<{ region_id: number }>('select distinct region_id from sy_packages where batch_id = $1', [id])).rows.map((x) => x.region_id);
     // 登记在写事务里重新核对“没有在跑的导出”，sample 号不会重复分配，见 export/register.ts
     const reg = await registerExport(ctx.db, seenId, async (q) => {
       const row = (await q.query<{ id: number }>(

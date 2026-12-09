@@ -77,5 +77,26 @@ export async function internalDetailWorkbook(db: Queryable, batchId: number, reg
   sp.columns.forEach((c) => (c.width = 14));
   sp.views = [{ state: 'frozen', ySplit: 1 }];
 
+  const rej = (await db.query<Record<string, any>>(
+    `select r.audio_id, g.province, g.city, g.county, fk.seq as from_seq, fk.name as from_name, tk.seq as to_seq, tk.name as to_name,
+            r.text_dialect, r.recorder_id, w.display_name as worker_name, r.duration_sec, r.voice_sec, r.reason, r.created_at, cu.display_name as by
+       from sy_client_rejections r
+       left join sy_regions g on g.id = r.region_id left join sy_users w on w.id = r.recorder_id left join sy_users cu on cu.id = r.created_by
+       left join sy_packages fk on fk.id = r.from_package_id left join sy_packages tk on tk.id = r.to_package_id
+      where r.batch_id = $1 and (json_array_length($2) = 0 or r.region_id in (select value from json_each($2)))
+      order by r.created_at, r.id`,
+    [batchId, regionIds],
+  )).rows;
+  if (rej.length) {
+    const rs = wb.addWorksheet('甲方退回');
+    rs.addRow(['音频编号', '省', '市', '区县', '原任务包', '重录任务包', '方言文本', '兼职ID', '兼职姓名', '录音时长(秒)', '有效时长(秒)', '退回原因', '退回时间', '操作人']);
+    for (const x of rej) {
+      rs.addRow([x.audio_id, x.province, x.city, x.county, x.from_name || (x.from_seq != null ? `第${x.from_seq}包` : ''), x.to_name || (x.to_seq != null ? `第${x.to_seq}包` : ''),
+        x.text_dialect, x.recorder_id, x.worker_name, r3(Number(x.duration_sec)), r3(Number(x.voice_sec)), x.reason, bj(x.created_at), x.by]);
+    }
+    rs.columns.forEach((c, i) => (c.width = [36, 8, 10, 10, 12, 14, 28, 8, 10, 10, 10, 30, 18, 10][i] ?? 12));
+    rs.views = [{ state: 'frozen', ySplit: 1 }];
+  }
+
   return { buf: Buffer.from(await wb.xlsx.writeBuffer()), rows: rows.length };
 }
