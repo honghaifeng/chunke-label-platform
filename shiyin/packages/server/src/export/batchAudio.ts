@@ -159,6 +159,11 @@ export interface BatchExportPlan {
   recordingIds: string[];
   /** 自检警告用的事实（validateDelivery 汇总成 warnings） */
   facts: { badTranscripts: string[]; noArea: string[]; overQuota: string[] };
+  /** 提醒的明细（预估接口给页面用，内部看，不进交付包） */
+  issues: {
+    badTranscripts: Array<{ audioId: string; text: string; problems: string[]; packageId: number; workerName: string | null }>;
+    overQuota: Array<{ place: string; spCode: string; workerName: string | null; voiceSec: number }>;
+  };
 }
 
 const BOM = String.fromCharCode(0xfeff);
@@ -213,6 +218,7 @@ export async function planBatchExport(db: Queryable, batchId: number, o: BatchEx
   const speakerSheet: BatchExportPlan['speakerSheet'] = [];
   const seenSpeakers = new Set<number>();
   const facts: BatchExportPlan['facts'] = { badTranscripts: [], noArea: [], overQuota: [] };
+  const issues: BatchExportPlan['issues'] = { badTranscripts: [], overQuota: [] };
   let skippedForced = 0;
 
   for (const r of rows) {
@@ -284,7 +290,14 @@ export async function planBatchExport(db: Queryable, batchId: number, o: BatchEx
     m.voiceSec += r.voice_sec;
     m.length += line.duration;
     if (r.forced) m.forced++;
-    if (hasTextErrors(lintTranscript(r.transcript))) facts.badTranscripts.push(audioId);
+    const lint = lintTranscript(r.transcript);
+    if (hasTextErrors(lint)) {
+      facts.badTranscripts.push(audioId);
+      issues.badTranscripts.push({
+        audioId, text: r.transcript, problems: [...new Set(lint.filter((x) => x.level === 'error').map((x) => x.message))],
+        packageId: Number(r.package_id), workerName: r.worker_name ?? null,
+      });
+    }
 
     items.push({
       recordingId: r.id, sampleNo, newSampleNo, path: `${dir}/audio/${audioId}.wav`, storageKey: r.storage_key,
@@ -294,7 +307,10 @@ export async function planBatchExport(db: Queryable, batchId: number, o: BatchEx
     if (!seenSpeakers.has(r.speaker_id)) {
       seenSpeakers.add(r.speaker_id);
       speakerSheet.push(speakerSheetRow(r, o.speakerIdUpper));
-      if ((speakerTotal.get(r.speaker_id) ?? 0) > SPEAKER_LIMIT_SEC) facts.overQuota.push(`${r.province}${r.city}${r.county} ${r.sp_code}`);
+      if ((speakerTotal.get(r.speaker_id) ?? 0) > SPEAKER_LIMIT_SEC) {
+        facts.overQuota.push(`${r.province}${r.city}${r.county} ${r.sp_code}`);
+        issues.overQuota.push({ place: `${r.city === r.province ? '' : r.city}${r.county}`, spCode: r.sp_code, workerName: r.worker_name ?? null, voiceSec: speakerTotal.get(r.speaker_id) ?? 0 });
+      }
     }
   }
 
@@ -327,6 +343,7 @@ export async function planBatchExport(db: Queryable, batchId: number, o: BatchEx
     },
     recordingIds: items.map((i) => i.recordingId),
     facts,
+    issues,
   };
 }
 

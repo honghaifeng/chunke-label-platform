@@ -34,6 +34,12 @@ interface ExportPreview {
   sampleTree: string[];
   /** 交付格式自检：有 errors 不能导出 */
   check: { ok: boolean; errors: string[]; warnings: string[] };
+  /** 提醒明细：不规范的方言文本（最多 100 条）、累计超 2 小时的发音人 */
+  issues?: {
+    badCount: number;
+    badTranscripts: Array<{ audioId: string; text: string; problems: string[]; packageId: number; workerName: string | null }>;
+    overQuota: Array<{ place: string; spCode: string; workerName: string | null; voiceSec: number }>;
+  };
 }
 interface ExportRow {
   id: number; status: string; createdAt: string; audioCount: number; bytes: number; progress: number; error: string | null; createdBy: string; batchId: number | null;
@@ -410,6 +416,10 @@ function togglePushPkg(pid: number) {
   setPushPkgs(now.includes(pid) ? now.filter((x) => x !== pid) : [...now, pid]);
 }
 const isPushPicked = (pid: number) => !exp.packageIds.length || exp.packageIds.includes(pid);
+const pushPkg = (pid: number) => {
+  const p = pkgs.value.find((x) => x.id === pid);
+  return { name: p ? pkgName(p) : `#${pid}`, worker: p?.workerName ?? '—' };
+};
 const pushPkgLabel = (pid: number) => {
   const p = pkgs.value.find((x) => x.id === pid);
   return p ? `${pkgName(p)}${p.workerName ? ` · ${p.workerName}` : ''}` : `#${pid}`;
@@ -474,7 +484,10 @@ const { run: loadExports, error: exportsError } = usePoller(async () => {
   const running = exportsList.value.some((e) => e.status === 'running');
   const uploading = exportsList.value.some((e) => e.ossStatus === 'running');
   // 上一轮还在生成（这一轮可能刚生成完）：顺便刷新预估（“只导出新增”的条数会变）
-  if (wasRunning) void loadExportPreview();
+  if (wasRunning) {
+    void loadExportPreview();
+    void loadPushable();
+  }
   wasRunning = running;
   return running || uploading;
 });
@@ -519,9 +532,10 @@ async function doExport() {
   if (!expCanRun.value) return;
   expBusy.value = true;
   try {
-    if (await run(() => post(`/api/batches/${id}/export`, Object.fromEntries(expParams())), '已开始生成交付包')) {
+    if (await run(() => post(`/api/batches/${id}/export`, Object.fromEntries(expParams())), '已开始生成交付包，生成好后在“导出记录”里下载或上传到甲方 OSS')) {
       wasRunning = true;
       await loadExports();
+      document.getElementById('exp-records')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     } else {
       // 服务端自检没过（或数据刚变了）：刷新预览，把错误列出来
       void loadExportPreview();
@@ -540,6 +554,19 @@ async function init() {
 onMounted(init);
 
 const fmtTime = fmtDateTime;
+
+/** 页签：任务包 / 导出交付包 / 甲方退回；记在地址栏 ?tab=，刷新后还是这一页 */
+type Tab = 'packages' | 'export' | 'reject';
+const TABS: Tab[] = ['packages', 'export', 'reject'];
+const tab = ref<Tab>(TABS.includes(route.query.tab as Tab) ? (route.query.tab as Tab) : 'packages');
+function setTab(t: Tab) {
+  tab.value = t;
+  void router.replace({ query: { ...route.query, tab: t === 'packages' ? undefined : t } });
+}
+const exportRunning = computed(() => exportsList.value.some((e) => e.status === 'running' || e.ossStatus === 'running'));
+/** 提醒里有明细的两类，单独展示；其余原样列出 */
+const otherWarnings = computed(() => (expPreview.value?.check.warnings ?? []).filter((w) =>
+  !(expPreview.value?.issues && (/条转写不符合规范/.test(w) || w.startsWith('发音人累计有效时长超过')))));
 
 // ---------- 甲方退回（按句）：粘贴甲方给的文件名 / 文本 → 匹配 → 勾选 → 退回 ----------
 interface RejMatch { recordingId: string; audioId: string; sentenceId: number; packageId: number; package: string; county: string; workerName: string; text: string; lineNo: number | null; durationSec: number }
@@ -703,7 +730,7 @@ function openResplit() {
     },
   };
 }
-const toExport = () => document.getElementById('export')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+const toExport = () => setTab('export');
 const mb = (b: number) => (b > 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${(b / 1e6).toFixed(1)} MB`);
 </script>
 
@@ -725,7 +752,7 @@ const mb = (b: number) => (b > 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${(b / 1e6)
       <div class="row">
         <button class="btn" title="按新的每包句数重新分包（只动还没人领过的包）" @click="openResplit">调整每包句数</button>
         <a class="btn" :href="`/api/batches/${id}/text-changes.xlsx`" title="审核时改过方言文本的句子：剔除了哪些字、改了哪些字，用于反馈甲方">正字修改记录</a>
-        <button class="btn" title="跳到页面底部的导出面板" @click="toExport"><Icon name="download" /> 导出语音包</button>
+        <button class="btn" title="切到“导出交付包”页签" @click="toExport"><Icon name="download" /> 导出交付包</button>
         <button v-if="batch.status !== 'published'" class="btn primary" @click="setStatus('published')">全部发布</button>
         <button v-if="batch.status === 'published' && unpublished.length" class="btn primary" @click="publishPicked(true, unpublished)">发布剩余 {{ unpublished.length }} 包</button>
         <button v-if="batch.status === 'published'" class="btn" @click="setStatus('closed')">结束</button>
@@ -751,6 +778,13 @@ const mb = (b: number) => (b > 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${(b / 1e6)
       <a v-if="label.url" class="btn sm primary" :href="label.url" target="_blank" rel="noopener">打开标注项目</a>
     </p>
 
+    <div class="main-tabs">
+      <button :class="{ on: tab === 'packages' }" @click="setTab('packages')">任务包 <span class="cnt">{{ pkgs.length }}</span><span v-if="loose.length" class="tag warn">未分包 {{ loose.length }} 句</span></button>
+      <button :class="{ on: tab === 'export' }" @click="setTab('export')">导出交付包<span v-if="exportRunning" class="tag blue">进行中</span></button>
+      <button :class="{ on: tab === 'reject' }" @click="setTab('reject')">甲方退回 <span v-if="rejList.length" class="cnt">{{ rejList.length }}</span><span v-if="rejCreated.length" class="tag warn">返修包未发布</span></button>
+    </div>
+
+    <template v-if="tab === 'packages'">
     <div class="panel">
       <div class="panel-head">
         <b>任务包</b>
@@ -853,11 +887,20 @@ const mb = (b: number) => (b > 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${(b / 1e6)
         <span v-else class="small muted">勾选句子后在这里选择放进哪个任务包</span>
       </div>
     </div>
+    </template>
 
+    <template v-else-if="tab === 'export'">
     <div class="panel">
-      <div id="export" class="panel-head"><b>导出交付包（甲方交付格式）</b></div>
+      <div id="export" class="panel-head">
+        <b>导出交付包</b>
+        <span v-if="ossCfg" class="small" :class="ossCfg.enabled ? 'muted' : 'warn'">{{ ossCfg.enabled ? `甲方 OSS 已开通：oss://${ossCfg.bucket}/${ossCfg.prefix}` : '甲方 OSS 未开通（服务器没配上传密钥），只能下载' }}</span>
+      </div>
       <div class="panel-body">
-        <p class="small muted" style="margin-top: 0">按甲方《交付格式》生成，下载后可直接交付；transcript 用审核后的正确方言文本，导出前自动按校验准则自检。</p>
+        <ol class="steps">
+          <li><b>选范围</b><span>勾区县 / 任务包</span></li>
+          <li><b>生成交付包</b><span>自动按甲方格式自检</span></li>
+          <li><b>下载或上传到甲方 OSS</b><span>在下方“导出记录”里</span></li>
+        </ol>
         <div class="row exp-opts">
           <label class="row small">供应商拼音
             <input v-model="exp.supplier" class="input mono" style="width: 150px" placeholder="chunke" />
@@ -888,7 +931,7 @@ const mb = (b: number) => (b > 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${(b / 1e6)
             <b>推送范围</b>
             <label class="row small"><input type="checkbox" :checked="!exp.packageIds.length" @change="setPushPkgs(($event.target as HTMLInputElement).checked ? [] : [-1])" /> 全部可推送的</label>
             <label class="row small"><input v-model="pushOnlyReady" type="checkbox" /> 只看能推送的区县（{{ pushCounties.filter((c) => c.ready.length).length }}/{{ pushCounties.length }}）</label>
-            <span class="muted">按区县勾任务包；点 ▸ 或“可推送”展开任务包。甲方要求每个区县首次推送满 10 小时、之后每次满 30 小时（下面按音频总长算，口径待甲方确认）</span>
+            <span class="muted" title="甲方要求每个区县首次推送满 10 小时、之后每次满 30 小时；按音频总长算，口径待甲方确认">点区县名展开任务包 · 门槛：首推 10 小时、之后每次 30 小时 ⓘ</span>
           </div>
           <table class="grid push-table">
             <thead><tr><th></th><th>区县</th><th>可推送</th><th>音频总长</th><th>有效发声</th><th>已推甲方</th><th>本次选中</th><th>门槛</th></tr></thead>
@@ -916,10 +959,23 @@ const mb = (b: number) => (b > 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${(b / 1e6)
                 <tr v-if="openCounty.has(c.rid) && c.ready.length" class="push-pkgs">
                   <td></td>
                   <td colspan="7">
-                    <label v-for="p in c.ready" :key="p.id" class="push-chip" :class="{ on: isPushPicked(p.id) }">
-                      <input type="checkbox" :checked="isPushPicked(p.id)" @change="togglePushPkg(p.id)" />
-                      {{ pushPkgLabel(p.id) }} · {{ p.audio }} 条 · {{ fmtHours(p.durationSec) }}<template v-if="p.forced"> · 强制 {{ p.forced }}</template>
-                    </label>
+                    <div class="sub-pkgs">
+                      <table class="grid">
+                        <thead><tr><th style="width: 28px"></th><th>任务包</th><th>兼职</th><th>条数</th><th>音频总长</th><th>有效发声</th><th>强制提交</th></tr></thead>
+                        <tbody>
+                          <tr v-for="p in c.ready" :key="p.id" class="clickable" :class="{ on: isPushPicked(p.id) }" @click="togglePushPkg(p.id)">
+                            <td><input type="checkbox" :checked="isPushPicked(p.id)" @click.stop @change="togglePushPkg(p.id)" /></td>
+                            <td>{{ pushPkg(p.id).name }}</td>
+                            <td>{{ pushPkg(p.id).worker }}</td>
+                            <td>{{ p.audio }}</td>
+                            <td>{{ fmtHours(p.durationSec) }}</td>
+                            <td>{{ fmtHours(p.voiceSec) }}</td>
+                            <td :class="p.forced ? 'warn' : 'muted'">{{ p.forced || '—' }}</td>
+                          </tr>
+                        </tbody>
+                      </table>
+                    </div>
+                    <div class="small muted" style="margin-top: 4px">{{ c.ready.length }} 个包，已选 {{ c.pickedCount }} 个；点一行勾选 / 取消</div>
                   </td>
                 </tr>
               </template>
@@ -965,8 +1021,33 @@ const mb = (b: number) => (b > 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${(b / 1e6)
           <ul class="exp-list"><li v-for="(e, i) in expPreview.check.errors" :key="i">{{ e }}</li></ul>
         </div>
         <div v-if="expPreview?.check.warnings.length" class="banner warn small">
-          <b>提醒（可以导出）：</b>
-          <ul class="exp-list"><li v-for="(w, i) in expPreview.check.warnings" :key="i">{{ w }}</li></ul>
+          <b>提醒（不影响导出）</b>
+          <div v-if="expPreview.issues?.badCount" class="issue">
+            <div><b>{{ expPreview.issues.badCount }} 条方言文本的标点或空格不合甲方规范</b>（如半角标点、多余空格）。甲方按校验准则查，可能被打回；建议先在审核页把文本改好再导出。</div>
+            <details>
+              <summary>看是哪几条</summary>
+              <div class="issue-table">
+                <table class="grid">
+                  <thead><tr><th>音频编号</th><th>兼职</th><th>方言文本</th><th>问题</th><th></th></tr></thead>
+                  <tbody>
+                    <tr v-for="b in expPreview.issues.badTranscripts" :key="b.audioId">
+                      <td class="mono small">{{ b.audioId }}</td><td class="small">{{ b.workerName ?? '—' }}</td><td>{{ b.text }}</td>
+                      <td class="small">{{ b.problems.join('；') }}</td>
+                      <td><RouterLink :to="`/admin/review/${b.packageId}`">去改</RouterLink></td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+              <div v-if="expPreview.issues.badCount > expPreview.issues.badTranscripts.length" class="muted">只列出前 {{ expPreview.issues.badTranscripts.length }} 条</div>
+            </details>
+          </div>
+          <div v-if="expPreview.issues?.overQuota.length" class="issue">
+            <div><b>{{ expPreview.issues.overQuota.length }} 名发音人累计有效发声超过 2 小时</b>。甲方要求同一发音人不超过 2 小时，超出部分可能不收（结算也按账号上限封顶）。可以照常导出，之后别再给他们派包。</div>
+            <ul class="exp-list">
+              <li v-for="q in expPreview.issues.overQuota" :key="q.spCode + q.place">{{ q.place }} · <b>{{ q.workerName ?? '—' }}</b> <span class="mono muted">{{ q.spCode }}</span> · 累计 {{ fmtHours(q.voiceSec) }}</li>
+            </ul>
+          </div>
+          <ul v-if="otherWarnings.length" class="exp-list"><li v-for="(w, i) in otherWarnings" :key="i">{{ w }}</li></ul>
           <RouterLink v-if="expPreview.counties.some((c) => !c.area)" to="/admin/regions">去配置片区</RouterLink>
         </div>
         <p v-else-if="expPreview?.check.ok && expPreview.totals.audio" class="banner ok small">自检通过：JSON 合法、音频齐全、时间戳不超长、UTF-8 无 BOM、字段齐全。</p>
@@ -974,9 +1055,11 @@ const mb = (b: number) => (b > 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${(b / 1e6)
           <button class="btn primary" :disabled="!expCanRun" @click="doExport"><Icon name="download" /> {{ expBusy ? '提交中…' : '生成交付包' }}</button>
           <a class="btn" :href="internalDetailUrl" title="自己核对、结算用，不要交给甲方：兼职、组织、强制提交、机检问题、审核状态、发音人信息（按上面选的区县）">下载内部明细</a>
         </div>
-        <p class="small muted" style="margin: 6px 0 0">交付包只含甲方交付格式要求的文件；兼职、组织、强制提交、机检问题等内部数据在“内部明细”里，不进交付包。</p>
+        <p class="small muted" style="margin: 6px 0 0" title="兼职、组织、强制提交、机检问题等内部数据在“内部明细”里，不进交付包">交付包只含甲方要求的文件；内部数据看“内部明细”。</p>
+        <h4 id="exp-records" class="rec-h">导出记录<span class="small muted">生成好后在这里下载，或点“上传到甲方 OSS”</span></h4>
+        <p v-if="!exportsList.length" class="small muted">还没有导出过。</p>
         <p v-if="exportsError" class="banner bad small" style="margin: 12px 0 0">导出记录刷新失败：{{ exportsError }}</p>
-        <table v-if="exportsList.length" class="grid" style="margin-top: 12px">
+        <table v-if="exportsList.length" class="grid">
           <thead><tr><th>编号</th><th>时间</th><th>范围</th><th>条数</th><th>大小</th><th>状态</th><th>操作人</th><th>甲方 OSS</th><th></th></tr></thead>
           <tbody>
             <tr v-for="e in exportsList" :key="e.id">
@@ -1001,7 +1084,7 @@ const mb = (b: number) => (b > 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${(b / 1e6)
                   <div class="bad">{{ e.ossError }}</div>
                 </template>
                 <div v-if="e.status === 'done' && !e.purgedAt && ossCfg?.enabled && e.ossStatus !== 'running'" style="margin-top: 4px">
-                  <button class="btn sm" :title="ossDir(e)" @click="ossUpload(e)">{{ e.ossStatus === 'failed' ? '继续上传' : e.ossStatus === 'done' ? '重新上传' : '上传到甲方 OSS' }}</button>
+                  <button class="btn sm" :class="{ primary: !e.ossStatus }" :title="ossDir(e)" @click="ossUpload(e)"><Icon v-if="!e.ossStatus" name="upload" /> {{ e.ossStatus === 'failed' ? '继续上传' : e.ossStatus === 'done' ? '重新上传' : '上传到甲方 OSS' }}</button>
                 </div>
                 <span v-else-if="e.status === 'done' && !e.purgedAt && ossCfg && !ossCfg.enabled && !e.ossStatus" class="muted" title="服务器没配置 OSS 上传密钥">未开通上传</span>
               </td>
@@ -1016,10 +1099,22 @@ const mb = (b: number) => (b > 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${(b / 1e6)
       </div>
     </div>
 
+    </template>
+
+    <template v-else>
     <div class="panel">
       <div id="client-reject" class="panel-head"><b>甲方退回（按句）</b><span v-if="rejList.length" class="small muted">已退回 {{ rejList.length }} 条 · {{ fmtHours(rejList.reduce((a, r) => a + r.durationSec, 0)) }}</span></div>
       <div class="panel-body">
-        <p class="small muted" style="margin-top: 0">甲方验收按句打回时用：先把要退回的录音放进<b>退回清单</b>，填原因后退回。退回后这些录音作废，<b>时长从兼职的实际时长和结算里扣除</b>（兼职“我的”页、兼职列表、结算表都有记录）；句子放进每个区县新建的“甲方退回”任务包，发布后重新录。只能退回<b>已交付（导出过）且审核通过</b>的录音。</p>
+        <p class="small" style="margin-top: 0">甲方验收按句打回时用：<b>选出要退回的录音 → 填原因 → 退回</b>。退回的时长会从兼职的结算里扣掉，句子进新的返修包重录。</p>
+        <details class="help">
+          <summary>退回会发生什么？</summary>
+          <ul>
+            <li>只能退回<b>已交付（导出过）且审核通过</b>的录音。</li>
+            <li>录音作废，<b>时长从兼职的实际时长和结算里扣除</b>；兼职“我的”页、兼职列表、结算表都能看到。</li>
+            <li>句子放进每个区县新建的“甲方退回”任务包（未发布），发布后兼职重新录。</li>
+            <li>退回不能撤销。</li>
+          </ul>
+        </details>
         <div v-if="rejCreated.length" class="banner ok small row" style="gap: 8px">
           <span>刚退回新建了 {{ rejCreated.length }} 个返修包（未发布）：{{ rejCreated.map((p) => `${p.county} ${p.size} 句`).join('、') }}</span>
           <button class="btn sm primary" @click="publishRework">发布这 {{ rejCreated.length }} 个返修包</button>
@@ -1031,13 +1126,16 @@ const mb = (b: number) => (b > 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${(b / 1e6)
         </div>
         <template v-if="rejMode === 'paste'">
           <div class="small" style="margin-bottom: 6px">
-            把甲方给的退回清单粘贴进来，<b>一行一条</b>，每行可以是下面任意一种（可以混着贴）：
+            粘贴甲方的退回清单，<b>一行一条</b>：音频文件名、audio_id、整句方言文本都行，可以直接从 Excel 复制一列。
+            <details class="help inline">
+              <summary>格式举例</summary>
             <ul class="paste-help">
               <li><b>音频文件名</b>：可以带路径、带 .wav / .json，大小写都行，如 <span class="mono">ds_20261015/hubei_shiyan_zhuxixian/hubei_shiyan_zhuxixian_spk001_sample003.wav</span></li>
               <li><b>audio_id</b>（metadata 里的编号），如 <span class="mono">hubei_shiyan_zhuxixian_spk001_sample003</span>；一行有多个编号用逗号或空格隔开也行</li>
               <li><b>方言文本</b>（整句，和交付的文本一字不差）：只有这句话在本批次只录过一条时才能对上，对应多条会提示改用文件名</li>
             </ul>
-            直接从甲方的 Excel 里复制一整列也可以。对不上的行会逐行说明原因。
+            对不上的行会逐行说明原因。
+            </details>
           </div>
           <textarea v-model="rejText" class="input mono" rows="5" placeholder="hubei_shiyan_zhuxixian_spk001_sample003.wav&#10;hubei_shiyan_zhuxixian_spk001_sample007&#10;ds_20261015/hubei_shiyan_zhuxixian/hubei_shiyan_zhuxixian_spk002_sample011.wav&#10;（或整句方言文本）"></textarea>
           <div class="row" style="margin-top: 6px"><button class="btn" :disabled="!rejText.trim() || rejBusy" @click="matchRej">{{ rejBusy ? '匹配中…' : '匹配，加入退回清单' }}</button></div>
@@ -1124,6 +1222,8 @@ const mb = (b: number) => (b > 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${(b / 1e6)
       </div>
     </div>
 
+    </template>
+
     <PackageDrawer v-if="drawerId" :key="drawerId" :pkg-id="drawerId" :next-id="nextOf(drawerId)" :targets="pkgs" @close="drawerId = null" @changed="load(); loadExportPreview()" @open="drawerId = $event" />
     <OssUploadDialog v-if="ossDialog" :export-id="ossDialog" @close="ossDialog = null" @started="ossStarted" />
     <SplitDialog v-if="splitTarget" :pkg="splitTarget" @close="splitTarget = null" @done="load(); loadExportPreview()" />
@@ -1200,4 +1300,27 @@ tr:hover .icon-btn { opacity: 1; }
 .exp-adv summary { cursor: pointer; color: var(--muted); font-size: 13px; }
 .exp-adv[open] summary { margin-bottom: 6px; }
 .exp-list { margin: 4px 0 4px 18px; padding: 0; max-height: 220px; overflow-y: auto; }
+.main-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin: 4px 0 14px; }
+.main-tabs button { border: 0; background: none; padding: 10px 16px; font-size: 15px; color: var(--muted); border-bottom: 2px solid transparent; margin-bottom: -1px; display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.main-tabs button.on { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
+.main-tabs .cnt { font-size: 12px; color: var(--faint); font-weight: 400; }
+.steps { display: flex; gap: 8px; margin: 0 0 12px; padding: 0; list-style: none; counter-reset: st; }
+.steps li { flex: 1; display: flex; flex-direction: column; gap: 2px; padding: 8px 12px 8px 40px; border: 1px solid var(--line); border-radius: 8px; position: relative; font-size: 13px; counter-increment: st; }
+.steps li::before { content: counter(st); position: absolute; left: 12px; top: 10px; width: 20px; height: 20px; border-radius: 50%; background: var(--accent-weak); color: var(--accent); font-weight: 600; font-size: 12px; display: flex; align-items: center; justify-content: center; }
+.steps li span { color: var(--muted); font-size: 12px; }
+.sub-pkgs { max-height: 260px; overflow: auto; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
+.sub-pkgs th { position: sticky; top: 0; background: #f9fafb; z-index: 1; }
+.sub-pkgs td, .sub-pkgs th { padding: 4px 8px; font-size: 12px; }
+.sub-pkgs tr.on td { background: var(--accent-weak); }
+.issue { margin: 6px 0; }
+.issue details { margin-top: 4px; }
+.issue summary { cursor: pointer; }
+.issue-table { max-height: 240px; overflow: auto; margin-top: 4px; background: #fff; border-radius: 6px; }
+.issue-table td, .issue-table th { padding: 4px 8px; }
+.rec-h { display: flex; align-items: baseline; gap: 10px; margin: 18px 0 8px; font-size: 14px; }
+.help { margin: 0 0 10px; font-size: 13px; }
+.help summary { cursor: pointer; color: var(--accent); font-size: 13px; }
+.help ul { margin: 6px 0 0 18px; padding: 0; color: var(--ink-2); }
+.help.inline { display: inline; margin: 0 0 0 6px; }
+.help.inline[open] { display: block; }
 </style>

@@ -550,7 +550,8 @@ export function batchesRouter(ctx: AppCtx) {
     if ('error' in c) return res.status(c.status ?? 400).json({ error: c.error });
     const plan = await planBatchExport(ctx.db, id, c.o);
     const check = await validateDelivery(plan, ctx.store);
-    res.json({ ...summarizeBatchPlan(plan), options: c.o, check });
+    const issues = { ...plan.issues, badTranscripts: plan.issues.badTranscripts.slice(0, 100), badCount: plan.issues.badTranscripts.length };
+    res.json({ ...summarizeBatchPlan(plan), options: c.o, check, issues });
   });
 
   /**
