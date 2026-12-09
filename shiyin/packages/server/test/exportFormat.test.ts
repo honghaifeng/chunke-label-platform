@@ -604,5 +604,26 @@ describe('数据大屏', () => {
     const me = rv.find((x: { id: number }) => x.id === adminId);
     expect(me?.approved, JSON.stringify(rv)).toBeGreaterThanOrEqual(1);
     expect(me.approvedSentences).toBeGreaterThanOrEqual(cd.packages[0].size);
+    // 每天每个审核员、审核员详情
+    const ov2 = (await admin.get(`/api/stats/overview?batchId=${sampleBatch}`)).body;
+    expect(ov2.reviewerDays.some((x: { uid: number; approved: number }) => x.uid === adminId && x.approved >= 1)).toBe(true);
+    const rd = (await admin.get(`/api/stats/reviewer/${adminId}?batchId=${sampleBatch}`)).body;
+    expect(rd.actions.some((x: { id: number; kind: string }) => x.id === cd.packages[0].id && x.kind === 'approve')).toBe(true);
+    expect(rd.days[0].approved).toBeGreaterThanOrEqual(1);
+    expect((await admin.get('/api/stats/reviewer/999999')).status).toBe(404);
+    // 审核列表：审核员列与筛选（我审过的 / 没人审过 / 区县）
+    const pkgId = cd.packages[0].id;
+    await s.db.query(`update sy_packages set reviewed_by = $1 where id = $2`, [adminId, pkgId]);
+    const mine = (await admin.get(`/api/review/packages?status=all&reviewer=me&size=200`)).body;
+    expect(mine.items.some((x: { id: number; reviewerId: number }) => x.id === pkgId && x.reviewerId === adminId)).toBe(true);
+    expect(mine.items.every((x: { reviewerId: number }) => x.reviewerId === adminId)).toBe(true);
+    const byId = (await admin.get(`/api/review/packages?status=all&reviewer=${adminId}&regionId=${c.id}&size=200`)).body;
+    expect(byId.items.some((x: { id: number }) => x.id === pkgId)).toBe(true);
+    const none = (await admin.get(`/api/review/packages?status=all&reviewer=none&size=200`)).body;
+    expect(none.items.some((x: { id: number }) => x.id === pkgId)).toBe(false);
+    const fl = (await admin.get('/api/review/filters')).body;
+    expect(fl.reviewers.some((x: { id: number }) => x.id === adminId)).toBe(true);
+    expect(fl.regions.some((x: { id: number }) => x.id === c.id)).toBe(true);
+    expect((await admin.get(`/api/review/packages/${pkgId}`)).body.package.reviewerId).toBe(adminId);
   });
 });

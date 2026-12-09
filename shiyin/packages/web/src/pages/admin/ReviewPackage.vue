@@ -21,7 +21,7 @@ interface Pkg {
   id: number; seq: number; name: string | null; size: number; status: string; batchId: number; batchName: string; regionId: number;
   province: string; city: string; county: string; dialect: string; workerId: number | null; workerName: string | null; workerActive: boolean | null;
   claimedAt: string | null; deadlineAt: string | null; submittedAt: string | null; reviewedAt: string | null; reviewNote: string | null;
-  returnedCount: number; reviewerName: string | null;
+  returnedCount: number; reviewerId: number | null; reviewerName: string | null;
 }
 interface Hint { entryId: number; mandarin: string; word: string; phonetic: string; note: string; used: boolean }
 interface Item {
@@ -315,10 +315,13 @@ async function flushDrafts() {
 
 async function findNext() {
   try {
-    const l = await get<{ items: Array<{ id: number; reviewing?: Array<{ mine: boolean }> }> }>(`/api/review/packages?status=submitted&size=20`);
-    // 优先跳到没人在审的包
+    const l = await get<{ items: Array<{ id: number; returnedCount: number; reviewerId: number | null; reviewing?: Array<{ mine: boolean }> }> }>(`/api/review/packages?status=submitted&size=50`);
+    // 优先：我打回过、兼职重录交回的包 → 没人负责也没人在审的 → 没人在审的 → 其它
+    const me = auth.user?.id;
     const cand = l.items.filter((p) => p.id !== pid.value);
-    nextId.value = (cand.find((p) => !p.reviewing?.some((v) => !v.mine)) ?? cand[0])?.id ?? null;
+    const free = (p: (typeof cand)[number]) => !p.reviewing?.some((v) => !v.mine);
+    const owner = (p: (typeof cand)[number]) => (p.returnedCount > 0 ? p.reviewerId : null);
+    nextId.value = (cand.find((p) => owner(p) === me && free(p)) ?? cand.find((p) => !owner(p) && free(p)) ?? cand.find(free) ?? cand[0])?.id ?? null;
   } catch {
     nextId.value = null;
   }
@@ -495,7 +498,7 @@ onUnmounted(() => {
         <div><span>区县</span>{{ pkg.province }}{{ pkg.city }}{{ pkg.county }}<template v-if="pkg.dialect"> · {{ pkg.dialect }}</template></div>
         <div><span>兼职</span>{{ pkg.workerName ?? '—' }}<b v-if="pkg.workerActive === false" class="bad">（已停用）</b></div>
         <div><span>提交</span>{{ fmtDateTime(pkg.submittedAt) }}</div>
-        <div v-if="pkg.reviewedAt"><span>审核</span>{{ fmtDateTime(pkg.reviewedAt) }} {{ pkg.reviewerName }}</div>
+        <div v-if="pkg.reviewedAt"><span>{{ pkg.status === 'approved' ? '通过' : '上次打回' }}</span>{{ fmtDateTime(pkg.reviewedAt) }} {{ pkg.reviewerName }}</div>
         <div><span>退回</span>{{ pkg.returnedCount }} 次<template v-if="redoMode"> · 退回后重录 <b>{{ items.filter((i) => i.redone).length }}</b> 句</template></div>
         <div><span>录音</span>{{ totals.recorded }}/{{ pkg.size }} 句 · {{ fmtHours(totals.duration) }}<template v-if="totals.forced"> · 强制提交 {{ totals.forced }}</template><template v-if="totals.edited"> · 改过文本 {{ totals.edited }}</template></div>
         <div v-if="exported" class="warn"><span>导出</span>已导出 {{ exported }} 条</div>
@@ -506,6 +509,7 @@ onUnmounted(() => {
         <RouterLink class="btn sm primary" :to="`/admin/review/${nextId}`">审核下一个 →</RouterLink>
       </p>
     </div>
+    <p v-if="pkg?.status === 'submitted' && pkg.returnedCount && pkg.reviewerId && pkg.reviewerId !== auth.user?.id" class="banner warn">这个包上次由 <b>{{ pkg.reviewerName }}</b> 打回（{{ fmtDateTime(pkg.reviewedAt) }}），兼职重录后交回。建议由 {{ pkg.reviewerName }} 复审，避免标准不一致；确认分工后再审。</p>
     <p v-if="othersReviewing.length && pkg?.status === 'submitted'" class="banner warn">{{ othersReviewing.map((o) => o.name).join('、') }} 也在审核这个包（{{ fmtDateTime(othersReviewing[0].since) }} 打开），请确认分工，避免重复审核。</p>
     <p v-if="error" class="banner bad">{{ error }}</p>
 

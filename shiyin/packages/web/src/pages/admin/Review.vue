@@ -15,6 +15,7 @@ import Pager from '../../components/Pager.vue';
 import { approvePackages, LowAccuracyError, lowAccuracyMessage } from '../../lib/admin/approve';
 import TextAccuracy from '../../components/TextAccuracy.vue';
 import { isReturning, undoReturn, undoReturnInfo, undoReturnMessage, type UndoReturnInfo } from '../../lib/admin/undoReturn';
+import { auth } from '../../lib/auth';
 
 interface Pkg {
   id: number; seq: number; name: string | null; size: number; status: string; claimedAt: string | null; submittedAt: string | null; deadlineAt: string | null;
@@ -23,6 +24,8 @@ interface Pkg {
   refSec: number; textChars: number; textErrors: number; textAccuracy: number | null;
   /** 打回之后兼职新录的条数（0 才能撤销打回） */
   newSinceReturn: number;
+  /** 审核员：通过的人 / 最近一次打回的人（兼职重录交回后仍保留，方便同一个人复审）；没人审过为空 */
+  reviewerId: number | null; reviewerName: string | null;
   /** 正在审核这个包的人（审核页开着的） */
   reviewing: Array<{ name: string; since: string; mine: boolean }>;
 }
@@ -31,6 +34,20 @@ const now = useNow();
 const tab = ref<'submitted' | 'claimed' | 'approved'>('submitted');
 const batchId = ref('');
 const batches = ref<Array<{ id: number; name: string }>>([]);
+/** 筛选：审核员（me = 我审过的，none = 还没人审过）、区县；记在本机，下次打开还是这个筛选 */
+const FILTER_KEY = 'shiyin.review.filter';
+const saved = (() => {
+  try {
+    return JSON.parse(localStorage.getItem(FILTER_KEY) ?? '{}') as { reviewer?: string; regionId?: string };
+  } catch {
+    return {};
+  }
+})();
+const reviewer = ref(saved.reviewer ?? '');
+const regionId = ref(saved.regionId ?? '');
+const filters = ref<{ reviewers: Array<{ id: number; name: string; role: string }>; regions: Array<{ id: number; province: string; city: string; county: string }> }>({ reviewers: [], regions: [] });
+const meId = computed(() => auth.user?.id ?? 0);
+const isMe = (id: number | null) => !!id && id === meId.value;
 const list = ref<{ items: Pkg[]; total: number; page: number; size: number } | null>(null);
 const page = ref(1);
 const counts = ref({ submitted: 0, claimed: 0, approved: 0 });
@@ -42,7 +59,7 @@ const error = ref('');
 async function load() {
   error.value = '';
   try {
-    const q = `batchId=${batchId.value}`;
+    const q = new URLSearchParams({ batchId: batchId.value, reviewer: reviewer.value, regionId: regionId.value }).toString();
     const [l, s, c, a] = await Promise.all([
       get<NonNullable<typeof list.value>>(`/api/review/packages?status=${tab.value}&${q}&page=${page.value}`),
       get<{ total: number }>(`/api/review/packages?status=submitted&${q}&size=1`),
@@ -63,6 +80,7 @@ async function load() {
   }
 }
 async function loadBatches() {
+  get<typeof filters.value>('/api/review/filters').then((x) => (filters.value = x)).catch(() => undefined);
   try {
     batches.value = await get('/api/review/batches');
   } catch (err) {
@@ -79,7 +97,8 @@ const timer = window.setInterval(() => {
   if (document.visibilityState === 'visible') void load();
 }, 15_000);
 onUnmounted(() => window.clearInterval(timer));
-watch([tab, batchId], () => {
+watch([tab, batchId, reviewer, regionId], () => {
+  localStorage.setItem(FILTER_KEY, JSON.stringify({ reviewer: reviewer.value, regionId: regionId.value }));
   page.value = 1;
   void load();
 });
@@ -159,6 +178,17 @@ function sinceText(t: string) {
       </div>
       <div class="toolbar">
         <select v-model="batchId" class="input"><option value="">全部批次</option><option v-for="b in batches" :key="b.id" :value="String(b.id)">{{ b.name }}</option></select>
+        <select v-model="regionId" class="input">
+          <option value="">全部区县</option>
+          <option v-for="g in filters.regions" :key="g.id" :value="String(g.id)">{{ g.city || g.province }} · {{ g.county }}</option>
+        </select>
+        <select v-model="reviewer" class="input" title="通过的人，或最近一次打回的人">
+          <option value="">全部审核员</option>
+          <option value="me">我审过的（我通过 / 我打回的）</option>
+          <option value="none">还没人审过的</option>
+          <option v-for="u in filters.reviewers.filter((x) => x.id !== meId)" :key="u.id" :value="String(u.id)">{{ u.name }}</option>
+        </select>
+        <button v-if="reviewer || regionId" class="btn sm" @click="reviewer = ''; regionId = ''">清除筛选</button>
         <span class="grow" />
         <button v-if="tab === 'submitted' && picked.size" class="btn sm primary" @click="approvePicked()"><Icon name="check" /> 批量通过（{{ picked.size }}）</button>
         <button class="btn sm" @click="load"><Icon name="refresh" /> 刷新</button>
@@ -167,7 +197,7 @@ function sinceText(t: string) {
         <table class="grid">
           <thead><tr>
             <th v-if="tab === 'submitted'" style="width: 28px"><input type="checkbox" :checked="allPicked" :disabled="!items.length" @change="picked = new Set(($event.target as HTMLInputElement).checked ? items.map((p) => p.id) : [])" /></th>
-            <th>批次</th><th>区县 · 包</th><th>兼职</th><th>句数</th><th title="包里所有句子甲方参考时长之和">参考时长</th><th>录音时长</th><th title="审核后的方言文本与甲方原文逐字比对：总字数 · 错字数 · 错误占比；正确率低于 95% 标红">方言文本</th><th>强制提交</th>
+            <th>批次</th><th>区县 · 包</th><th>兼职</th><th :title="tab === 'approved' ? '审核通过的人' : '最近一次打回的人；兼职重录交回后，建议由同一个人复审'">审核员</th><th>句数</th><th title="包里所有句子甲方参考时长之和">参考时长</th><th>录音时长</th><th title="审核后的方言文本与甲方原文逐字比对：总字数 · 错字数 · 错误占比；正确率低于 95% 标红">方言文本</th><th>强制提交</th>
             <th>{{ tab === 'claimed' ? '剩余时间' : tab === 'approved' ? '通过时间' : '提交时间' }}</th><th></th>
           </tr></thead>
           <tbody>
@@ -176,6 +206,13 @@ function sinceText(t: string) {
               <td class="small">{{ p.batchName }}</td>
               <td>{{ p.city || p.province }} · <b>{{ p.county }}</b> · {{ pkgName(p) }}<span v-if="p.returnedCount" class="tag warn" style="margin-left: 6px">退回过 {{ p.returnedCount }} 次</span><span v-for="v in p.reviewing" :key="v.name" class="tag" :class="v.mine ? 'blue' : 'warn'" style="margin-left: 6px" :title="`${fmtDateTime(v.since)} 打开`">{{ v.mine ? '我' : v.name }} 审核中 · {{ sinceText(v.since) }}</span></td>
               <td>{{ p.workerName }}<div v-if="p.orgName" class="small muted">{{ p.orgName }}</div></td>
+              <td class="nowrap">
+                <template v-if="p.reviewerName && (tab === 'approved' || p.returnedCount)">
+                  <span v-if="isMe(p.reviewerId)" class="tag blue">我</span><b v-else>{{ p.reviewerName }}</b>
+                  <div class="small muted">{{ tab === 'approved' ? '通过' : tab === 'submitted' ? '打回过 · 建议由 TA 复审' : '打回' }}</div>
+                </template>
+                <span v-else class="muted small">{{ tab === 'submitted' ? '还没人审' : '—' }}</span>
+              </td>
               <td>{{ p.recorded }}/{{ p.size }}</td>
               <td>{{ p.refSec ? fmtHours(p.refSec) : '—' }}</td>
               <td>{{ fmtHours(p.durationSec) }}</td>
@@ -195,7 +232,7 @@ function sinceText(t: string) {
                 <button v-else class="btn sm" :class="{ primary: tab === 'submitted' }" @click.stop="openPkg(p.id)">{{ tab === 'submitted' ? '审核' : '查看' }}</button>
               </td>
             </tr>
-            <tr v-if="list && !items.length"><td colspan="9" class="empty">{{ tab === 'submitted' ? '没有待审核的任务包' : '没有记录' }}</td></tr>
+            <tr v-if="list && !items.length"><td colspan="12" class="empty">{{ tab === 'submitted' ? '没有待审核的任务包' : '没有记录' }}</td></tr>
           </tbody>
         </table>
       </div>

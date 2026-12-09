@@ -58,11 +58,18 @@ export function reviewRouter(ctx: AppCtx) {
     const batchId = qs.batchId && /^[0-9]{1,9}$/.test(qs.batchId) ? Number(qs.batchId) : null;
     const page = Math.max(1, Math.min(100000, Number(qs.page) || 1));
     const size = Math.max(1, Math.min(200, Number(qs.size) || 50));
-    const where = `($1 = 'all' or p.status = $1) and ($2 is null or p.batch_id = $2)`;
+    // 审核员筛选：me = 我审过的（通过的、打回的）；none = 还没人审过；数字 = 某个审核员
+    const rv = qs.reviewer === 'me' ? req.user!.id : qs.reviewer && /^[0-9]{1,9}$/.test(qs.reviewer) ? Number(qs.reviewer) : null;
+    const noReviewer = qs.reviewer === 'none';
+    const regionId = qs.regionId && /^[0-9]{1,9}$/.test(qs.regionId) ? Number(qs.regionId) : null;
+    const where = `($1 = 'all' or p.status = $1) and ($2 is null or p.batch_id = $2)
+      and ($3 is null or p.reviewed_by = $3) and (not $4 or p.reviewed_by is null) and ($5 is null or p.region_id = $5)`;
+    const params = [status, batchId, rv, noReviewer, regionId];
     const order = status === 'approved' ? 'p.reviewed_at desc nulls last, p.id' : status === 'all' ? 'p.id desc' : 'p.submitted_at nulls last, p.id';
     const rows = await ctx.db.query(
       `select p.id, p.seq, p.name, p.size, p.status, p.claimed_at as "claimedAt", p.submitted_at as "submittedAt", p.deadline_at as "deadlineAt",
               p.reviewed_at as "reviewedAt", p.returned_count as "returnedCount", b.id as "batchId", b.name as "batchName",
+              p.reviewed_by as "reviewerId", rv.display_name as "reviewerName",
               g.id as "regionId", g.province, g.city, g.county, u.id as "workerId", u.display_name as "workerName", o.name as "orgName",
               (select count(*) from sy_sentences s where s.package_id = p.id and s.status = 'done') as recorded,
               (select count(*) from sy_recordings c where c.package_id = p.id and c.status in ${CURRENT} and c.forced) as forced,
@@ -70,11 +77,11 @@ export function reviewRouter(ctx: AppCtx) {
               (select coalesce(sum(c.duration_sec), 0) from sy_recordings c where c.package_id = p.id and c.status in ${CURRENT}) as "durationSec",
               (select count(*) from sy_recordings c where c.package_id = p.id and c.created_at > p.reviewed_at and c.status <> 'machine_failed') as "newSinceReturn"
          from sy_packages p join sy_batches b on b.id = p.batch_id join sy_regions g on g.id = p.region_id
-         left join sy_users u on u.id = p.claimed_by left join sy_organizations o on o.id = u.org_id
+         left join sy_users u on u.id = p.claimed_by left join sy_organizations o on o.id = u.org_id left join sy_users rv on rv.id = p.reviewed_by
         where ${where} order by ${order} limit ${size} offset ${(page - 1) * size}`,
-      [status, batchId],
+      params,
     );
-    const total = (await ctx.db.query<{ n: number }>(`select count(*) as n from sy_packages p where ${where}`, [status, batchId])).rows[0].n;
+    const total = (await ctx.db.query<{ n: number }>(`select count(*) as n from sy_packages p where ${where}`, params)).rows[0].n;
     const items = await withTextStats(ctx.db, rows.rows as Array<{ id: number }>);
     // 谁正在审核（审核页心跳记在内存里）；mine = 当前用户自己
     const pres = presenceOf(items.map((i) => i.id));
@@ -95,6 +102,21 @@ export function reviewRouter(ctx: AppCtx) {
     res.json({ others: others.map((v) => ({ name: v.name, since: new Date(v.since).toISOString() })) });
   });
 
+/** 审核列表的筛选下拉：能审核的人（管理员、审核员、开了审核权限的兼职，以及审过包的人）、有任务包的区县 */
+  r.get('/filters', async (_req, res) => {
+    const reviewers = (await ctx.db.query(
+      `select u.id, coalesce(u.display_name, u.username) as name, u.role
+         from sy_users u
+        where (u.active and (u.role <> 'recorder' or u.can_review)) or exists (select 1 from sy_packages p where p.reviewed_by = u.id)
+        order by case when u.role = 'recorder' then 1 else 0 end, u.id`,
+    )).rows;
+    const regions = (await ctx.db.query(
+      `select g.id, g.province, g.city, g.county from sy_regions g where exists (select 1 from sy_packages p where p.region_id = g.id and p.size > 0)
+        order by g.province_py, g.city_py, g.county_py`,
+    )).rows;
+    res.json({ reviewers, regions });
+  });
+
   /** 审核列表的批次下拉（审核员调不了 /api/batches） */
   r.get('/batches', async (_req, res) => {
     const rows = await ctx.db.query(`select id, name from sy_batches order by id desc`);
@@ -110,7 +132,7 @@ export function reviewRouter(ctx: AppCtx) {
               p.region_id as "regionId", g.province, g.city, g.county, g.dialect,
               u.id as "workerId", u.display_name as "workerName", u.active as "workerActive",
               p.claimed_at as "claimedAt", p.deadline_at as "deadlineAt", p.submitted_at as "submittedAt", p.reviewed_at as "reviewedAt",
-              p.review_note as "reviewNote", p.returned_count as "returnedCount", r.display_name as "reviewerName"
+              p.review_note as "reviewNote", p.returned_count as "returnedCount", p.reviewed_by as "reviewerId", r.display_name as "reviewerName"
          from sy_packages p join sy_batches b on b.id = p.batch_id join sy_regions g on g.id = p.region_id
          left join sy_users u on u.id = p.claimed_by left join sy_users r on r.id = p.reviewed_by
         where p.id = $1`, [pid],

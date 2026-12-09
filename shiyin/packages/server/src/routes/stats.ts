@@ -123,7 +123,7 @@ export async function statsOverview(db: Queryable, f: StatsFilter) {
   )).rows;
 
   const counties = regionRows.map((g) => {
-    const c: Record<string, any> = { ...g, ...zero(), recorders: 0, sentences: 0, recorded: 0, pkgOpen: 0, pkgUnpublished: 0, pkgClaimed: 0, pkgSubmitted: 0, pkgApproved: 0, pkgReturned: 0, pkgOverdue: 0, lastAt: null };
+    const c: Record<string, any> = { ...g, ...zero(), recorders: 0, sentences: 0, recorded: 0, pkgOpen: 0, pkgUnpublished: 0, pkgClaimed: 0, pkgSubmitted: 0, pkgApproved: 0, pkgReturned: 0, pkgApprovedReturned: 0, pkgOverdue: 0, lastAt: null };
     const s = sentences.get(Number(g.id));
     c.sentences = s?.total ?? 0;
     c.recorded = s?.done ?? 0;
@@ -143,7 +143,10 @@ export async function statsOverview(db: Queryable, f: StatsFilter) {
     if (p.status === 'open') c[p.published ? 'pkgOpen' : 'pkgUnpublished'] += p.n;
     else if (p.status === 'claimed') c.pkgClaimed += p.n;
     else if (p.status === 'submitted') c.pkgSubmitted += p.n;
-    else if (p.status === 'approved') c.pkgApproved += p.n;
+    else if (p.status === 'approved') {
+      c.pkgApproved += p.n;
+      c.pkgApprovedReturned += p.returned;
+    }
     c.pkgReturned += p.returned;
     c.pkgOverdue += p.overdue;
   }
@@ -228,14 +231,8 @@ export async function statsOverview(db: Queryable, f: StatsFilter) {
       where r.created_at >= $5 and r.created_at < $6 and ${BATCH} and ${ORG} group by 1`, a,
   )).rows as Array<Record<string, any>>, { n: 'rejected' });
 
-  // ---------- 审核（期间）：按审计日志统计每个审核人通过 / 打回 / 作废了多少 ----------
-  const logs = (await Q<{ user_id: number; name: string; action: string; target: string; detail: any; at: string }>(db,
-    `select l.actor_id as user_id, coalesce(u.display_name, u.username) as name, replace(l.action, 'shiyin.', '') as action, l.target, l.detail, l.created_at as at
-       from audit_log l left join sy_users u on u.id = l.actor_id
-      where l.action in ('shiyin.package_approve', 'shiyin.package_return', 'shiyin.package_void') and l.created_at >= $5 and l.created_at < $6
-      order by l.created_at, l.id`,
-    [...a.slice(0, 4), platformNow(f.fromAt), platformNow(f.toAt)],
-  )).rows;
+  // ---------- 审核（期间）：按审计日志统计每个审核人通过 / 打回 / 作废了多少，以及每天的 ----------
+  const logs = await reviewLogs(db, f, null);
   const pkgIds = [...new Set(logs.flatMap((l) => String(l.target).split(',').map(Number).filter((n) => n > 0)))];
   const pkgInfo = new Map((pkgIds.length ? (await Q<{ id: number; size: number; ok: boolean }>(db,
     `select k.id, k.size, (${BATCH} and (k.claimed_by is null or ${ORG})) as ok
@@ -243,29 +240,42 @@ export async function statsOverview(db: Queryable, f: StatsFilter) {
     [...a, pkgIds],
   )).rows : []).map((p) => [Number(p.id), p]));
   const revMap = new Map<number, Record<string, any>>();
+  const revDays = new Map<string, { day: string; uid: number; approved: number; approvedSentences: number; returned: number; returnedSentences: number }>();
   for (const l of logs) {
     const ids = String(l.target).split(',').map(Number).filter((n) => pkgInfo.get(n)?.ok);
     if (!ids.length) continue;
     const r = revMap.get(l.user_id) ?? { id: l.user_id, name: l.name ?? `#${l.user_id}`, approved: 0, approvedSentences: 0, returned: 0, returnedSentences: 0, voided: 0, firstAt: l.at, lastAt: l.at };
     const d = typeof l.detail === 'string' ? JSON.parse(l.detail) : l.detail;
+    const dk = `${bjDay(l.at)}|${l.user_id}`;
+    const day = revDays.get(dk) ?? { day: bjDay(l.at), uid: l.user_id, approved: 0, approvedSentences: 0, returned: 0, returnedSentences: 0 };
     if (l.action === 'package_approve') {
+      const n = ids.reduce((s, id) => s + (pkgInfo.get(id)?.size ?? 0), 0);
       r.approved += ids.length;
-      r.approvedSentences += ids.reduce((s, id) => s + (pkgInfo.get(id)?.size ?? 0), 0);
+      r.approvedSentences += n;
+      day.approved += ids.length;
+      day.approvedSentences += n;
     } else if (l.action === 'package_return') {
       r.returned++;
       r.returnedSentences += Number(d?.rejected) || 0;
+      day.returned++;
+      day.returnedSentences += Number(d?.rejected) || 0;
     } else r.voided++;
+    revDays.set(dk, day);
     r.lastAt = l.at;
     revMap.set(l.user_id, r);
   }
   const reviewers = [...revMap.values()].sort((x, y) => y.approved - x.approved);
+  /** 每天每个审核员：通过 / 打回了多少（有操作的天才有） */
+  const reviewerDays = [...revDays.values()].sort((x, y) => (x.day < y.day ? 1 : x.day > y.day ? -1 : x.uid - y.uid));
 
   // 待审积压：已提交没审的包，按提交时间
   const backlogRows = (await Q(db,
     `select k.id, k.seq, k.name, k.size, k.region_id as "regionId", k.submitted_at as "submittedAt", k.returned_count as "returnedCount", b.name as "batchName",
             g.city, g.province, g.county, u.display_name as "workerName",
+            case when k.returned_count > 0 then k.reviewed_by end as "lastReviewerId", case when k.returned_count > 0 then lr.display_name end as "lastReviewer",
             (select coalesce(sum(c.duration_sec), 0) from sy_recordings c where c.package_id = k.id and c.status = 'pending_review') as "durationSec"
        from sy_packages k join sy_batches b on b.id = k.batch_id join sy_regions g on g.id = k.region_id left join sy_users u on u.id = k.claimed_by
+       left join sy_users lr on lr.id = k.reviewed_by
       where k.status = 'submitted' and ${BATCH} and (k.claimed_by is null or ${ORG})
       order by k.submitted_at limit 500`,
     a,
@@ -312,19 +322,68 @@ export async function statsOverview(db: Queryable, f: StatsFilter) {
     sentences: sum(counties, 'sentences'),
     recorded: sum(counties, 'recorded'),
     pkgOpen: sum(counties, 'pkgOpen'), pkgUnpublished: sum(counties, 'pkgUnpublished'), pkgClaimed: sum(counties, 'pkgClaimed'),
-    pkgSubmitted: sum(counties, 'pkgSubmitted'), pkgApproved: sum(counties, 'pkgApproved'), pkgReturned: sum(counties, 'pkgReturned'), pkgOverdue: sum(counties, 'pkgOverdue'),
+    pkgSubmitted: sum(counties, 'pkgSubmitted'), pkgApproved: sum(counties, 'pkgApproved'), pkgReturned: sum(counties, 'pkgReturned'), pkgApprovedReturned: sum(counties, 'pkgApprovedReturned'), pkgOverdue: sum(counties, 'pkgOverdue'),
     backlogOldestAt: backlog[0]?.submittedAt ?? null,
     reviewWaitAvgSec: wait?.avg ?? null, reviewWaitMaxSec: wait?.max ?? null, reviewedInPeriod: wait?.n ?? 0,
     reviewApprovedInPeriod: sum(reviewers, 'approved'), reviewReturnedInPeriod: sum(reviewers, 'returned'),
   };
   return {
     filter: { batchId: f.batchId, phase: f.phase, orgId: f.noOrg ? 'none' : f.orgId, from: f.from, to: f.to },
-    totals, counties: countiesShown, workers, orgs, reviewers, backlog, exports: exportsList,
+    totals, counties: countiesShown, workers, orgs, reviewers, reviewerDays, backlog, exports: exportsList,
     days: [...series.entries()].map(([day, v]) => ({ day, ...v })) as Array<Record<string, any>>,
     /** 兼职 × 区县明细：前端下钻（某区县有哪些人、某人在哪些区县）用 */
     cross: xs.filter((x) => x.recordings || x.rejected || x.reviewRejected).map((x) => ({ uid: x.uid, gid: x.gid, recordings: x.recordings, approvedSec: x.approvedSec, voiceSec: x.voiceSec, reviewSec: x.reviewSec, activeSec: x.activeSec, rejected: x.rejected, lastAt: x.lastAt })),
     generatedAt: new Date().toISOString(),
   };
+}
+
+/** 期间的审核操作（通过 / 打回 / 作废）；userId 为空 = 所有人 */
+async function reviewLogs(db: Queryable, f: StatsFilter, userId: number | null) {
+  return (await Q<{ user_id: number; name: string; action: string; target: string; detail: any; at: string }>(db,
+    `select l.actor_id as user_id, coalesce(u.display_name, u.username) as name, replace(l.action, 'shiyin.', '') as action, l.target, l.detail, l.created_at as at
+       from audit_log l left join sy_users u on u.id = l.actor_id
+      where l.action in ('shiyin.package_approve', 'shiyin.package_return', 'shiyin.package_void') and l.created_at >= $5 and l.created_at < $6 and ($7 is null or l.actor_id = $7)
+      order by l.created_at, l.id`,
+    [...args(f).slice(0, 4), platformNow(f.fromAt), platformNow(f.toAt), userId],
+  )).rows;
+}
+
+/** 下钻：一个审核员期间里每一次通过 / 打回 / 作废了哪个包，以及每天的数 */
+async function reviewerDetail(db: Queryable, f: StatsFilter, userId: number) {
+  const user = (await Q<{ id: number; name: string; role: string }>(db, 'select id, coalesce(display_name, username) as name, role from sy_users where id = $1', [userId])).rows[0];
+  if (!user) return null;
+  const logs = await reviewLogs(db, f, userId);
+  const ids = [...new Set(logs.flatMap((l) => String(l.target).split(',').map(Number).filter((n) => n > 0)))];
+  const a = [...args(f), ids];
+  const pk = new Map((ids.length ? (await Q(db,
+    `select k.id, k.seq, k.name, k.size, k.status, k.returned_count as "returnedCount", k.region_id as "regionId", b.name as "batchName",
+            g.province, g.city, g.county, u.id as "workerId", u.display_name as "workerName", (${BATCH} and (k.claimed_by is null or ${ORG})) as ok
+       from sy_packages k join sy_batches b on b.id = k.batch_id join sy_regions g on g.id = k.region_id left join sy_users u on u.id = k.claimed_by
+      where k.id in (select value from json_each($7))`,
+    a,
+  )).rows : []).map((p) => [Number(p.id), p]));
+  const actions: Array<Record<string, any>> = [];
+  const days = new Map<string, { day: string; approved: number; approvedSentences: number; returned: number; returnedSentences: number; voided: number }>();
+  for (const l of logs) {
+    const d = typeof l.detail === 'string' ? JSON.parse(l.detail) : l.detail;
+    const list = String(l.target).split(',').map(Number).filter((n) => pk.get(n)?.ok);
+    for (const id of list) {
+      const p = pk.get(id)!;
+      const kind = l.action === 'package_approve' ? 'approve' : l.action === 'package_return' ? 'return' : 'void';
+      const sentences = kind === 'approve' ? Number(p.size) : kind === 'return' ? Number(d?.rejected) || 0 : 0;
+      actions.push({ at: l.at, kind, sentences, note: kind === 'return' ? String(d?.note ?? d?.reason ?? '') : '', ...p, ok: undefined });
+      const day = days.get(bjDay(l.at)) ?? { day: bjDay(l.at), approved: 0, approvedSentences: 0, returned: 0, returnedSentences: 0, voided: 0 };
+      if (kind === 'approve') {
+        day.approved++;
+        day.approvedSentences += sentences;
+      } else if (kind === 'return') {
+        day.returned++;
+        day.returnedSentences += sentences;
+      } else day.voided++;
+      days.set(day.day, day);
+    }
+  }
+  return { user, actions: actions.reverse(), days: [...days.values()].sort((x, y) => (x.day < y.day ? 1 : -1)) };
 }
 
 /** 下钻：一个区县的任务包和每日趋势 */
@@ -412,6 +471,11 @@ export function statsRouter(ctx: AppCtx) {
     if (!d) return res.status(404).json({ error: '兼职不存在' });
     res.json(d);
   });
+  r.get('/reviewer/:id', async (req, res) => {
+    const d = await reviewerDetail(ctx.db, F(req), Number(req.params.id));
+    if (!d) return res.status(404).json({ error: '审核员不存在' });
+    res.json(d);
+  });
   r.get('/options', async (_req, res) => {
     res.json({
       batches: (await ctx.db.query(`select id, name, phase from sy_batches order by id desc`)).rows,
@@ -464,6 +528,9 @@ export function statsRouter(ctx: AppCtx) {
       [16, 10, 10, 12, 10, 10, 10, 10, 10, 10, 10, 12, 12, 12]);
     sheet('审核（期间）', ['审核人', '通过包数', '通过句数', '打回次数', '打回句数', '作废包数', '最近一次'],
       d.reviewers.map((r) => [r.name, r.approved, r.approvedSentences, r.returned, r.returnedSentences, r.voided, bj(r.lastAt)]), [12, 10, 10, 10, 10, 10, 18]);
+    const revName = new Map(d.reviewers.map((r) => [r.id, r.name]));
+    sheet('审核每日', ['日期', '审核人', '通过包数', '通过句数', '打回次数', '打回句数'],
+      d.reviewerDays.map((x) => [x.day, revName.get(x.uid) ?? `#${x.uid}`, x.approved, x.approvedSentences, x.returned, x.returnedSentences]), [12, 12, 10, 10, 10, 10]);
     sheet('每日', ['日期', '录音条数', '录音时长', '录音人数', '审核通过时长', '提交包数', '通过包数', '新注册兼职', '甲方退回句数'],
       d.days.map((x) => [x.day, x.recordings, h(x.recordedSec), x.recorders, h(x.approvedSec), x.pkgSubmitted, x.pkgApproved, x.joined, x.rejected]), [12, 10, 10, 10, 12, 10, 10, 12, 12]);
     res.setHeader('content-type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');

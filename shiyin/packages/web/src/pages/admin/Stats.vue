@@ -16,7 +16,7 @@ import TrendBars from '../../components/TrendBars.vue';
 
 type Row = Record<string, any>;
 interface Overview {
-  filter: Row; totals: Row; counties: Row[]; workers: Row[]; orgs: Row[]; reviewers: Row[]; backlog: Row[]; exports: Row[]; days: Row[];
+  filter: Row; totals: Row; counties: Row[]; workers: Row[]; orgs: Row[]; reviewers: Row[]; reviewerDays: Array<{ day: string; uid: number; approved: number; approvedSentences: number; returned: number; returnedSentences: number }>; backlog: Row[]; exports: Row[]; days: Row[];
   cross: Array<{ uid: number; gid: number; recordings: number; approvedSec: number; voiceSec: number; reviewSec: number; activeSec: number; rejected: number; lastAt: string | null }>;
   generatedAt: string;
 }
@@ -227,7 +227,7 @@ const delivery = computed(() => (data.value?.counties ?? []).filter((c) => c.app
 }).sort((a, b) => Number(b.ok) - Number(a.ok) || b.pending - a.pending));
 
 // ---------- 下钻详情：区县 / 兼职（抽屉，可以互相跳） ----------
-type Drawer = { kind: 'county'; id: number } | { kind: 'worker'; id: number };
+type Drawer = { kind: 'county'; id: number } | { kind: 'worker'; id: number } | { kind: 'reviewer'; id: number };
 const drawer = ref<Drawer | null>(null);
 const history = ref<Drawer[]>([]);
 const detail = ref<Row | null>(null);
@@ -238,6 +238,7 @@ function open(d: Drawer) {
 }
 const openCounty = (id: number) => open({ kind: 'county', id });
 const openWorker = (id: number) => open({ kind: 'worker', id });
+const openReviewer = (id: number) => open({ kind: 'reviewer', id });
 function back() {
   drawer.value = history.value.pop() ?? null;
 }
@@ -256,6 +257,22 @@ watch(drawer, async (d) => {
   }
 });
 const drawerCounty = computed(() => (drawer.value?.kind === 'county' ? data.value?.counties.find((c) => Number(c.id) === drawer.value!.id) ?? null : null));
+const drawerReviewer = computed(() => (drawer.value?.kind === 'reviewer' ? data.value?.reviewers.find((r) => Number(r.id) === drawer.value!.id) ?? null : null));
+/** 每天每个审核员：行 = 有审核操作的日期（新的在上），列 = 审核员 */
+const revMatrix = computed(() => {
+  const d = data.value;
+  if (!d) return { cols: [] as Row[], rows: [] as Array<{ day: string; cells: Map<number, Row>; approved: number; returned: number }> };
+  const days = new Map<string, { day: string; cells: Map<number, Row>; approved: number; returned: number }>();
+  for (const x of d.reviewerDays ?? []) {
+    const r = days.get(x.day) ?? { day: x.day, cells: new Map(), approved: 0, returned: 0 };
+    r.cells.set(x.uid, x);
+    r.approved += x.approved;
+    r.returned += x.returned;
+    days.set(x.day, r);
+  }
+  return { cols: d.reviewers, rows: [...days.values()].sort((a, b) => (a.day < b.day ? 1 : -1)) };
+});
+const ACTION = { approve: ['通过', 'tag ok'], return: ['打回', 'tag warn'], void: ['作废', 'tag bad'] } as Record<string, [string, string]>;
 const drawerWorker = computed(() => (drawer.value?.kind === 'worker' ? data.value?.workers.find((w) => Number(w.id) === drawer.value!.id) ?? null : null));
 const workerName = computed(() => new Map((data.value?.workers ?? []).map((w) => [Number(w.id), w.name as string])));
 const countyPeople = computed(() => (drawer.value?.kind === 'county' ? (data.value?.cross ?? []).filter((x) => x.gid === drawer.value!.id).sort((a, b) => b.approvedSec - a.approvedSec) : []));
@@ -562,33 +579,55 @@ const pkgStatus = (p: Row) => (p.status === 'open' && !p.published ? UNPUBLISHED
           <div class="kpi"><div class="l">待审核</div><div class="v" :class="{ warn: T.pkgSubmitted }">{{ T.pkgSubmitted }}<small>个包</small></div><div class="s">{{ hh(T.reviewSec) }} 小时 · 最久等了 {{ ago(T.backlogOldestAt) }}</div></div>
           <div class="kpi"><div class="l">期间审完</div><div class="v">{{ T.reviewedInPeriod }}<small>个包通过</small></div><div class="s">打回 {{ T.reviewReturnedInPeriod }} 次</div></div>
           <div class="kpi"><div class="l">提交到审完（期间）</div><div class="v">{{ dur(T.reviewWaitAvgSec) }}</div><div class="s">最长 {{ dur(T.reviewWaitMaxSec) }}</div></div>
-          <div class="kpi"><div class="l">一次通过率</div><div class="v">{{ pct(T.pkgApproved - T.pkgReturned, T.pkgApproved) }}</div><div class="s">已通过 {{ T.pkgApproved }} 个包里没被打回过的</div></div>
+          <div class="kpi"><div class="l">一次通过率</div><div class="v">{{ pct(T.pkgApproved - (T.pkgApprovedReturned ?? 0), T.pkgApproved) }}</div><div class="s">已通过 {{ T.pkgApproved }} 个包里没被打回过的（打回过 {{ T.pkgApprovedReturned ?? 0 }} 个）</div></div>
         </div>
         <div class="panel">
-          <div class="panel-head"><b>审核人（{{ filter.from }} 至 {{ filter.to }}）</b><span class="small muted">按操作记录统计</span></div>
+          <div class="panel-head"><b>审核人（{{ filter.from }} 至 {{ filter.to }}）</b><span class="small muted">按操作记录统计；点一行看这个人审了哪些包</span></div>
           <table class="grid">
             <thead><tr><th>审核人</th><th>通过包数</th><th>通过句数</th><th>打回次数</th><th>打回句数</th><th>作废</th><th>最近一次</th></tr></thead>
             <tbody>
-              <tr v-for="r in data.reviewers" :key="r.id"><td><b>{{ r.name }}</b></td><td>{{ r.approved }}</td><td>{{ r.approvedSentences }}</td><td>{{ r.returned }}</td><td>{{ r.returnedSentences }}</td><td>{{ r.voided || '—' }}</td><td class="small">{{ fmtDateTime(r.lastAt) }}</td></tr>
+              <tr v-for="r in data.reviewers" :key="r.id" class="clickable" @click="openReviewer(Number(r.id))"><td><b>{{ r.name }}</b></td><td>{{ r.approved }}</td><td>{{ r.approvedSentences }}</td><td>{{ r.returned }}</td><td>{{ r.returnedSentences }}</td><td>{{ r.voided || '—' }}</td><td class="small">{{ fmtDateTime(r.lastAt) }}</td></tr>
               <tr v-if="!data.reviewers.length"><td colspan="7" class="muted">这段时间没有审核记录</td></tr>
             </tbody>
           </table>
+        </div>
+        <div v-if="revMatrix.rows.length" class="panel">
+          <div class="panel-head"><b>每天每个审核员</b><span class="small muted">每格：通过的包数（句数）· 打回次数；点审核员看明细</span></div>
+          <div class="scroll">
+            <table class="grid">
+              <thead><tr><th>日期</th><th v-for="c in revMatrix.cols" :key="c.id"><button class="link" @click="openReviewer(Number(c.id))">{{ c.name }}</button></th><th>当天合计</th></tr></thead>
+              <tbody>
+                <tr v-for="r in revMatrix.rows" :key="r.day">
+                  <td>{{ r.day }}</td>
+                  <td v-for="c in revMatrix.cols" :key="c.id" class="small">
+                    <template v-if="r.cells.get(Number(c.id))">
+                      <span v-if="r.cells.get(Number(c.id))!.approved">通过 <b>{{ r.cells.get(Number(c.id))!.approved }}</b> 包<span class="muted">（{{ r.cells.get(Number(c.id))!.approvedSentences }} 句）</span></span>
+                      <span v-if="r.cells.get(Number(c.id))!.returned" class="warn"> · 打回 {{ r.cells.get(Number(c.id))!.returned }}</span>
+                    </template>
+                    <span v-else class="muted">—</span>
+                  </td>
+                  <td class="small"><b>{{ r.approved }}</b> 包<span v-if="r.returned" class="warn"> · 打回 {{ r.returned }}</span></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
         </div>
         <div class="panel">
           <div class="panel-head"><b>待审积压（{{ data.backlog.length }}）</b><RouterLink to="/admin/review">去审核</RouterLink></div>
           <div class="scroll">
             <table class="grid">
-              <thead><tr><th>已等待</th><th>区县 · 包</th><th>批次</th><th>兼职</th><th>句数</th><th>录音时长</th><th>打回过</th><th>正在审</th><th /></tr></thead>
+              <thead><tr><th>已等待</th><th>区县 · 包</th><th>批次</th><th>兼职</th><th>句数</th><th>录音时长</th><th>打回过</th><th title="最近一次打回的人，建议由 TA 复审">上次打回</th><th>正在审</th><th /></tr></thead>
               <tbody>
                 <tr v-for="b in data.backlog" :key="b.id">
                   <td :class="{ bad: Date.now() - new Date(b.submittedAt).getTime() > 86400000 }">{{ ago(b.submittedAt) }}</td>
                   <td><button class="link" @click="openCounty(Number(b.regionId))">{{ place(b) }}</button> · {{ pkgName(b as any) }}</td>
                   <td class="small">{{ b.batchName }}</td><td>{{ b.workerName ?? '—' }}</td><td>{{ b.size }}</td><td>{{ fmtHours(b.durationSec) }}</td>
                   <td>{{ b.returnedCount ? `${b.returnedCount} 次` : '—' }}</td>
+                  <td><button v-if="b.lastReviewer" class="link" @click="openReviewer(Number(b.lastReviewerId))">{{ b.lastReviewer }}</button><span v-else class="muted">—</span></td>
                   <td><span v-for="n in b.reviewing" :key="n" class="tag warn">{{ n }}</span></td>
                   <td><RouterLink :to="`/admin/review/${b.id}`">审核</RouterLink></td>
                 </tr>
-                <tr v-if="!data.backlog.length"><td colspan="9" class="muted">没有待审核的包</td></tr>
+                <tr v-if="!data.backlog.length"><td colspan="10" class="muted">没有待审核的包</td></tr>
               </tbody>
             </table>
           </div>
@@ -647,7 +686,8 @@ const pkgStatus = (p: Row) => (p.status === 'open' && !p.published ? UNPUBLISHED
         <div class="drawer-head">
           <div class="row">
             <button v-if="history.length" class="btn sm" @click="back"><Icon name="back" /> 返回</button>
-            <b v-if="drawerCounty" style="font-size: 16px">{{ place(drawerCounty) }}<span class="muted small"> · {{ drawerCounty.area || '未配置片区' }}</span></b>
+            <b v-if="drawer.kind === 'reviewer'" style="font-size: 16px">{{ drawerReviewer?.name ?? detail?.user?.name ?? '' }}<span class="muted small"> · 审核员 · {{ filter.from }} 至 {{ filter.to }}</span></b>
+            <b v-else-if="drawerCounty" style="font-size: 16px">{{ place(drawerCounty) }}<span class="muted small"> · {{ drawerCounty.area || '未配置片区' }}</span></b>
             <b v-else-if="drawerWorker" style="font-size: 16px">{{ drawerWorker.name }}<span class="muted small"> · {{ drawerWorker.orgName ?? '未分组' }} · {{ drawerWorker.phone }}</span></b>
             <b v-else-if="detail?.region" style="font-size: 16px">{{ place(detail.region) }}</b>
           </div>
@@ -691,6 +731,43 @@ const pkgStatus = (p: Row) => (p.status === 'open' && !p.published ? UNPUBLISHED
               </tbody>
             </table>
             <TrendBars v-else :days="detailDays" :fmt="(v: number) => `${hh(v)} 小时`" />
+          </template>
+
+          <!-- 审核员 -->
+          <template v-else-if="drawer.kind === 'reviewer'">
+            <div class="kpis small-kpis">
+              <div class="kpi"><div class="l">通过</div><div class="v ok">{{ drawerReviewer?.approved ?? 0 }}<small>包</small></div><div class="s">{{ drawerReviewer?.approvedSentences ?? 0 }} 句</div></div>
+              <div class="kpi"><div class="l">打回</div><div class="v">{{ drawerReviewer?.returned ?? 0 }}<small>次</small></div><div class="s">{{ drawerReviewer?.returnedSentences ?? 0 }} 句</div></div>
+              <div class="kpi"><div class="l">作废</div><div class="v">{{ drawerReviewer?.voided ?? 0 }}<small>包</small></div><div class="s">期间内</div></div>
+              <div class="kpi"><div class="l">最近一次</div><div class="v" style="font-size: 16px">{{ drawerReviewer ? fmtDateTime(drawerReviewer.lastAt) : '—' }}</div><div class="s">共审 {{ detail?.days?.length ?? 0 }} 天</div></div>
+            </div>
+            <div class="tabs sub-tabs">
+              <button :class="{ on: detailTab === 'packages' }" @click="detailTab = 'packages'">审核记录（{{ detail?.actions?.length ?? '…' }}）</button>
+              <button :class="{ on: detailTab === 'days' }" @click="detailTab = 'days'">每天</button>
+            </div>
+            <p v-if="!detail" class="muted">加载中…</p>
+            <table v-else-if="detailTab === 'packages'" class="grid">
+              <thead><tr><th>时间</th><th>操作</th><th>批次</th><th>区县 · 包</th><th>兼职</th><th>句数</th><th>包现在</th><th /></tr></thead>
+              <tbody>
+                <tr v-for="(a, i) in detail.actions" :key="i">
+                  <td class="small">{{ fmtDateTime(a.at) }}</td>
+                  <td><span :class="ACTION[a.kind]?.[1]">{{ ACTION[a.kind]?.[0] }}</span></td>
+                  <td class="small">{{ a.batchName }}</td>
+                  <td><button class="link" @click="openCounty(Number(a.regionId))">{{ place(a) }}</button> · {{ pkgName(a as any) }}</td>
+                  <td><button v-if="a.workerId" class="link" @click="openWorker(Number(a.workerId))">{{ a.workerName }}</button><span v-else class="muted">—</span></td>
+                  <td>{{ a.sentences || '—' }}</td>
+                  <td><span class="tag st" :class="pkgStatus(a).tone">{{ pkgStatus(a).label }}</span></td>
+                  <td><RouterLink :to="`/admin/review/${a.id}`">打开</RouterLink></td>
+                </tr>
+                <tr v-if="!detail.actions.length"><td colspan="8" class="muted">这段时间没有审核记录</td></tr>
+              </tbody>
+            </table>
+            <table v-else class="grid">
+              <thead><tr><th>日期</th><th>通过包数</th><th>通过句数</th><th>打回次数</th><th>打回句数</th><th>作废</th></tr></thead>
+              <tbody>
+                <tr v-for="d in detail.days" :key="d.day"><td>{{ d.day }}</td><td><b>{{ d.approved }}</b></td><td>{{ d.approvedSentences }}</td><td>{{ d.returned || '—' }}</td><td>{{ d.returnedSentences || '—' }}</td><td>{{ d.voided || '—' }}</td></tr>
+              </tbody>
+            </table>
           </template>
 
           <!-- 兼职 -->
