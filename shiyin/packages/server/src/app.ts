@@ -77,6 +77,8 @@ export function createApp(ctx: AppCtx) {
 
   if (existsSync(ctx.config.webDist)) {
     app.use(express.static(ctx.config.webDist, { index: false, maxAge: '1h' }));
+    // 发布新版本后，没刷新的旧页面会来要旧文件名的脚本 / 样式：明确回 404，不能回 index.html（浏览器会当脚本执行报错、页面卡住）
+    app.use('/assets', (_req, res) => res.status(404).type('text/plain').send('not found'));
     // 前端路由：其余路径都回 index.html
     app.get(/^\/(?!api\/).*/, (_req, res) => res.sendFile(path.join(ctx.config.webDist, 'index.html')));
   }

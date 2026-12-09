@@ -78,6 +78,24 @@ router.afterEach((to) => {
   document.title = `${to.meta.title ?? ''} · 春科-拾音`;
 });
 
+/**
+ * 发布新版本后，没刷新的旧页面再点进还没打开过的页面，会去加载旧文件名的分块而失败（白屏、点不动）。
+ * 这时直接整页打开目标地址，拿到新版本。10 秒内只自动刷新一次，免得服务器真出问题时反复刷新。
+ * 录音队列存在本地，刷新不会丢已提交的录音。
+ */
+const CHUNK_RELOAD_KEY = 'shiyin-chunk-reload-at';
+const isChunkError = (err: unknown) =>
+  /dynamically imported module|Importing a module script failed|error loading dynamically imported|Unable to preload CSS|Failed to fetch/i.test(
+    String((err as Error)?.message ?? err),
+  );
+router.onError((err, to) => {
+  if (!isChunkError(err)) return;
+  const last = Number(sessionStorage.getItem(CHUNK_RELOAD_KEY) ?? 0);
+  if (Date.now() - last < 10_000) return;
+  sessionStorage.setItem(CHUNK_RELOAD_KEY, String(Date.now()));
+  window.location.assign(to.fullPath);
+});
+
 setUnauthorizedHandler(() => {
   auth.user = null;
   if (router.currentRoute.value.path !== '/login') void router.push({ path: '/login', query: { next: router.currentRoute.value.fullPath } });
