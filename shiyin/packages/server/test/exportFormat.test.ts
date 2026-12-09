@@ -186,7 +186,8 @@ describe('目录与文件名', () => {
     expect(paths).toContain(`${R}/enshitujiazumiaozuzizhizhou/badongxian/hubei_enshitujiazumiaozuzizhizhou_badongxian_dataset_info.jsonl`);
     expect(paths).toContain(`${R}/yichang/hubei_yichang_dataset_info.jsonl`);
     expect(paths).toContain(`${R}/hubei_dataset_info.jsonl`);
-    expect(paths).toContain('source_hangzhouchunke/其它文件/拾音明细.csv');
+    // 交付包不带内部数据；发音人信息表默认也不带
+    expect(paths.some((x) => x.includes('其它文件'))).toBe(false);
     // 后缀 _train 可选
     const train = await planBatchExport(s.db, sampleBatch, opts({ supplier: 'hangzhouchunke', dsDate: '20261124', metaSuffix: '_train' }));
     expect(train.texts.filter((t) => t.path.endsWith('_metadata_train.jsonl'))).toHaveLength(5);
@@ -218,8 +219,8 @@ describe('目录与文件名', () => {
     expect(normalizeBatchOptions({ supplier: 'a', dsDate: '2026-12-01' }, '试录')).toHaveProperty('error');
     expect(normalizeBatchOptions({ supplier: 'a', metaSuffix: '-train' }, '试录')).toHaveProperty('error');
     // 默认值：与测试通过的样例一致
-    expect(opts({ supplier: 'a' })).toMatchObject({ timing: 'file', speakerIdUpper: false, metaSuffix: '', attachments: true, onlyNew: true, reviewedOnly: true, includeForced: true, phase: '试录' });
-    expect(opts({ supplier: 'a', onlyNew: 'false', speakerIdUpper: 'true', attachments: 'false' })).toMatchObject({ onlyNew: false, speakerIdUpper: true, attachments: false });
+    expect(opts({ supplier: 'a' })).toMatchObject({ timing: 'file', speakerIdUpper: false, metaSuffix: '', speakerSheet: false, onlyNew: true, reviewedOnly: true, includeForced: true, phase: '试录' });
+    expect(opts({ supplier: 'a', onlyNew: 'false', speakerIdUpper: 'true', speakerSheet: 'true' })).toMatchObject({ onlyNew: false, speakerIdUpper: true, speakerSheet: true });
   });
 
   it('datasetInfo 公共函数：路径规则', () => {
@@ -401,8 +402,6 @@ describe('导出前自检（校验准则）', () => {
     expect(pre.check).toMatchObject({ ok: true, errors: [] });
     expect(pre.options).toMatchObject({ phase: '正式', timing: 'file', speakerIdUpper: false });
     expect(pre.sampleTree).toEqual([
-      'source_hangzhouchunke/其它文件/发音人信息.xlsx',
-      'source_hangzhouchunke/其它文件/拾音明细.csv',
       'source_hangzhouchunke/正式/ds_20261201/xinanguanhua/chongqing/chongqing_dataset_info.jsonl',
       'source_hangzhouchunke/正式/ds_20261201/xinanguanhua/chongqing/wanzhouqu/audio/chongqing_wanzhouqu_spk001_sample001.wav',
       'source_hangzhouchunke/正式/ds_20261201/xinanguanhua/chongqing/wanzhouqu/chongqing_wanzhouqu_dataset_info.jsonl',
@@ -425,9 +424,11 @@ describe('导出前自检（校验准则）', () => {
     await s.store.put(key, Buffer.concat(chunks));
   });
 
-  it('attachments=false 时不附带其它文件', async () => {
-    const zip = await exportZip(muniBatch, { supplier: 'hangzhouchunke', attachments: false, onlyNew: false });
+  it('默认不带其它文件；勾了发音人信息表也只带这一张表，拾音明细从不进交付包', async () => {
+    const zip = await exportZip(muniBatch, { supplier: 'hangzhouchunke', onlyNew: false });
     expect(zip.getEntries().some((e) => e.entryName.includes('其它文件'))).toBe(false);
+    const withSheet = await exportZip(muniBatch, { supplier: 'hangzhouchunke', speakerSheet: true, onlyNew: false });
+    expect(withSheet.getEntries().map((e) => e.entryName).filter((n) => n.includes('其它文件'))).toEqual(['source_hangzhouchunke/其它文件/发音人信息.xlsx']);
     expect(zip.getEntries().filter((e) => e.entryName.endsWith('.wav'))).toHaveLength(2);
   });
 });
@@ -441,7 +442,7 @@ describe('与测试通过的样例逐项对照', () => {
     expect(ours).toEqual(sample);
     // 其它文件
     expect(zip.getEntries().map((e) => e.entryName).filter((n) => n.includes('/其它文件/')).sort())
-      .toEqual(['source_hangzhouchunke/其它文件/发音人信息.xlsx', 'source_hangzhouchunke/其它文件/拾音明细.csv']);
+      .toEqual([]);
 
     for (const p of sample.filter((x) => x.endsWith('.jsonl'))) {
       const samplePath = path.join(path.dirname(SAMPLE_ROOT), p.replace(/^source_/, 'Source_').replace('_metadata.jsonl', '_metadata_train.jsonl'));

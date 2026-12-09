@@ -252,8 +252,6 @@ describe('按批次导出语音包（交付格式）', () => {
     const zip = new AdmZip(Buffer.from(await res.arrayBuffer()));
     const names = zip.getEntries().map((e) => e.entryName).sort();
     expect(names).toEqual([
-      `${TOP}/其它文件/发音人信息.xlsx`,
-      `${TOP}/其它文件/拾音明细.csv`,
       `${TOP}/试录/ds_20261207/xinanguanhua/hubei/hubei_dataset_info.jsonl`,
       `${TOP}/试录/ds_20261207/xinanguanhua/hubei/shiyan/hubei_shiyan_dataset_info.jsonl`,
       `${R}/audio/hubei_shiyan_zhuxixian_spk001_sample001.wav`,
@@ -272,9 +270,23 @@ describe('按批次导出语音包（交付格式）', () => {
     expect(seg).toMatchObject({ segment_id: 1, speaker_id: 'spk001', standardized_text: '竹溪第1句普通话。' });
     expect(seg.extra_info).toMatchObject({ language: '西南官话', gender: 'female', age: 45, 省级: '湖北省', 地级: '十堰市', '区/县级': '竹溪县', 噪音场景: '无' });
     expect(lines[0].duration).toBeCloseTo(seg.end_time - seg.start_time, 3);
-    const csv = zip.getEntry(`${TOP}/其它文件/拾音明细.csv`)!.getData().toString('utf8');
-    expect(csv.charCodeAt(0)).toBe(0xfeff);
-    expect(csv.split('\r\n')[2]).toContain(',是,');
+    // 内部明细（不进交付包）：兼职、强制提交、审核状态；导出过的有音频编号
+    const xr = await admin.raw(`/api/batches/${batchId}/internal-detail.xlsx`);
+    expect(xr.status).toBe(200);
+    expect(decodeURIComponent(xr.headers.get('content-disposition') ?? '')).toContain('_内部明细.xlsx');
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load((await xr.arrayBuffer()) as never);
+    const ws = wb.getWorksheet('录音明细')!;
+    expect(ws.actualRowCount).toBe(3);
+    const vals = (n: number) => (ws.getRow(n).values as unknown[]).slice(1);
+    expect(vals(1)).toContain('兼职姓名');
+    expect(vals(2)[0]).toBe('hubei_shiyan_zhuxixian_spk001_sample001');
+    expect(vals(3)).toContain('是');
+    expect(wb.getWorksheet('发音人信息')!.actualRowCount).toBe(2);
+    // 按区县筛选：不存在的区县没有数据行
+    const none = new ExcelJS.Workbook();
+    await none.xlsx.load((await (await admin.raw(`/api/batches/${batchId}/internal-detail.xlsx?regionIds=999999`)).arrayBuffer()) as never);
+    expect(none.getWorksheet('录音明细')!.actualRowCount).toBe(1);
     // 再导一次：没有新增
     expect((await admin.post(`/api/batches/${batchId}/export`, { reviewedOnly: false, ...SUPB })).status).toBe(400);
     expect((await admin.get(`/api/batches/${batchId}/export/preview?onlyNew=false&reviewedOnly=false&${SUP}`)).body.totals.audio).toBe(2);

@@ -29,7 +29,7 @@ interface ExportPreview {
   top: string; root: string;
   totals: { audio: number; durationSec: number; voiceSec: number; bytes: number; forced: number; skippedForced: number };
   counties: Array<{ name: string; area: string; audio: number; durationSec: number; forced: number }>;
-  /** 第一条音频所在区县的路径示例（含三级 dataset_info、metadata、其它文件） */
+  /** 第一条音频所在区县的路径示例（含三级 dataset_info、metadata，勾了发音人信息表时含其它文件） */
   sampleTree: string[];
   /** 交付格式自检：有 errors 不能导出 */
   check: { ok: boolean; errors: string[]; warnings: string[] };
@@ -313,7 +313,8 @@ const exp = reactive({
   timing: 'file' as 'voice' | 'file',
   speakerIdUpper: false,
   metaSuffix: '',
-  attachments: true,
+  /** 附带发音人信息表：默认不带，甲方要求时勾选 */
+  speakerSheet: false,
   /** 只导出这些区县（空 = 全部）：甲方按区县验收，合格的先单独打包交付 */
   regionIds: [] as number[],
 });
@@ -332,6 +333,8 @@ const expOptError = computed(() => {
   if (!/^[_a-z0-9]{0,20}$/.test(exp.metaSuffix.trim())) return 'metadata 后缀只能是小写字母、数字和下划线，如 _train';
   return '';
 });
+/** 内部明细（Excel，不含音频）：按导出面板选的区县 */
+const internalDetailUrl = computed(() => `/api/batches/${id}/internal-detail.xlsx${exp.regionIds.length ? `?regionIds=${exp.regionIds.join(',')}` : ''}`);
 const expParams = () => {
   const q = new URLSearchParams();
   for (const [k, v] of Object.entries(exp)) if (v !== '') q.set(k, String(typeof v === 'string' ? v.trim() : v));
@@ -629,7 +632,7 @@ const mb = (b: number) => (b > 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${(b / 1e6)
             <label class="row small" title="测试阶段对接人曾要求 _train，正式交付不加">metadata 后缀
               <input v-model="exp.metaSuffix" class="input mono" style="width: 80px" placeholder="不加" />
             </label>
-            <label class="row small" title="其它文件/拾音明细.csv（兼职、任务包、强制提交、机检问题）和 其它文件/发音人信息.xlsx"><input v-model="exp.attachments" type="checkbox" /> 附带其它文件（明细表、发音人信息表）</label>
+            <label class="row small" title="其它文件/发音人信息.xlsx（发音人编号、姓名缩写、性别、年龄、籍贯）。甲方没要求就不要勾"><input v-model="exp.speakerSheet" type="checkbox" /> 附带发音人信息表（甲方要求时勾选）</label>
           </div>
           <p class="small muted" style="margin: 0 0 6px">
             <template v-if="exp.timing === 'voice'">start_time / end_time 是有效发声段的起止，duration = end_time - start_time（不含首尾静音）。</template>
@@ -654,7 +657,11 @@ const mb = (b: number) => (b > 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${(b / 1e6)
           <RouterLink v-if="expPreview.counties.some((c) => !c.area)" to="/admin/regions">去配置片区</RouterLink>
         </div>
         <p v-else-if="expPreview?.check.ok && expPreview.totals.audio" class="banner ok small">自检通过：JSON 合法、音频齐全、时间戳不超长、UTF-8 无 BOM、字段齐全。</p>
-        <button class="btn primary" :disabled="!expCanRun" @click="doExport"><Icon name="download" /> {{ expBusy ? '提交中…' : '生成交付包' }}</button>
+        <div class="row">
+          <button class="btn primary" :disabled="!expCanRun" @click="doExport"><Icon name="download" /> {{ expBusy ? '提交中…' : '生成交付包' }}</button>
+          <a class="btn" :href="internalDetailUrl" title="自己核对、结算用，不要交给甲方：兼职、组织、强制提交、机检问题、审核状态、发音人信息（按上面选的区县）">下载内部明细</a>
+        </div>
+        <p class="small muted" style="margin: 6px 0 0">交付包只含甲方交付格式要求的文件；兼职、组织、强制提交、机检问题等内部数据在“内部明细”里，不进交付包。</p>
         <p v-if="exportsError" class="banner bad small" style="margin: 12px 0 0">导出记录刷新失败：{{ exportsError }}</p>
         <table v-if="exportsList.length" class="grid" style="margin-top: 12px">
           <thead><tr><th>编号</th><th>时间</th><th>范围</th><th>条数</th><th>大小</th><th>状态</th><th>操作人</th><th></th></tr></thead>

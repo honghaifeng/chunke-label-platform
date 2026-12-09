@@ -13,6 +13,7 @@ import { expandUploads, PackageError, parseAliPackage, splitPackages, type Packa
 import { dropData, stageData, takeData } from '../import/staging';
 import { buildZip } from '../export/build';
 import { normalizeBatchOptions, planBatchExport, summarizeBatchPlan, validateDelivery } from '../export/batchAudio';
+import { internalDetailWorkbook } from '../export/internalDetail';
 import path from 'node:path';
 import { expireOverdue, LifeError, reopenPackage, reviewApprove, reviewReturn, reviewVoid } from '../packageLife';
 import { labelStatus, syncPackageToLabel } from '../labelBridge';
@@ -455,6 +456,22 @@ export function batchesRouter(ctx: AppCtx) {
    * 甲方允许剔除无法识别 / 无法发音的方言字（raw_transcript 不改，只改 transcript），但要把剔除情况反馈给他们。
    * regionIds 可选（逗号分隔），只看部分区县
    */
+  /**
+   * 内部明细（自己核对、结算用，不交给甲方）：本批次所有有效录音，带兼职、组织、强制提交、机检问题、审核状态等；
+   * 第二页是发音人信息。可按区县筛选（regionIds=1,2）。不含音频，不影响交付台账。
+   */
+  r.get('/:id/internal-detail.xlsx', async (req, res) => {
+    const id = Number(req.params.id);
+    const batch = (await ctx.db.query<{ name: string }>('select name from sy_batches where id = $1', [id])).rows[0];
+    if (!batch) return res.status(404).json({ error: '批次不存在' });
+    const regionIds = String(req.query.regionIds ?? '').split(',').map(Number).filter((n) => Number.isInteger(n) && n > 0);
+    const { buf, rows } = await internalDetailWorkbook(ctx.db, id, regionIds);
+    await audit(ctx.db, req.user!.id, 'internal_detail_export', String(id), { rows, regionIds });
+    res.setHeader('content-type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('content-disposition', `attachment; filename*=UTF-8''${encodeURIComponent(`${batch.name}_内部明细.xlsx`)}`);
+    res.send(buf);
+  });
+
   r.get('/:id/text-changes.xlsx', async (req, res) => {
     const id = Number(req.params.id);
     const batch = (await ctx.db.query<{ name: string }>('select name from sy_batches where id = $1', [id])).rows[0];
@@ -568,7 +585,7 @@ export function batchesRouter(ctx: AppCtx) {
       let last = 0;
       try {
         const file = path.join(ctx.config.dataDir, 'exports', `${exportId}.zip`);
-        const { bytes } = await buildZip(plan, ctx.store, file, { speakerSheet: o.attachments }, (ratio) => {
+        const { bytes } = await buildZip(plan, ctx.store, file, { speakerSheet: o.speakerSheet }, (ratio) => {
           if (Date.now() - last < 1000) return;
           last = Date.now();
           void ctx.db.query('update sy_exports set progress = $2 where id = $1', [exportId, ratio]).catch(() => {});

@@ -23,7 +23,7 @@ export interface ExportOptions {
   speakerIdUpper: boolean;
   /** “有噪音”的录音在 extra_info.噪音场景 里写什么（安静的写“无”） */
   noisyLabel: string;
-  /** 附带发音人信息表（其它文件/发音人信息.xlsx） */
+  /** 附带发音人信息表（其它文件/发音人信息.xlsx）。默认不带，甲方要求时打开 */
   speakerSheet: boolean;
   /** 包含还没质检、只过了机检的录音（质检功能上线前需要打开） */
   includeUnreviewed: boolean;
@@ -40,7 +40,7 @@ export function defaultExportOptions(now = new Date()): ExportOptions {
     timing: 'voice',
     speakerIdUpper: true,
     noisyLabel: '有噪音',
-    speakerSheet: true,
+    speakerSheet: false,
     includeUnreviewed: true,
   };
 }

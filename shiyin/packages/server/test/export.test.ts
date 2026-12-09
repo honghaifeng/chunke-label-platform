@@ -116,7 +116,7 @@ describe('按甲方交付格式导出', () => {
   });
 
   it('生成交付包：逐项满足《交付格式》校验准则', async () => {
-    const r = await exportAndWait([zx, qp], { supplier: 'hangzhouchunke', dsDate: '20261201' });
+    const r = await exportAndWait([zx, qp], { supplier: 'hangzhouchunke', dsDate: '20261201', speakerSheet: true });
     expect(r.body.status).toBe('done');
     firstExportId = r.body.id;
     const res = await download(firstExportId);

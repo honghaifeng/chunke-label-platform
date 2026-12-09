@@ -6,7 +6,8 @@
  *                                                              /{省}_{市}_{区县}_dataset_info.jsonl
  *                                              /{省}/{市}/{省}_{市}_dataset_info.jsonl
  *                                              /{省}/{省}_dataset_info.jsonl
- *   source_{供应商}/其它文件/拾音明细.csv、发音人信息.xlsx    ← attachments 开关，交付格式允许“其它文件”
+ *   source_{供应商}/其它文件/发音人信息.xlsx    ← speakerSheet 开关（默认不带，甲方要求时勾选）
+ * 交付包里只放交付格式要求的东西；兼职、组织、强制提交、机检问题这些内部数据走“内部明细”（internalDetail.ts），不进交付包。
  * 直辖市没有“市”这一级。目录、文件名、dataset_info 汇总规则见 datasetInfo.ts（与交付导出 plan.ts 共用）。
  *
  * metadata 逐行回填甲方模板（sentences.template）：字段顺序按样例，模板里甲方额外加的字段原样接在后面。
@@ -85,8 +86,8 @@ export interface BatchExportOptions {
   speakerIdUpper: boolean;
   /** metadata 文件名后缀：默认空；测试阶段曾要求 _train */
   metaSuffix: string;
-  /** 附带其它文件（拾音明细.csv、发音人信息.xlsx） */
-  attachments: boolean;
+  /** 附带发音人信息表（其它文件/发音人信息.xlsx）。默认不带，甲方要求时勾选 */
+  speakerSheet: boolean;
   /** 只导出这些区县（空 = 全部）。甲方验收按区县判定，合格的区县单独打包先交 */
   regionIds: number[];
 }
@@ -134,7 +135,7 @@ export function normalizeBatchOptions(b: Record<string, unknown> | undefined, ba
       dsDate,
       speakerIdUpper: bool(b?.speakerIdUpper, false),
       metaSuffix,
-      attachments: bool(b?.attachments, true),
+      speakerSheet: bool(b?.speakerSheet, false),
       regionIds: parseIds(b?.regionIds),
     },
   };
@@ -160,10 +161,6 @@ export interface BatchExportPlan {
 const BOM = String.fromCharCode(0xfeff);
 const r3 = (x: number) => Math.round(x * 1000) / 1000;
 const pad3 = (n: number) => String(n).padStart(3, '0');
-const csvCell = (v: unknown) => {
-  const s = String(v ?? '');
-  return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-};
 /** 发音人有效时长上限（甲方：同一区县同一发音人不超过 2 小时） */
 const SPEAKER_LIMIT_SEC = 2 * 3600;
 
@@ -209,7 +206,6 @@ export async function planBatchExport(db: Queryable, batchId: number, o: BatchEx
   const items: PlanItem[] = [];
   type County = { region: RegionPy; dir: string; file: string; lines: string[]; name: string; area: string; durationSec: number; voiceSec: number; length: number; forced: number };
   const meta = new Map<number, County>();
-  const csv: string[] = ['audio_id,区县,任务包,句序号,兼职ID,兼职姓名,组织,发音人,性别,年龄,录音时长秒,有效时长秒,强制提交,机检问题,噪音场景,录制时间'];
   const speakerSheet: BatchExportPlan['speakerSheet'] = [];
   const seenSpeakers = new Set<number>();
   const facts: BatchExportPlan['facts'] = { badTranscripts: [], noArea: [], overQuota: [] };
@@ -290,12 +286,6 @@ export async function planBatchExport(db: Queryable, batchId: number, o: BatchEx
       recordingId: r.id, sampleNo, newSampleNo, path: `${dir}/audio/${audioId}.wav`, storageKey: r.storage_key,
       bytes: r.bytes, voiceSec: r.voice_sec, durationSec: actual,
     });
-    const blocks = (a?.issues ?? []).filter((i) => i.level === 'block').map((i) => i.message).join('；');
-    csv.push([
-      audioId, `${r.province}${r.city}${r.county}`, r.package_seq, r.line_no ?? '', r.worker_id, r.worker_name, r.org_name ?? '',
-      r.sp_code, r.gender === 'male' ? '男' : '女', r.age, r3(actual), r3(r.voice_sec), r.forced ? '是' : '', blocks,
-      r.noise_scene, new Date(r.created_at).toISOString(),
-    ].map(csvCell).join(','));
 
     if (!seenSpeakers.has(r.speaker_id)) {
       seenSpeakers.add(r.speaker_id);
@@ -312,12 +302,10 @@ export async function planBatchExport(db: Queryable, batchId: number, o: BatchEx
     texts.push(countyInfoText(root, m.region, m.length, m.lines.length));
   }
   texts.push(...upperInfoTexts(root, counties.map((m) => ({ region: m.region, length: m.length, audioNumber: m.lines.length }))));
-  // 其它文件：Excel 打开 CSV 需要 BOM 才不乱码（给人看的，不是交付格式；JSONL 才要求无 BOM）
-  if (o.attachments && items.length) texts.push({ path: `${top}/其它文件/拾音明细.csv`, content: BOM + csv.join('\r\n') + '\r\n' });
 
   return {
     top, root, items, texts,
-    speakerSheet: o.attachments ? speakerSheet : [],
+    speakerSheet: o.speakerSheet ? speakerSheet : [],
     sheetPath: `${top}/其它文件/发音人信息.xlsx`,
     counties: counties.map((m) => ({
       name: m.name, dir: m.dir.slice(root.length + 1), area: m.area, audio: m.lines.length,
