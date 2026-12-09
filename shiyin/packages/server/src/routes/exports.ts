@@ -11,7 +11,7 @@ import { audit } from '../audit';
 import { requireUser } from '../auth/session';
 import { buildZip } from '../export/build';
 import { purgeExportFile } from '../export/cleanup';
-import { ossUploadRunning, recoverOssUploads, startOssUpload } from '../export/ossUpload';
+import { beginVoid, endVoid, ossPreflight, recoverOssUploads, startOssUpload } from '../export/ossUpload';
 import { ossConfigured } from '../oss';
 import { defaultExportOptions, normalizeOptions, type ExportOptions } from '../export/options';
 import { planExport, type ExportPlan } from '../export/plan';
@@ -52,10 +52,17 @@ export function exportsRouter(ctx: AppCtx) {
     res.json({ enabled: ossConfigured(c), bucket: c.bucket, prefix: c.prefix, supplier: c.supplier });
   });
 
+  /** 上传前预检：要传什么、传到哪、OSS 目标目录里已有什么（确认弹窗用） */
+  r.get('/:id/oss-preflight', async (req, res) => {
+    const p = await ossPreflight(ctx, Number(req.params.id));
+    if ('error' in p) return res.status(p.status).json({ error: p.error });
+    res.json(p);
+  });
+
   /** 把交付包逐个文件上传到甲方 OSS（后台进行，页面轮询列表看进度）；失败后再点就是继续上传，已传的跳过 */
   r.post('/:id/oss-upload', async (req, res) => {
     const id = Number(req.params.id);
-    const r0 = await startOssUpload(ctx, id, req.user!.id);
+    const r0 = await startOssUpload(ctx, id, req.user!.id, { word: req.body?.confirm, files: req.body?.files });
     if ('error' in r0) return res.status(r0.status).json({ error: r0.error });
     await audit(ctx.db, req.user!.id, 'export_oss_upload', String(id), { dir: `oss://${ctx.config.oss.bucket}/${r0.prefix}` });
     res.json({ ok: true, dir: `oss://${ctx.config.oss.bucket}/${r0.prefix}` });
@@ -201,12 +208,17 @@ export function exportsRouter(ctx: AppCtx) {
   });
 
   /** 作废：录音退回“未交付”，下次可以重新导出（sample 号不变，文件名不变） */
-  r.post('/:id/void', async (req, res) => {
+  r.post('/:id/void', (req, res, next) => {
+    // 同步占住（在任何 await 之前）：作废过程中不能开始上传；正在上传的不能作废。响应结束后放开
+    const id = Number(req.params.id);
+    if (!beginVoid(id)) return res.status(409).json({ error: '这个包正在上传到甲方 OSS，等上传结束再作废' });
+    res.on('close', () => endVoid(id));
+    next();
+  }, async (req, res) => {
     const id = Number(req.params.id);
     const row = (await ctx.db.query<{ status: string }>('select status from sy_exports where id = $1', [id])).rows[0];
     if (!row) return res.status(404).json({ error: '导出任务不存在' });
     if (row.status === 'running') return res.status(409).json({ error: '任务还在进行，不能作废' });
-    if (ossUploadRunning() === id) return res.status(409).json({ error: '这个包正在上传到甲方 OSS，等上传结束再作废' });
     if (row.status === 'voided') return res.json({ ok: true });
     let restored = 0;
     await ctx.db.tx(async (q) => {

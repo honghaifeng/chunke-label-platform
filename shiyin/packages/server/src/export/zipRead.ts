@@ -4,7 +4,7 @@
  */
 import { createReadStream } from 'node:fs';
 import { open } from 'node:fs/promises';
-import type { Readable } from 'node:stream';
+import { pipeline, type Readable } from 'node:stream';
 import zlib from 'node:zlib';
 
 export interface ZipEntry {
@@ -14,6 +14,8 @@ export interface ZipEntry {
   compressedSize: number;
   method: number;
   localHeaderOffset: number;
+  /** zip 目录里记的 CRC32（上传时核对内容） */
+  crc32: number;
 }
 
 const MAX32 = 0xffffffff;
@@ -51,6 +53,7 @@ export async function listZip(file: string): Promise<ZipEntry[]> {
     for (let n = 0; n < count; n++) {
       if (cd.readUInt32LE(p) !== 0x02014b50) throw new Error('zip 目录损坏');
       const method = cd.readUInt16LE(p + 10);
+      const crc32 = cd.readUInt32LE(p + 16);
       let compressedSize = cd.readUInt32LE(p + 20);
       let size = cd.readUInt32LE(p + 24);
       const nameLen = cd.readUInt16LE(p + 28);
@@ -74,7 +77,7 @@ export async function listZip(file: string): Promise<ZipEntry[]> {
       }
       p = eEnd + commentLen;
       if (name.endsWith('/')) continue; // 目录
-      out.push({ name, size, compressedSize, method, localHeaderOffset });
+      out.push({ name, size, compressedSize, method, localHeaderOffset, crc32 });
     }
     return out;
   } finally {
@@ -102,6 +105,7 @@ export async function openZipEntry(file: string, entry: ZipEntry): Promise<Reada
   const raw = createReadStream(file, { start: dataStart, end: dataStart + entry.compressedSize - 1 });
   if (entry.method === 0) return raw;
   const inflate = zlib.createInflateRaw();
-  raw.on('error', (e) => inflate.destroy(e));
-  return raw.pipe(inflate);
+  // pipeline：任何一头出错或被关掉，另一头也关掉（不泄漏文件句柄）
+  pipeline(raw, inflate, () => {});
+  return inflate;
 }

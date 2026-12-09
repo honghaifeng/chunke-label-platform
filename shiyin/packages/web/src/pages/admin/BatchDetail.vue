@@ -12,6 +12,7 @@ import Icon from '../../components/Icon.vue';
 import ConfirmDialog from '../../components/ConfirmDialog.vue';
 import PackageDrawer from '../../components/PackageDrawer.vue';
 import SplitDialog from '../../components/SplitDialog.vue';
+import OssUploadDialog from '../../components/OssUploadDialog.vue';
 import Pager from '../../components/Pager.vue';
 import { approvePackages, LowAccuracyError, lowAccuracyMessage } from '../../lib/admin/approve';
 import TextAccuracy from '../../components/TextAccuracy.vue';
@@ -392,20 +393,33 @@ const { run: loadExports, error: exportsError } = usePoller(async () => {
 const ossCfg = ref<{ enabled: boolean; bucket: string; prefix: string; supplier: string } | null>(null);
 onMounted(() => void get<typeof ossCfg.value>('/api/exports/oss-config').then((c) => (ossCfg.value = c)).catch(() => {}));
 const ossDir = (e: ExportRow) => `oss://${ossCfg.value?.bucket}/${ossCfg.value?.prefix}source_${e.options.supplier}/${e.options.phase}/ds_${e.options.dsDate}/`;
+/**
+ * 本批次已上传到甲方 OSS 的日期分区（没作废的）。甲方规则：整批不通过重新提交时，在原日期后加 _N（第 N 次返修）。
+ * 这里按最近一次上传的日期算出下一个 _N，供一键填入；当前填的分区已上传过时提示会被拦下。
+ */
+const uploadedDs = computed(() => {
+  const list = exportsList.value.filter((e) => e.status !== 'voided' && e.ossStatus && e.options.dsDate && e.options.phase === (exp.phase || batch.value?.phase));
+  return [...new Map(list.map((e) => [e.options.dsDate!, e.id])).entries()].map(([ds, id]) => ({ ds, id }));
+});
+const nextRework = computed(() => {
+  if (!uploadedDs.value.length) return '';
+  const base = (exp.dsDate.trim().split('_')[0].match(/^\d{8}$/) && uploadedDs.value.some((u) => u.ds.split('_')[0] === exp.dsDate.trim().split('_')[0]))
+    ? exp.dsDate.trim().split('_')[0]
+    : uploadedDs.value[0].ds.split('_')[0];
+  const max = Math.max(0, ...uploadedDs.value.filter((u) => u.ds.split('_')[0] === base).map((u) => Number(u.ds.split('_')[1] ?? 0)));
+  return `${base}_${max + 1}`;
+});
+const dsTaken = computed(() => uploadedDs.value.find((u) => u.ds === exp.dsDate.trim()));
+
+/** 上传确认弹窗：预检 + 完整信息 + 输入日期分区名，见 OssUploadDialog */
+const ossDialog = ref<number | null>(null);
 function ossUpload(e: ExportRow) {
-  const again = e.ossStatus === 'done';
-  const resume = e.ossStatus === 'failed';
-  ask.value = {
-    title: resume ? `继续上传 #${e.id}` : again ? `重新上传 #${e.id}` : `上传 #${e.id} 到甲方 OSS`,
-    message: `交付包会解压后逐个文件上传到：\n${ossDir(e)}\n\n`
-      + (resume || again ? 'OSS 上已有且大小一致的文件会跳过，只补传缺的。' : '同名文件会被覆盖。上传在后台进行，可以离开这个页面；上传完成后在这里看到“已上传”。'),
-    okText: resume ? '继续上传' : again ? '重新上传' : '开始上传',
-    run: async () => {
-      await post(`/api/exports/${e.id}/oss-upload`);
-      toast('已开始上传到甲方 OSS');
-      void loadExports();
-    },
-  };
+  ossDialog.value = e.id;
+}
+function ossStarted() {
+  ossDialog.value = null;
+  toast('已开始上传到甲方 OSS，可以离开这个页面');
+  void loadExports();
 }
 watch(exp, () => {
   if (SUPPLIER_RE.test(exp.supplier.trim())) localStorage.setItem(SUPPLIER_KEY, exp.supplier.trim());
@@ -626,6 +640,12 @@ const mb = (b: number) => (b > 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${(b / 1e6)
             <input v-model="exp.dsDate" class="input mono" style="width: 120px" placeholder="YYYYMMDD" title="首次提交 ds_日期；第 N 次返修提交在后面加 _N，如 20261015_1" />
           </label>
         </div>
+        <div v-if="uploadedDs.length" class="small" :class="dsTaken ? 'banner bad' : 'muted'" style="margin: 4px 0 8px">
+          本批次已上传到甲方 OSS：<template v-for="(u, i) in uploadedDs" :key="u.ds"><template v-if="i">、</template><span class="mono">ds_{{ u.ds }}</span>（#{{ u.id }}）</template>。
+          <template v-if="dsTaken">ds_{{ exp.dsDate.trim() }} 已经传过，同一分区不能再传。</template>
+          整批不通过重新提交时，日期分区用原日期加返修轮次：
+          <button class="btn sm" type="button" @click="exp.dsDate = nextRework">填入 {{ nextRework }}</button>
+        </div>
         <div class="row">
           <label class="row small"><input v-model="exp.reviewedOnly" type="checkbox" /> 只导出审核通过的任务包</label>
           <label class="row small"><input v-model="exp.onlyNew" type="checkbox" /> 只导出上次之后新增的</label>
@@ -729,6 +749,7 @@ const mb = (b: number) => (b > 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${(b / 1e6)
     </div>
 
     <PackageDrawer v-if="drawerId" :key="drawerId" :pkg-id="drawerId" :next-id="nextOf(drawerId)" :targets="pkgs" @close="drawerId = null" @changed="load(); loadExportPreview()" @open="drawerId = $event" />
+    <OssUploadDialog v-if="ossDialog" :export-id="ossDialog" @close="ossDialog = null" @started="ossStarted" />
     <SplitDialog v-if="splitTarget" :pkg="splitTarget" @close="splitTarget = null" @done="load(); loadExportPreview()" />
     <ConfirmDialog v-if="ask" :title="ask.title" :message="ask.message" :ok-text="ask.okText" :danger="ask.danger" :busy="askBusy" @confirm="runAsk" @cancel="ask = null">
       <input v-if="ask.input" v-model="askInput" class="input" :placeholder="ask.input" autofocus />

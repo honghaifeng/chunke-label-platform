@@ -12,6 +12,7 @@ interface ExportRow {
   id: number; kind: string; status: 'running' | 'done' | 'failed' | 'voided'; createdAt: string; audioCount: number; voiceSec: number;
   bytes: number; progress: number; error: string | null; createdBy: string; batchId: number | null; batchName: string | null; options: { onlyNew?: boolean; includeForced?: boolean; timing?: string; dsDate?: string };
   regionIds: number[]; purgedAt: string | null; expiresAt: string | null;
+  ossStatus: 'running' | 'done' | 'failed' | null; ossPrefix: string | null;
 }
 interface Day { date: string; exports: number; audio: number; segmentSec: number; counties: string[]; batches: string[]; dsDates: string[]; ids: number[] }
 
@@ -61,7 +62,8 @@ function voidExport(e: ExportRow) {
   reason.value = '';
   openAsk({
     title: `作废导出 #${e.id}（${e.audioCount} 条）？`,
-    message: '作废后文件立即删除、不能再下载，这些录音回到“未导出”，下次导出新增时会重新包含；交付日报不再计入这次导出。',
+    message: '作废后文件立即删除、不能再下载，这些录音回到“未导出”，下次导出新增时会重新包含；交付日报不再计入这次导出。'
+      + (e.ossStatus ? `\n\n注意：这个包已经${e.ossStatus === 'done' ? '' : '部分'}上传到甲方 OSS（${e.ossPrefix ?? ''}），作废不会删除 OSS 上的文件，需要时请联系甲方或在 OSS 上处理。` : ''),
     okText: '作废', danger: true,
     run: async () => {
       const r = await post<{ restored?: number }>(`/api/exports/${e.id}/void`, { reason: reason.value.trim() });
@@ -104,7 +106,7 @@ const STATUS = { running: ['生成中', 'blue'], done: ['已完成', 'ok'], fail
                 <div class="row">
                   <a v-if="e.status === 'done' && !e.purgedAt" class="btn sm primary" :href="`/api/exports/${e.id}/download`"><Icon name="download" /> 下载</a>
                   <span v-if="e.purgedAt" class="small muted" title="需要时在批次详情里重新导出（不勾“只导出新增”）">文件已清理</span>
-                  <button v-if="e.status === 'done'" class="btn sm danger" @click="voidExport(e)">作废</button>
+                  <button v-if="e.status === 'done' && e.ossStatus !== 'running'" class="btn sm danger" @click="voidExport(e)">作废</button>
                 </div>
               </td>
             </tr>
