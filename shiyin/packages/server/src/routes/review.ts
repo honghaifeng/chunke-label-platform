@@ -113,14 +113,30 @@ export function reviewRouter(ctx: AppCtx) {
               (c.transcript_edited_at is not null) as "transcriptEdited", c.transcript_edited_at as "transcriptEditedAt",
               e.display_name as "transcriptEditorName", c.review_tags as "reviewTags",
               (c.sample_no is not null or c.exported_at is not null) as exported,
-              (select count(*) from sy_recordings x where x.sentence_id = s.id) as attempts
+              (select count(*) from sy_recordings x where x.sentence_id = s.id) as attempts,
+              (select count(*) from sy_recordings x where x.sentence_id = s.id and x.package_id = s.package_id and x.status = 'rejected') as "rejectedTimes",
+              (select x.review_tags from sy_recordings x where x.sentence_id = s.id and x.package_id = s.package_id and x.status = 'rejected'
+                order by x.created_at desc limit 1) as "lastRejectTags"
          from sy_sentences s left join sy_recordings c on c.id = s.recording_id left join sy_users e on e.id = c.transcript_edited_by
         where s.package_id = $1 order by s.seq`,
       [pid],
     );
     const entries = await safeEntries(ctx, pkg.regionId);
+    // 退回过、还没重新审完的包（待审核 / 录制中）：reviewed_at 就是最近一次退回的时间，之后录的就是“退回后重录”
+    const p = pkg as unknown as { status: string; returnedCount: number; reviewedAt: string | Date | null };
+    const lastReturn = Number(p.returnedCount) > 0 && (p.status === 'submitted' || p.status === 'claimed') && p.reviewedAt ? new Date(p.reviewedAt).getTime() : null;
     const out = items.rows.map((it) => ({
       ...it,
+      ...(() => {
+        const x = it as unknown as { recordingId: string | null; recordedAt: string | Date | null; rejectedTimes: number; lastRejectTags: unknown };
+        const tags = typeof x.lastRejectTags === 'string' ? JSON.parse(x.lastRejectTags) : x.lastRejectTags;
+        return {
+          rejectedTimes: Number(x.rejectedTimes ?? 0),
+          lastRejectTags: Array.isArray(tags) ? tags : [],
+          /** 最近一次退回之后重新录的 */
+          redone: lastReturn !== null && !!x.recordingId && !!x.recordedAt && new Date(x.recordedAt).getTime() > lastReturn,
+        };
+      })(),
       transcriptEdited: !!(it as { transcriptEdited?: boolean }).transcriptEdited,
       hints: safeHints(it.textMandarin, it.transcript ?? it.rawTranscript, entries),
     }));

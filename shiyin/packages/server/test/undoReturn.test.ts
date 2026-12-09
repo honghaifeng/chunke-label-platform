@@ -215,3 +215,33 @@ describe('撤销打回', () => {
     expect(u.status).toBe(409);
   });
 });
+
+describe('退回后再提交：审核页标出退回后重录的句子', () => {
+  it('退回 2 句、重录后再提交：这 2 句 redone，带退回次数和原因；通过后不再标', async () => {
+    const batchId = await importBatch('退回重录标记', ['竹山县'], 4, 4, undefined, '庚');
+    const pid = (await detail(batchId)).packages[0].id;
+    const w = await worker('竹山县');
+    await claimRecordSubmit(w, pid);
+    const first = (await admin.get(`/api/review/packages/${pid}`)).body.items as any[];
+    expect(first.every((x) => !x.redone && x.rejectedTimes === 0)).toBe(true);
+    const ids = first.map((x) => x.id);
+    expect((await admin.post(`/api/review/packages/${pid}/return`, { sentenceIds: ids.slice(0, 2), note: '两句重录', tags: { [ids[0]]: ['听不清'] } })).status).toBe(200);
+
+    // 退回后、还没重录：退回句显示退回过 1 次，未录
+    const mid = (await admin.get(`/api/review/packages/${pid}`)).body.items as any[];
+    expect(mid.map((x) => x.rejectedTimes)).toEqual([1, 1, 0, 0]);
+    expect(mid[0].lastRejectTags).toEqual(['听不清']);
+    expect(mid.slice(0, 2).every((x) => !x.recordingId && !x.redone)).toBe(true);
+
+    await new Promise((r) => setTimeout(r, 20));
+    for (const sid of ids.slice(0, 2)) await upload(w, sid);
+    expect((await w.post(`/api/w/packages/${pid}/submit`)).status).toBe(200);
+    const again = (await admin.get(`/api/review/packages/${pid}`)).body.items as any[];
+    expect(again.map((x) => x.redone)).toEqual([true, true, false, false]);
+    expect(again.map((x) => x.rejectedTimes)).toEqual([1, 1, 0, 0]);
+
+    expect((await admin.post('/api/review/packages/approve', { ids: [pid] })).status).toBe(200);
+    const done = (await admin.get(`/api/review/packages/${pid}`)).body.items as any[];
+    expect(done.every((x) => !x.redone)).toBe(true);
+  });
+});

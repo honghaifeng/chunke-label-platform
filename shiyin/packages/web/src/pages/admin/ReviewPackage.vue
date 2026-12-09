@@ -30,6 +30,10 @@ interface Item {
   forced: boolean | null; noiseScene: string | null; recordedAt: string | null; issues: Array<{ code: string; level: string; message: string }> | null;
   transcriptEdited: boolean; transcriptEditedAt: string | null; transcriptEditorName: string | null; reviewTags: string[] | null;
   exported: boolean; attempts: number; hints: Hint[];
+  /** 这句在本包被退回过几次、最近一次退回的问题标签 */
+  rejectedTimes: number; lastRejectTags: string[];
+  /** 最近一次退回之后重新录的 */
+  redone: boolean;
 }
 interface Claim { id: number; claimedAt: string; endedAt: string | null; outcome: string | null; workerName: string; recordings: number }
 interface Entry { id: number; dialect: string; conceptNo: number | null; phonetic: string; word: string; mandarin: string; note: string }
@@ -57,6 +61,18 @@ const cur = ref(0);
 /** 审核通过后，下一个待审核的包 */
 const nextId = ref<number | null>(null);
 
+/**
+ * 退回后再提交的包：默认只看“退回后重录”的句子（和还没重录的退回句），其余之前已审过的先收起来；可切换看全部。
+ * 键盘 J/K、当前句都按当前显示的列表走。
+ */
+const onlyRedo = ref(true);
+const redoItems = computed(() => items.value.filter((i) => i.redone || (!i.recordingId && i.rejectedTimes > 0)));
+const redoMode = computed(() => !!pkg.value?.returnedCount && redoItems.value.length > 0);
+const visible = computed(() => (redoMode.value && onlyRedo.value ? redoItems.value : items.value));
+function setOnlyRedo(v: boolean) {
+  onlyRedo.value = v;
+  cur.value = 0;
+}
 const canEditText = (it: Item) => !!it.recordingId && (it.recordingStatus === 'pending_review' || it.recordingStatus === 'approved');
 const reviewable = computed(() => pkg.value?.status === 'submitted' || pkg.value?.status === 'approved');
 /** 打回重录中的包：能不能撤销打回（误触时恢复） */
@@ -200,7 +216,7 @@ function onPlay(id: number, idx: number) {
   if (audios[id]) audios[id].playbackRate = speed.value;
 }
 function togglePlay() {
-  const it = items.value[cur.value];
+  const it = visible.value[cur.value];
   const a = it ? audios[it.id] : null;
   if (!a) return;
   if (a.paused) void a.play().catch(() => {});
@@ -210,9 +226,9 @@ function togglePlay() {
 // ---------- 键盘 ----------
 const cards: Record<number, HTMLElement> = {};
 function go(idx: number) {
-  if (!items.value.length) return;
-  cur.value = Math.max(0, Math.min(items.value.length - 1, idx));
-  const el = cards[items.value[cur.value].id];
+  if (!visible.value.length) return;
+  cur.value = Math.max(0, Math.min(visible.value.length - 1, idx));
+  const el = cards[visible.value[cur.value].id];
   if (el) {
     el.scrollIntoView({ block: 'center', behavior: 'smooth' });
     el.focus({ preventScroll: true });
@@ -443,7 +459,7 @@ onMounted(() => {
         <div><span>兼职</span>{{ pkg.workerName ?? '—' }}<b v-if="pkg.workerActive === false" class="bad">（已停用）</b></div>
         <div><span>提交</span>{{ fmtDateTime(pkg.submittedAt) }}</div>
         <div v-if="pkg.reviewedAt"><span>审核</span>{{ fmtDateTime(pkg.reviewedAt) }} {{ pkg.reviewerName }}</div>
-        <div><span>退回</span>{{ pkg.returnedCount }} 次</div>
+        <div><span>退回</span>{{ pkg.returnedCount }} 次<template v-if="redoMode"> · 退回后重录 <b>{{ items.filter((i) => i.redone).length }}</b> 句</template></div>
         <div><span>录音</span>{{ totals.recorded }}/{{ pkg.size }} 句 · {{ fmtHours(totals.duration) }}<template v-if="totals.forced"> · 强制提交 {{ totals.forced }}</template><template v-if="totals.edited"> · 改过文本 {{ totals.edited }}</template></div>
         <div v-if="exported" class="warn"><span>导出</span>已导出 {{ exported }} 条</div>
       </div>
@@ -460,17 +476,24 @@ onMounted(() => {
         <div class="toolbar-line small muted">
           <span>倍速</span>
           <button v-for="sp in SPEEDS" :key="sp" class="btn sm" :class="{ primary: speed === sp }" @click="speed = sp">{{ sp }}×</button>
+          <template v-if="redoMode">
+            <span class="sep" />
+            <button class="btn sm" :class="{ primary: onlyRedo }" title="最近一次退回之后重新录的句子（含还没重录的退回句）" @click="setOnlyRedo(true)">只看退回后重录 {{ redoItems.length }} 句</button>
+            <button class="btn sm" :class="{ primary: !onlyRedo }" @click="setOnlyRedo(false)">全部 {{ items.length }} 句</button>
+          </template>
           <span class="grow" />
           <span class="keys">J / K 上下句 · 空格 播放/暂停 · Ctrl+Enter 保存文本</span>
         </div>
 
         <article
-          v-for="(it, idx) in items" :key="it.id" :ref="(el) => { if (el) cards[it.id] = el as HTMLElement; else delete cards[it.id]; }"
+          v-for="(it, idx) in visible" :key="it.id" :ref="(el) => { if (el) cards[it.id] = el as HTMLElement; else delete cards[it.id]; }"
           class="card s-card" :class="{ cur: idx === cur, marked: marked.has(it.id) }" tabindex="-1" @click="cur = idx"
         >
           <div class="s-head">
             <b class="seq">#{{ it.seq }}</b>
             <span v-if="!it.recordingId" class="tag">未录</span>
+            <span v-if="it.redone" class="tag bad" title="最近一次退回之后重新录的">退回后重录</span>
+            <span v-if="it.rejectedTimes" class="tag warn" :title="it.lastRejectTags.length ? `上次退回原因：${it.lastRejectTags.join('、')}` : ''">退回过 {{ it.rejectedTimes }} 次<template v-if="it.lastRejectTags.length">：{{ it.lastRejectTags.join('、') }}</template></span>
             <span v-if="it.forced" class="tag warn">强制提交</span>
             <span v-if="it.attempts > 1" class="tag">录了 {{ it.attempts }} 次</span>
             <span v-if="it.exported" class="tag blue">已导出</span>
@@ -597,6 +620,7 @@ onMounted(() => {
 .s-card.cur { border-left-color: var(--accent); box-shadow: 0 0 0 1px #bfdbfe, var(--shadow); }
 .s-card.marked { background: #fffafa; border-left-color: var(--red); }
 .s-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
+.sep { width: 1px; height: 18px; background: var(--line, #ddd); margin: 0 4px; }
 .seq { color: var(--muted); font-variant-numeric: tabular-nums; }
 .redo { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; color: var(--red); cursor: pointer; }
 .player { width: 100%; height: 36px; margin-bottom: 8px; }
