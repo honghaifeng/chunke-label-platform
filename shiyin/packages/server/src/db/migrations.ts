@@ -432,6 +432,25 @@ create index if not exists sy_client_rejections_batch on sy_client_rejections(ba
 create index if not exists sy_client_rejections_recorder on sy_client_rejections(recorder_id);
 `,
   },
+  {
+    id: 'sy_010_org_manage',
+    sql: `
+-- 组织负责人、备注（对账用）
+alter table sy_organizations add column leader_name text;
+alter table sy_organizations add column leader_phone text;
+alter table sy_organizations add column note text;
+-- 兼职变动记录：注册、调组织（记下当时的组织名，组织删掉后也能看到）、停用 / 启用、改信息、改家乡、审核权限
+create table if not exists sy_worker_changes (
+  id integer primary key autoincrement,
+  user_id integer not null references users(id),
+  kind text not null,
+  summary text not null,
+  created_by integer references users(id),
+  created_at text not null default ${NOW}
+);
+create index if not exists sy_worker_changes_user on sy_worker_changes(user_id, created_at);
+`,
+  },
 ];
 
 export async function migrate(db: Db): Promise<string[]> {

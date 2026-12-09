@@ -9,10 +9,18 @@ import type { AppCtx } from '../app';
 import { audit } from '../audit';
 import { hashPassword, passwordProblem } from '../auth/password';
 import { createSession, setSessionCookie } from '../auth/session';
+import { workerChange } from '../workerChanges';
 
 const PHONE_RE = /^1\d{10}$/;
 
 /** 每个 IP 每小时最多注册 20 个，防止被刷 */
+const GONE = '邀请链接无效或已失效（可能已经换了新链接），请向带你的老师要新的链接';
+/** 链接对不上 → 404；组织停止报名 → 410，说清楚是暂停报名 */
+function inviteError(org: { name: string; active: boolean } | undefined) {
+  if (!org) return { status: 404, error: GONE };
+  if (!org.active) return { status: 410, error: `“${org.name}”暂停报名了，请联系带你的老师` };
+  return null;
+}
 const regCount = new Map<string, { n: number; until: number }>();
 
 export function joinRouter(ctx: AppCtx) {
@@ -20,13 +28,15 @@ export function joinRouter(ctx: AppCtx) {
 
   r.get('/:code', async (req, res) => {
     const org = (await ctx.db.query<{ name: string; active: boolean }>('select name, active from sy_organizations where invite_code = $1', [req.params.code])).rows[0];
-    if (!org || !org.active) return res.status(404).json({ error: '邀请链接无效或已失效，请向管理员要新的链接' });
+    const bad = inviteError(org);
+    if (bad) return res.status(bad.status).json({ error: bad.error });
     res.json({ orgName: org.name, geoEnabled: !!ctx.config.amapKey, consentVersion: CONSENT_VERSION });
   });
 
   r.post('/:code/register', async (req, res) => {
-    const org = (await ctx.db.query<{ id: number; active: boolean }>('select id, active from sy_organizations where invite_code = $1', [req.params.code])).rows[0];
-    if (!org || !org.active) return res.status(404).json({ error: '邀请链接无效或已失效，请向管理员要新的链接' });
+    const org = (await ctx.db.query<{ id: number; name: string; active: boolean }>('select id, name, active from sy_organizations where invite_code = $1', [req.params.code])).rows[0];
+    const bad = inviteError(org);
+    if (bad) return res.status(bad.status).json({ error: bad.error });
     const ip = req.ip ?? '';
     const rc = regCount.get(ip);
     if (rc && rc.until > Date.now() && rc.n >= 20) return res.status(429).json({ error: '注册太频繁，请稍后再试' });
@@ -50,6 +60,15 @@ export function joinRouter(ctx: AppCtx) {
     const problems = speakerProblems(input, home);
     if (problems.length) return res.status(400).json({ error: problems[0], problems });
 
+    // 手机号注册过：直接登录。不在这个组织的，说明换组织要找管理员（不透露原来在哪个组织）
+    const dup = (await ctx.db.query<{ org_id: number | null }>('select org_id from sy_users where username = $1 or phone = $1 limit 1', [phone])).rows[0];
+    if (dup) {
+      const same = dup.org_id !== null && Number(dup.org_id) === Number(org.id);
+      return res.status(409).json({
+        error: same ? '这个手机号已经注册过，请直接登录' : `这个手机号已经注册过，请直接登录。账号不在“${org.name}”，报名链接不会改变所在组织，需要换组织请联系管理员`,
+        registered: true,
+      });
+    }
     const lat = Number(b.locLat);
     const lng = Number(b.locLng);
     const hasLoc = b.locSource === 'gps' && Number.isFinite(lat) && Number.isFinite(lng);
@@ -73,6 +92,7 @@ export function joinRouter(ctx: AppCtx) {
       cur.n++;
       regCount.set(ip, cur);
       await audit(ctx.db, id, 'register', phone, { org: org.id });
+      await workerChange(ctx.db, id, 'join', `通过「${org.name}」的邀请链接注册`, id);
       const token = await createSession(ctx.db, id, req.header('user-agent') ?? '');
       setSessionCookie(res, token, ctx.config.cookieSecure);
       res.json({ id });

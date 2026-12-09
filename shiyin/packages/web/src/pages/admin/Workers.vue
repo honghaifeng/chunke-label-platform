@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
+import { useRoute } from 'vue-router';
 import { get, patch, post } from '../../lib/api';
 import { durParts, fmtDateTime, fmtHours, GENDER_LABEL } from '../../lib/types';
 import { toast } from '../../lib/toast';
@@ -10,10 +11,11 @@ import Icon from '../../components/Icon.vue';
 import ConfirmDialog from '../../components/ConfirmDialog.vue';
 import Pager from '../../components/Pager.vue';
 import RegionPicker, { type Place } from '../../components/RegionPicker.vue';
+import WorkerDrawer from '../../components/WorkerDrawer.vue';
 
 interface Worker {
   id: number; displayName: string; phone: string; gender: string; age: number; active: boolean; canReview: boolean; createdAt: string;
-  homeProvince: string; homeCity: string; homeCounty: string; locSource: string; orgId: number | null; orgName: string | null;
+  homeProvince: string; homeCity: string; homeCounty: string; locSource: string; occupation: string | null; orgId: number | null; orgName: string | null;
   recordings: number; settledSec: number; settledVoiceSec: number; reviewSec: number; activeSec: number; forced: number; failedTakes: number;
   activePackages: number; reviewPackages: number; approvedPackages: number; expiredPackages: number; lastRecordedAt: string | null;
   /** 正式批次有效发声（已提交 + 已通过）与账号上限 */
@@ -25,8 +27,29 @@ interface Org { id: number; name: string }
 
 const workers = ref<Worker[]>([]);
 const orgs = ref<Org[]>([]);
-const orgFilter = ref('');
+const route = useRoute();
+/** 组织页点“N 人”带 orgId 进来 */
+const orgFilter = ref(typeof route.query.orgId === 'string' ? route.query.orgId : '');
 const q = ref('');
+/** 更多筛选：账号状态、审核权限、最近录音、正式额度、区县 */
+const fStatus = ref('');
+const fReview = ref('');
+const fActivity = ref('');
+const fQuota = ref('');
+const fCounty = ref('');
+const moreFilters = computed(() => !!(fStatus.value || fReview.value || fActivity.value || fQuota.value || fCounty.value));
+function clearFilters() {
+  fStatus.value = fReview.value = fActivity.value = fQuota.value = fCounty.value = '';
+  q.value = '';
+}
+const WEEK = 7 * 86400_000;
+const recent = (w: Worker) => !!w.lastRecordedAt && Date.now() - new Date(w.lastRecordedAt).getTime() < WEEK;
+const countyKey = (w: Worker) => (w.homeCounty ? `${w.homeCity && w.homeCity !== w.homeProvince ? w.homeCity : w.homeProvince} · ${w.homeCounty}` : '');
+const counties = computed(() => {
+  const m = new Map<string, number>();
+  for (const w of workers.value) if (countyKey(w)) m.set(countyKey(w), (m.get(countyKey(w)) ?? 0) + 1);
+  return [...m.entries()].sort((a, b) => a[0].localeCompare(b[0], 'zh'));
+});
 /** 只放列表加载失败；写操作的结果都用 toast */
 const error = ref('');
 const secret = ref<{ name: string; password: string } | null>(null);
@@ -49,10 +72,15 @@ const shown = computed(() => {
   const k = q.value.trim();
   return workers.value.filter((w) =>
     (!orgFilter.value || (orgFilter.value === 'none' ? w.orgId === null : String(w.orgId) === orgFilter.value))
-    && (!k || `${w.displayName}${w.phone}${w.homeCounty}`.includes(k)));
+    && (!k || `${w.displayName}${w.phone}${w.homeCounty}`.includes(k))
+    && (!fStatus.value || (fStatus.value === 'on') === w.active)
+    && (!fReview.value || (fReview.value === 'on') === w.canReview)
+    && (!fActivity.value || (fActivity.value === 'recent' ? recent(w) : fActivity.value === 'idle' ? !!w.lastRecordedAt && !recent(w) : !w.lastRecordedAt))
+    && (!fQuota.value || (fQuota.value === 'full' ? w.formalUsedSec >= w.formalCapSec : w.formalUsedSec >= w.formalCapSec * 0.9))
+    && (!fCounty.value || countyKey(w) === fCounty.value));
 });
 const { page, paged } = useClientPage(() => shown.value, PAGE);
-watch([orgFilter, q], () => (page.value = 1));
+watch([orgFilter, q, fStatus, fReview, fActivity, fQuota, fCounty], () => (page.value = 1));
 /** 每个组织的汇总（不受搜索影响） */
 const orgSummary = computed(() => {
   const m = new Map<string, { id: string; name: string; people: number; settled: number; review: number }>();
@@ -97,7 +125,7 @@ async function doMove(ids: number[], orgId: string) {
   toast(`已调整 ${r.moved} 人的分组`);
   picked.value = new Set();
   moveTo.value = '';
-  await load();
+  await reload();
 }
 /**
  * 调整分组。onFail：失败或取消时调用（行内下拉框用它回滚）。
@@ -118,14 +146,85 @@ function move(ids: number[], orgId: string, onFail?: () => void) {
 function moveOne(w: Worker, el: HTMLSelectElement) {
   move([w.id], el.value, () => (el.value = w.orgId === null ? 'none' : String(w.orgId)));
 }
+const activeDlg = ref<{ list: Worker[]; on: boolean; reclaim: boolean; busy: boolean; error: string } | null>(null);
+const activeDlgPkgs = computed(() => activeDlg.value?.list.reduce((a, w) => a + w.activePackages, 0) ?? 0);
+const activeDlgTitle = computed(() => {
+  const d = activeDlg.value;
+  if (!d) return '';
+  const who = d.list.length === 1 ? d.list[0].displayName : `${d.list.length} 人`;
+  return `${d.on ? '启用' : '停用'} ${who}`;
+});
+function openActive(list: Worker[], on: boolean) {
+  const l = list.filter((w) => w.active !== on);
+  if (!l.length) return void toast(on ? '选中的人都是正常状态' : '选中的人都已经停用了', 'info');
+  activeDlg.value = { list: l, on, reclaim: true, busy: false, error: '' };
+}
 function toggle(w: Worker) {
-  const go = async () => {
-    await patch(`/api/users/${w.id}`, { active: !w.active });
-    toast(w.active ? `已停用 ${w.displayName}` : `已启用 ${w.displayName}`);
-    await load();
-  };
-  if (!w.active) return void run(go);
-  openAsk({ title: `停用 ${w.displayName}？`, message: '停用后无法登录和录音。', okText: '停用', danger: true, run: go });
+  openActive([w], !w.active);
+}
+async function confirmActive() {
+  const d = activeDlg.value;
+  if (!d || d.busy) return;
+  d.busy = true;
+  d.error = '';
+  try {
+    const r = await post<{ changed: number; reclaimed: number }>('/api/workers/active', { ids: d.list.map((w) => w.id), active: d.on, reclaim: !d.on && d.reclaim });
+    toast(d.on ? `已启用 ${r.changed} 人` : `已停用 ${r.changed} 人${r.reclaimed ? `，收回任务包 ${r.reclaimed} 个` : ''}`);
+    activeDlg.value = null;
+    picked.value = new Set();
+    await reload();
+  } catch (err) {
+    d.error = errMsg(err);
+  } finally {
+    d.busy = false;
+  }
+}
+/** 批量开 / 关审核权限 */
+function batchReview(on: boolean) {
+  const ids = [...picked.value];
+  openAsk({
+    title: `给 ${ids.length} 人${on ? '开通' : '关闭'}审核权限？`,
+    message: on ? '开通后他们能进审核工作台：审核任务包、改方言文本、维护正字表。' : '关闭后他们不能再审核。',
+    okText: on ? '开通' : '关闭', danger: !on,
+    run: async () => {
+      const r = await post<{ changed: number }>('/api/workers/review', { ids, canReview: on });
+      toast(`已${on ? '开通' : '关闭'} ${r.changed} 人的审核权限`);
+      picked.value = new Set();
+      await reload();
+    },
+  });
+}
+/** 编辑基本信息 */
+const infoEdit = ref<{ w: Worker; displayName: string; phone: string; gender: string; age: number | null; occupation: string; busy: boolean; error: string } | null>(null);
+function editInfo(w: Worker) {
+  infoEdit.value = { w, displayName: w.displayName, phone: w.phone, gender: w.gender, age: w.age, occupation: w.occupation ?? '', busy: false, error: '' };
+}
+async function saveInfo() {
+  const e = infoEdit.value;
+  if (!e || e.busy) return;
+  e.busy = true;
+  e.error = '';
+  try {
+    const r = await patch<{ changed: boolean }>(`/api/workers/${e.w.id}/info`, {
+      displayName: e.displayName.trim(), phone: e.phone.trim(), gender: e.gender, age: Number(e.age), occupation: e.occupation.trim(),
+    });
+    toast(r.changed ? (e.phone.trim() !== e.w.phone ? `已保存，${e.displayName.trim()} 以后用新手机号 ${e.phone.trim()} 登录` : '已保存') : '没有改动', r.changed ? 'ok' : 'info');
+    infoEdit.value = null;
+    await reload();
+  } catch (err) {
+    e.error = errMsg(err);
+  } finally {
+    e.busy = false;
+  }
+}
+/** 详情抽屉 */
+const drawerId = ref<number | null>(null);
+const drawerWorker = computed(() => workers.value.find((w) => w.id === drawerId.value) ?? null);
+const drawerRef = ref<InstanceType<typeof WorkerDrawer> | null>(null);
+/** 改完后刷新列表，抽屉开着的话也刷新 */
+async function reload() {
+  await load();
+  await drawerRef.value?.load();
 }
 /** 审核权限开关：开了之后这个兼职能进审核工作台（任务包审核、正字表） */
 const reviewBusy = ref(new Set<number>());
@@ -133,7 +232,10 @@ async function toggleReview(w: Worker, el: HTMLInputElement) {
   const on = !w.canReview;
   reviewBusy.value = new Set(reviewBusy.value).add(w.id);
   const ok = await run(() => patch(`/api/workers/${w.id}/review`, { canReview: on }), on ? `已给 ${w.displayName} 开通审核权限` : `已关闭 ${w.displayName} 的审核权限`);
-  if (ok) w.canReview = on;
+  if (ok) {
+    w.canReview = on;
+    void drawerRef.value?.load();
+  }
   else el.checked = w.canReview;
   const s = new Set(reviewBusy.value);
   s.delete(w.id);
@@ -166,7 +268,7 @@ async function saveHome() {
     await patch(`/api/workers/${e.w.id}/home`, { homeProvince: e.place.province, homeCity: e.place.city, homeCounty: e.place.county });
     toast(`已把 ${e.w.displayName} 的家乡改为 ${e.place.province}${e.place.city !== e.place.province ? e.place.city : ''}${e.place.county}`);
     homeEdit.value = null;
-    await load();
+    await reload();
   } catch (err) {
     e.error = (err as Error).message;
   } finally {
@@ -227,6 +329,12 @@ const who = (w: Worker) => [w.gender ? GENDER_LABEL[w.gender] : '', w.age ? `${w
     <div class="panel">
       <div class="toolbar">
         <div class="search"><Icon name="search" /><input v-model="q" class="input" placeholder="姓名、手机号、区县" /></div>
+        <select v-model="fCounty" class="input"><option value="">全部区县</option><option v-for="[c, n] in counties" :key="c" :value="c">{{ c }}（{{ n }}）</option></select>
+        <select v-model="fStatus" class="input"><option value="">全部状态</option><option value="on">正常</option><option value="off">已停用</option></select>
+        <select v-model="fActivity" class="input"><option value="">最近录音：不限</option><option value="recent">7 天内录过</option><option value="idle">7 天没录</option><option value="never">从没录过</option></select>
+        <select v-model="fReview" class="input"><option value="">审核权限：不限</option><option value="on">有审核权限</option><option value="off">没有</option></select>
+        <select v-model="fQuota" class="input"><option value="">正式额度：不限</option><option value="near">用了 90% 以上</option><option value="full">已用满</option></select>
+        <button v-if="moreFilters || q" class="btn sm" @click="clearFilters">清除筛选</button>
         <span class="grow" />
         <template v-if="picked.size">
           <span class="small">已选 {{ picked.size }} 人，调整到</span>
@@ -236,6 +344,11 @@ const who = (w: Worker) => [w.gender ? GENDER_LABEL[w.gender] : '', w.age ? `${w
             <option value="none">（移出组织）</option>
           </select>
           <button class="btn sm primary" :disabled="!moveTo" @click="move([...picked], moveTo)">确定</button>
+          <span class="sep" />
+          <button class="btn sm" @click="batchReview(true)">开审核权限</button>
+          <button class="btn sm" @click="batchReview(false)">关审核权限</button>
+          <button class="btn sm" @click="openActive(workers.filter((w) => picked.has(w.id)), true)">启用</button>
+          <button class="btn sm danger" @click="openActive(workers.filter((w) => picked.has(w.id)), false)">停用</button>
           <button class="btn sm" @click="picked = new Set()">取消</button>
         </template>
         <button v-else class="btn sm" @click="load"><Icon name="refresh" /> 刷新</button>
@@ -249,7 +362,7 @@ const who = (w: Worker) => [w.gender ? GENDER_LABEL[w.gender] : '', w.age ? `${w
           <tbody>
             <tr v-for="w in paged" :key="w.id" :class="{ off: !w.active }">
               <td><input type="checkbox" :checked="picked.has(w.id)" @change="pick(w.id)" /></td>
-              <td><b>{{ w.displayName }}</b><span v-if="w.canReview" class="tag blue" style="margin-left: 4px">审核员</span><div class="small muted">{{ w.phone }}</div><div class="small muted">{{ who(w) }}</div></td>
+              <td><button class="link name" title="看详情：任务包、每天录音、甲方退回、变动记录" @click="drawerId = w.id">{{ w.displayName }}</button><span v-if="w.canReview" class="tag blue" style="margin-left: 4px">审核员</span><div class="small muted">{{ w.phone }}</div><div class="small muted">{{ who(w) }}</div></td>
               <td>
                 <select class="input inline" :value="w.orgId === null ? 'none' : String(w.orgId)" title="调整所属组织" @change="moveOne(w, $event.target as HTMLSelectElement)">
                   <option v-for="o in orgs" :key="o.id" :value="String(o.id)">{{ o.name }}</option>
@@ -275,6 +388,7 @@ const who = (w: Worker) => [w.gender ? GENDER_LABEL[w.gender] : '', w.age ? `${w
               <td>
                 <div class="row">
                   <RouterLink class="btn sm" :to="`/admin/recordings?recorderId=${w.id}&name=${encodeURIComponent(w.displayName)}&status=all`">录音</RouterLink>
+                  <button class="btn sm" @click="editInfo(w)">编辑</button>
                   <button class="btn sm" @click="resetPw(w)">重置密码</button>
                   <button class="btn sm" :class="w.active ? 'danger' : ''" @click="toggle(w)">{{ w.active ? '停用' : '启用' }}</button>
                 </div>
@@ -332,6 +446,54 @@ const who = (w: Worker) => [w.gender ? GENDER_LABEL[w.gender] : '', w.age ? `${w
       </div>
     </div>
 
+    <!-- 停用 / 启用 -->
+    <div v-if="activeDlg" class="modal-mask" @click.self="activeDlg = null">
+      <div class="modal">
+        <div class="modal-head">{{ activeDlgTitle }}？</div>
+        <div class="modal-body">
+          <p v-if="activeDlg.list.length > 1" class="small" style="margin-top: 0">{{ activeDlg.list.map((w) => w.displayName).join('、') }}</p>
+          <template v-if="!activeDlg.on">
+            <p style="margin-top: 0">停用后不能登录、不能录音，正在用的手机会立即退出。已录的时长和结算不受影响。</p>
+            <label v-if="activeDlgPkgs" class="check">
+              <input v-model="activeDlg.reclaim" type="checkbox" />
+              <span>同时收回进行中的 <b>{{ activeDlgPkgs }}</b> 个任务包（推荐）<br /><span class="small muted">包重新开放给别人领，包里已录的不计时长；不收回的话，要等到超时才放出来</span></span>
+            </label>
+          </template>
+          <p v-else style="margin-top: 0">启用后可以重新登录、领包录音。</p>
+          <p v-if="activeDlg.error" class="banner bad" style="margin-bottom: 0">{{ activeDlg.error }}</p>
+        </div>
+        <div class="modal-foot">
+          <button class="btn" @click="activeDlg = null">取消</button>
+          <button class="btn" :class="activeDlg.on ? 'primary' : 'danger'" :disabled="activeDlg.busy" @click="confirmActive">{{ activeDlg.on ? '启用' : '停用' }}</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 编辑基本信息 -->
+    <div v-if="infoEdit" class="modal-mask" @click.self="infoEdit = null">
+      <div class="modal">
+        <div class="modal-head">编辑 {{ infoEdit.w.displayName }} 的信息</div>
+        <div class="modal-body form">
+          <div class="row2">
+            <label>姓名<input v-model="infoEdit.displayName" class="input" maxlength="20" /></label>
+            <label>手机号（登录账号）<input v-model="infoEdit.phone" class="input mono" maxlength="11" inputmode="numeric" /></label>
+          </div>
+          <div class="row2">
+            <label>性别<select v-model="infoEdit.gender" class="input"><option value="female">女</option><option value="male">男</option></select></label>
+            <label>年龄<input v-model.number="infoEdit.age" class="input" type="number" min="20" max="90" /></label>
+          </div>
+          <label>职业<input v-model="infoEdit.occupation" class="input" maxlength="30" /></label>
+          <p class="small muted" style="margin: 0">改手机号后要用新手机号登录（密码不变）。性别、年龄只影响以后导出的发音人信息，已交付的数据不变。改动会记进变动记录。</p>
+          <p v-if="infoEdit.error" class="banner bad" style="margin-bottom: 0">{{ infoEdit.error }}</p>
+        </div>
+        <div class="modal-foot">
+          <button class="btn" @click="infoEdit = null">取消</button>
+          <button class="btn primary" :disabled="infoEdit.busy || !infoEdit.displayName.trim() || !infoEdit.phone.trim() || !infoEdit.age" @click="saveInfo">{{ infoEdit.busy ? '保存中…' : '保存' }}</button>
+        </div>
+      </div>
+    </div>
+
+    <WorkerDrawer v-if="drawerWorker" ref="drawerRef" :worker="drawerWorker" @close="drawerId = null" @edit="editInfo(drawerWorker)" />
     <ConfirmDialog v-if="ask" :title="ask.title" :message="ask.message" :ok-text="ask.okText" :danger="ask.danger" :busy="askBusy" @confirm="runAsk" @cancel="cancelAsk" />
   </div>
 </template>
@@ -362,4 +524,12 @@ tr.off td { opacity: .55; }
 .home-btn:hover { background: var(--accent-weak); }
 .home-btn:hover svg { opacity: 1; }
 .input.inline:hover { border-color: var(--line); background: #fff; }
+.toolbar { flex-wrap: wrap; }
+.sep { width: 1px; height: 20px; background: var(--line); margin: 0 4px; }
+button.link.name { font-weight: 600; font-size: inherit; padding: 0; }
+.check { display: flex; gap: 8px; align-items: flex-start; padding: 10px; border: 1px solid var(--line); border-radius: var(--radius); cursor: pointer; }
+.check input { margin-top: 3px; }
+.form { display: flex; flex-direction: column; gap: 10px; }
+.form label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); }
+.row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 </style>

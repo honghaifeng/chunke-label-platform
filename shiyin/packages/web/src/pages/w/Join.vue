@@ -76,7 +76,7 @@ async function submit() {
         <div class="muted small">{{ org ? `邀请方：${org.orgName}` : '' }}</div>
       </div>
     </div>
-    <p v-if="loadError" class="banner bad">{{ loadError }}</p>
+    <p v-if="loadError" class="banner bad">{{ loadError }}<br /><RouterLink to="/login" class="small">已经报过名？直接登录</RouterLink></p>
 
     <form v-if="org" @submit.prevent="submit">
       <div class="card">
@@ -116,7 +116,7 @@ async function submit() {
       </div>
 
       <div v-if="touched && problems.length" class="banner bad"><div v-for="p in problems" :key="p">✗ {{ p }}</div></div>
-      <p v-if="error" class="banner bad">{{ error }}</p>
+      <p v-if="error" class="banner bad">{{ error }}<template v-if="error.includes('已经注册过')"> <RouterLink to="/login">去登录</RouterLink></template></p>
       <button class="btn primary block lg" :disabled="busy">{{ busy ? '提交中…' : '报名并进入' }}</button>
       <p class="center small muted">已经报过名？<RouterLink to="/login">直接登录</RouterLink></p>
     </form>
