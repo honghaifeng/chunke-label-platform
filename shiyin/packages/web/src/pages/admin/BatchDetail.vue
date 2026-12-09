@@ -36,7 +36,10 @@ interface ExportPreview {
 }
 interface ExportRow {
   id: number; status: string; createdAt: string; audioCount: number; bytes: number; progress: number; error: string | null; createdBy: string; batchId: number | null;
-  options: { onlyNew?: boolean; dsDate?: string }; regionIds: number[]; purgedAt: string | null; expiresAt: string | null;
+  options: { onlyNew?: boolean; dsDate?: string; supplier?: string; phase?: string }; regionIds: number[]; purgedAt: string | null; expiresAt: string | null;
+  /** 上传到甲方 OSS */
+  ossStatus: 'running' | 'done' | 'failed' | null; ossTotal: number | null; ossDone: number | null; ossBytes: number | null; ossPrefix: string | null;
+  ossError: string | null; ossFinishedAt: string | null; ossBy: string | null;
 }
 
 const route = useRoute();
@@ -305,7 +308,8 @@ const todayDs = () => new Date(Date.now() + 8 * 3600_000).toISOString().slice(0,
 const exp = reactive({
   onlyNew: true, includeForced: true, reviewedOnly: true,
   /** 供应商拼音：记住上次填的 */
-  supplier: localStorage.getItem(SUPPLIER_KEY) || 'hangzhouchunke',
+  // 甲方 OSS 给我们的目录是 source_chunke：以前记住的 hangzhouchunke 不再用
+  supplier: (localStorage.getItem(SUPPLIER_KEY) ?? '').replace(/^hangzhouchunke$/, '') || 'chunke',
   /** 阶段：空 = 跟批次（批次加载后填上） */
   phase: '' as '' | '试录' | '正式',
   dsDate: todayDs(),
@@ -328,7 +332,7 @@ const exportsList = ref<ExportRow[]>([]);
 const expBusy = ref(false);
 /** 选项本身的格式问题（不发请求，直接提示） */
 const expOptError = computed(() => {
-  if (!SUPPLIER_RE.test(exp.supplier.trim())) return '供应商拼音只能是小写字母和数字，如 hangzhouchunke';
+  if (!SUPPLIER_RE.test(exp.supplier.trim())) return '供应商拼音只能是小写字母和数字，如 chunke';
   if (!/^\d{8}(_[1-9]\d{0,2})?$/.test(exp.dsDate.trim())) return '日期分区格式为 YYYYMMDD，第 N 次返修写 YYYYMMDD_N（如 20261015_1）';
   if (!/^[_a-z0-9]{0,20}$/.test(exp.metaSuffix.trim())) return 'metadata 后缀只能是小写字母、数字和下划线，如 _train';
   return '';
@@ -377,11 +381,32 @@ let wasRunning = false;
 const { run: loadExports, error: exportsError } = usePoller(async () => {
   exportsList.value = (await get<ExportRow[]>('/api/exports?kind=batch')).filter((e) => e.batchId === id);
   const running = exportsList.value.some((e) => e.status === 'running');
+  const uploading = exportsList.value.some((e) => e.ossStatus === 'running');
   // 上一轮还在生成（这一轮可能刚生成完）：顺便刷新预估（“只导出新增”的条数会变）
   if (wasRunning) void loadExportPreview();
   wasRunning = running;
-  return running;
+  return running || uploading;
 });
+
+// ---------- 上传到甲方 OSS ----------
+const ossCfg = ref<{ enabled: boolean; bucket: string; prefix: string; supplier: string } | null>(null);
+onMounted(() => void get<typeof ossCfg.value>('/api/exports/oss-config').then((c) => (ossCfg.value = c)).catch(() => {}));
+const ossDir = (e: ExportRow) => `oss://${ossCfg.value?.bucket}/${ossCfg.value?.prefix}source_${e.options.supplier}/${e.options.phase}/ds_${e.options.dsDate}/`;
+function ossUpload(e: ExportRow) {
+  const again = e.ossStatus === 'done';
+  const resume = e.ossStatus === 'failed';
+  ask.value = {
+    title: resume ? `继续上传 #${e.id}` : again ? `重新上传 #${e.id}` : `上传 #${e.id} 到甲方 OSS`,
+    message: `交付包会解压后逐个文件上传到：\n${ossDir(e)}\n\n`
+      + (resume || again ? 'OSS 上已有且大小一致的文件会跳过，只补传缺的。' : '同名文件会被覆盖。上传在后台进行，可以离开这个页面；上传完成后在这里看到“已上传”。'),
+    okText: resume ? '继续上传' : again ? '重新上传' : '开始上传',
+    run: async () => {
+      await post(`/api/exports/${e.id}/oss-upload`);
+      toast('已开始上传到甲方 OSS');
+      void loadExports();
+    },
+  };
+}
 watch(exp, () => {
   if (SUPPLIER_RE.test(exp.supplier.trim())) localStorage.setItem(SUPPLIER_KEY, exp.supplier.trim());
   void loadExportPreview();
@@ -589,7 +614,7 @@ const mb = (b: number) => (b > 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${(b / 1e6)
         <p class="small muted" style="margin-top: 0">按甲方《交付格式》生成，下载后可直接交付；transcript 用审核后的正确方言文本，导出前自动按校验准则自检。</p>
         <div class="row exp-opts">
           <label class="row small">供应商拼音
-            <input v-model="exp.supplier" class="input mono" style="width: 150px" placeholder="hangzhouchunke" />
+            <input v-model="exp.supplier" class="input mono" style="width: 150px" placeholder="chunke" />
           </label>
           <label class="row small">阶段
             <select v-model="exp.phase" class="input">
@@ -664,7 +689,7 @@ const mb = (b: number) => (b > 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${(b / 1e6)
         <p class="small muted" style="margin: 6px 0 0">交付包只含甲方交付格式要求的文件；兼职、组织、强制提交、机检问题等内部数据在“内部明细”里，不进交付包。</p>
         <p v-if="exportsError" class="banner bad small" style="margin: 12px 0 0">导出记录刷新失败：{{ exportsError }}</p>
         <table v-if="exportsList.length" class="grid" style="margin-top: 12px">
-          <thead><tr><th>编号</th><th>时间</th><th>范围</th><th>条数</th><th>大小</th><th>状态</th><th>操作人</th><th></th></tr></thead>
+          <thead><tr><th>编号</th><th>时间</th><th>范围</th><th>条数</th><th>大小</th><th>状态</th><th>操作人</th><th>甲方 OSS</th><th></th></tr></thead>
           <tbody>
             <tr v-for="e in exportsList" :key="e.id">
               <td>#{{ e.id }}</td>
@@ -674,6 +699,24 @@ const mb = (b: number) => (b > 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${(b / 1e6)
               <td>{{ e.bytes ? mb(e.bytes) : '' }}</td>
               <td><span class="tag" :class="e.status === 'done' ? 'ok' : e.status === 'failed' ? 'bad' : 'blue'">{{ { running: `生成中 ${Math.round(e.progress * 100)}%`, done: '已完成', failed: '失败', voided: '已作废' }[e.status] }}</span><div v-if="e.error" class="bad small">{{ e.error }}</div></td>
               <td class="small">{{ e.createdBy }}</td>
+              <td class="small" style="max-width: 260px">
+                <template v-if="e.ossStatus === 'running'">
+                  <span class="tag blue">上传中 {{ e.ossDone ?? 0 }} / {{ e.ossTotal }}</span>
+                  <div class="muted">{{ mb(e.ossBytes ?? 0) }}</div>
+                </template>
+                <template v-else-if="e.ossStatus === 'done'">
+                  <span class="tag ok" :title="e.ossPrefix ?? ''">已上传 {{ e.ossTotal }} 个文件</span>
+                  <div class="muted">{{ fmtTime(e.ossFinishedAt) }} · {{ e.ossBy }}</div>
+                </template>
+                <template v-else-if="e.ossStatus === 'failed'">
+                  <span class="tag bad">上传未完成 {{ e.ossDone ?? 0 }} / {{ e.ossTotal }}</span>
+                  <div class="bad">{{ e.ossError }}</div>
+                </template>
+                <div v-if="e.status === 'done' && !e.purgedAt && ossCfg?.enabled && e.ossStatus !== 'running'" style="margin-top: 4px">
+                  <button class="btn sm" :title="ossDir(e)" @click="ossUpload(e)">{{ e.ossStatus === 'failed' ? '继续上传' : e.ossStatus === 'done' ? '重新上传' : '上传到甲方 OSS' }}</button>
+                </div>
+                <span v-else-if="e.status === 'done' && !e.purgedAt && ossCfg && !ossCfg.enabled && !e.ossStatus" class="muted" title="服务器没配置 OSS 上传密钥">未开通上传</span>
+              </td>
               <td>
                 <a v-if="e.status === 'done' && !e.purgedAt" class="btn sm primary" :href="`/api/exports/${e.id}/download`"><Icon name="download" /> 下载</a>
                 <span v-else-if="e.purgedAt" class="small muted" title="导出文件到期后自动删除，释放磁盘；需要时重新导出（不勾“只导出新增”）">文件已清理</span>

@@ -7,6 +7,7 @@
 import { rm } from 'node:fs/promises';
 import path from 'node:path';
 import type { Db } from '../db';
+import { ossUploadRunning } from './ossUpload';
 
 export const exportZipPath = (dataDir: string, id: number) => path.join(dataDir, 'exports', `${id}.zip`);
 
@@ -26,6 +27,8 @@ export async function purgeExports(db: Db, dataDir: string, keepDays: number): P
   )).rows;
   let n = 0;
   for (const { id } of due) {
+    // 正在上传到甲方 OSS 的包先不删，下一轮再清
+    if (ossUploadRunning() === id) continue;
     try {
       await purgeExportFile(db, dataDir, id);
       n++;

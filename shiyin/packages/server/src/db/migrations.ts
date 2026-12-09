@@ -392,6 +392,21 @@ alter table sy_exports add column purged_at text;
 update sy_packages set deadline_at = null where status = 'claimed' and returned_count > 0;
 `,
   },
+  {
+    id: 'sy_008_export_oss_upload',
+    sql: `
+-- 交付包上传到甲方 OSS：状态（running/done/failed）、文件数、已传文件数和字节、目标目录、操作人
+alter table sy_exports add column oss_status text;
+alter table sy_exports add column oss_total integer;
+alter table sy_exports add column oss_done integer;
+alter table sy_exports add column oss_bytes integer;
+alter table sy_exports add column oss_prefix text;
+alter table sy_exports add column oss_error text;
+alter table sy_exports add column oss_by integer;
+alter table sy_exports add column oss_started_at text;
+alter table sy_exports add column oss_finished_at text;
+`,
+  },
 ];
 
 export async function migrate(db: Db): Promise<string[]> {

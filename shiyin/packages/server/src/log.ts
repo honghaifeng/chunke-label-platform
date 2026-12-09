@@ -28,12 +28,12 @@ export function uaTag(ua: string): string {
 
 const who = (req: Request) => (req.user ? `uid=${req.user.id}(${req.user.displayName})` : 'uid=-');
 
-export function logLine(level: 'warn' | 'error', prefix: string, fields: Record<string, unknown>) {
+export function logLine(level: 'info' | 'warn' | 'error', prefix: string, fields: Record<string, unknown>) {
   if (!diagLog.enabled) return;
   const parts = Object.entries(fields)
     .filter(([, v]) => v !== undefined && v !== null && v !== '')
     .map(([k, v]) => `${k}=${typeof v === 'object' ? JSON.stringify(v) : String(v)}`);
-  console[level](`${new Date().toISOString()} [${prefix}] ${parts.join(' ')}`);
+  console[level === 'info' ? 'log' : level](`${new Date().toISOString()} [${prefix}] ${parts.join(' ')}`);
 }
 
 /**

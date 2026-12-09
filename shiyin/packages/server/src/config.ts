@@ -34,6 +34,20 @@ export interface Config {
   exportKeepDays: number;
   /** 每个兼职账号在正式批次里最多计多少秒有效发声时长（默认 2 小时）；领包时参考时长会超出就不让领 */
   maxWorkerFormalSec: number;
+  /** 甲方 OSS：交付包解压后逐个文件上传到这里。没配 AccessKey 时上传按钮不可用 */
+  oss: OssConfig;
+}
+
+export interface OssConfig {
+  accessKeyId: string;
+  accessKeySecret: string;
+  bucket: string;
+  /** 域名，如 oss-cn-shanghai.aliyuncs.com；测试时可写 http://127.0.0.1:端口 */
+  endpoint: string;
+  /** 我们有权限的目录（甲方授权到 QCFY/），交付包里的 source_xxx/... 接在它后面 */
+  prefix: string;
+  /** 交付包的供应商目录必须是它（source_chunke），防止传错目录 */
+  supplier: string;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
@@ -58,6 +72,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     labelOwner: (env.LABEL_OWNER ?? 'admin').trim(),
     exportKeepDays: Math.max(0.01, Number(env.EXPORT_KEEP_DAYS ?? 7) || 7),
     maxWorkerFormalSec: Math.max(60, Number(env.MAX_WORKER_FORMAL_HOURS ?? 2) * 3600 || 7200),
+    oss: {
+      accessKeyId: (env.OSS_ACCESS_KEY_ID ?? '').trim(),
+      accessKeySecret: (env.OSS_ACCESS_KEY_SECRET ?? '').trim(),
+      bucket: (env.OSS_BUCKET ?? 'aigc-audio-ext').trim(),
+      endpoint: (env.OSS_ENDPOINT ?? 'oss-cn-shanghai.aliyuncs.com').trim(),
+      prefix: ((env.OSS_PREFIX ?? 'label/multimodal_audio/QCFY/').trim().replace(/^\/+/, '').replace(/\/*$/, '/')),
+      supplier: (env.OSS_SUPPLIER ?? 'chunke').trim(),
+    },
   };
 }
 

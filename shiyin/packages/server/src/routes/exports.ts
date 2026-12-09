@@ -11,6 +11,8 @@ import { audit } from '../audit';
 import { requireUser } from '../auth/session';
 import { buildZip } from '../export/build';
 import { purgeExportFile } from '../export/cleanup';
+import { ossUploadRunning, recoverOssUploads, startOssUpload } from '../export/ossUpload';
+import { ossConfigured } from '../oss';
 import { defaultExportOptions, normalizeOptions, type ExportOptions } from '../export/options';
 import { planExport, type ExportPlan } from '../export/plan';
 import { lastExportId, registerExport } from '../export/register';
@@ -43,6 +45,21 @@ export function exportsRouter(ctx: AppCtx) {
   }
 
   r.get('/defaults', (_req, res) => res.json(defaultExportOptions()));
+
+  /** 甲方 OSS 上传是否可用、传到哪（页面上显示目标目录、供应商默认值） */
+  r.get('/oss-config', (_req, res) => {
+    const c = ctx.config.oss;
+    res.json({ enabled: ossConfigured(c), bucket: c.bucket, prefix: c.prefix, supplier: c.supplier });
+  });
+
+  /** 把交付包逐个文件上传到甲方 OSS（后台进行，页面轮询列表看进度）；失败后再点就是继续上传，已传的跳过 */
+  r.post('/:id/oss-upload', async (req, res) => {
+    const id = Number(req.params.id);
+    const r0 = await startOssUpload(ctx, id, req.user!.id);
+    if ('error' in r0) return res.status(r0.status).json({ error: r0.error });
+    await audit(ctx.db, req.user!.id, 'export_oss_upload', String(id), { dir: `oss://${ctx.config.oss.bucket}/${r0.prefix}` });
+    res.json({ ok: true, dir: `oss://${ctx.config.oss.bucket}/${r0.prefix}` });
+  });
 
   r.post('/preview', async (req, res) => {
     const p = await parse(req.body);
@@ -104,8 +121,10 @@ export function exportsRouter(ctx: AppCtx) {
       `select e.id, e.status, e.options, e.region_ids as "regionIds", e.created_at as "createdAt", e.finished_at as "finishedAt",
               e.audio_count as "audioCount", e.voice_sec as "voiceSec", e.bytes, e.progress, e.error, u.display_name as "createdBy",
               e.kind, e.batch_id as "batchId", b.name as "batchName", e.purged_at as "purgedAt",
+              e.oss_status as "ossStatus", e.oss_total as "ossTotal", e.oss_done as "ossDone", e.oss_bytes as "ossBytes", e.oss_prefix as "ossPrefix",
+              e.oss_error as "ossError", e.oss_started_at as "ossStartedAt", e.oss_finished_at as "ossFinishedAt", ou.display_name as "ossBy",
               case when e.status = 'done' and e.purged_at is null then ts_add(e.finished_at, $2 * 86400) end as "expiresAt"
-         from sy_exports e join sy_users u on u.id = e.created_by left join sy_batches b on b.id = e.batch_id
+         from sy_exports e join sy_users u on u.id = e.created_by left join sy_batches b on b.id = e.batch_id left join sy_users ou on ou.id = e.oss_by
         where ($1 is null or e.kind = $1) order by e.id desc limit 100`,
       [typeof _req.query.kind === 'string' ? _req.query.kind : null, ctx.config.exportKeepDays],
     );
@@ -187,6 +206,7 @@ export function exportsRouter(ctx: AppCtx) {
     const row = (await ctx.db.query<{ status: string }>('select status from sy_exports where id = $1', [id])).rows[0];
     if (!row) return res.status(404).json({ error: '导出任务不存在' });
     if (row.status === 'running') return res.status(409).json({ error: '任务还在进行，不能作废' });
+    if (ossUploadRunning() === id) return res.status(409).json({ error: '这个包正在上传到甲方 OSS，等上传结束再作废' });
     if (row.status === 'voided') return res.json({ ok: true });
     let restored = 0;
     await ctx.db.tx(async (q) => {
@@ -215,6 +235,7 @@ export function exportsRouter(ctx: AppCtx) {
 
 /** 服务重启时，上次没跑完的任务标记为失败并回滚台账；顺手删掉打包到一半留下的 .zip.part */
 export async function recoverExports(ctx: AppCtx) {
+  await recoverOssUploads(ctx);
   const stale = (await ctx.db.query<{ id: number }>(`select id from sy_exports where status = 'running'`)).rows;
   for (const { id } of stale) {
     await ctx.db.tx(async (q) => {
