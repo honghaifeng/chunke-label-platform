@@ -31,7 +31,7 @@ const pad3 = (n: number) => String(n).padStart(3, '0');
 const audioIdOf = (r: DeliveredRow) => `${countyBase(r)}_${r.sp_code}_sample${pad3(r.sample_no)}`;
 
 /** 这个批次里已交付、当前有效（审核通过、句子还挂着这条录音）的录音 */
-async function delivered(q: Queryable, batchId: number, ids?: string[]) {
+async function delivered(q: Queryable, batchId: number, ids?: string[], packageId?: number) {
   return (await q.query<DeliveredRow>(
     `select c.id, c.sample_no, c.duration_sec, c.voice_sec, c.recorder_id, u.display_name as worker_name, p.code as sp_code,
             s.id as sentence_id, s.package_id, s.text_dialect, s.line_no, k.seq as package_seq, k.name as package_name,
@@ -44,8 +44,9 @@ async function delivered(q: Queryable, batchId: number, ids?: string[]) {
        join sy_regions g on g.id = c.region_id
       where s.batch_id = $1 and c.status = 'approved' and c.sample_no is not null
         and ($2 is null or c.id in (select value from json_each($2)))
+        and ($3 is null or s.package_id = $3)
       order by g.province_py, g.city_py, g.county_py, k.seq, s.seq`,
-    [batchId, ids ?? null],
+    [batchId, ids ?? null, packageId ?? null],
   )).rows;
 }
 
@@ -55,6 +56,72 @@ const view = (r: DeliveredRow) => ({
   workerId: r.recorder_id, workerName: r.worker_name, text: r.text_dialect, lineNo: r.line_no,
   durationSec: Number(r.duration_sec), voiceSec: Number(r.voice_sec),
 });
+
+/** 对不上的行为什么对不上：按音频编号 / 方言文本查这个批次里所有录音和句子 */
+async function unmatchedReasons(q: Queryable, batchId: number) {
+  const recs = (await q.query<DeliveredRow & { status: string; current: boolean; client_rejected: boolean }>(
+    `select c.id, c.sample_no, c.status, p.code as sp_code, g.dialect_py, g.province, g.province_py, g.city, g.city_py, g.county, g.county_py,
+            (s.recording_id = c.id) as current,
+            exists (select 1 from sy_client_rejections r where r.recording_id = c.id) as client_rejected
+       from sy_recordings c join sy_sentences s on s.id = c.sentence_id join sy_speakers p on p.id = c.speaker_id join sy_regions g on g.id = c.region_id
+      where s.batch_id = $1 and c.sample_no is not null`,
+    [batchId],
+  )).rows;
+  const byAudio = new Map(recs.map((r) => [audioIdOf(r).toLowerCase(), r]));
+  const sents = (await q.query<{ text: string; status: string; rec_status: string | null; sample_no: number | null; pkg_status: string | null; client_rejected: boolean }>(
+    `select s.text_dialect as text, s.status, c.status as rec_status, c.sample_no, k.status as pkg_status,
+            exists (select 1 from sy_client_rejections r where r.sentence_id = s.id) as client_rejected
+       from sy_sentences s left join sy_recordings c on c.id = s.recording_id left join sy_packages k on k.id = s.package_id
+      where s.batch_id = $1 and s.status <> 'disabled'`,
+    [batchId],
+  )).rows;
+  const byText = new Map<string, typeof sents>();
+  for (const r of sents) byText.set(r.text.trim(), [...(byText.get(r.text.trim()) ?? []), r]);
+  return (line: string, tokens: string[]): string => {
+    for (const t of tokens) {
+      const r = byAudio.get(t);
+      if (!r) continue;
+      if (r.client_rejected) return '已经退回过';
+      if (r.status === 'rejected') return '这条录音已在审核时打回作废，句子重录后有新的音频编号';
+      if (!r.current || r.status === 'superseded') return '这条录音已被重录替换，请用新的音频编号';
+      return '这条录音现在不能退回';
+    }
+    const list = byText.get(line) ?? [];
+    if (list.length) {
+      const st = (x: (typeof list)[number]) => {
+        if (x.rec_status === 'approved' && x.sample_no == null) return '已审核通过，但还没交付（没导出过）';
+        if (x.rec_status === 'pending_review') return x.pkg_status === 'submitted' ? '已录，任务包还在等审核' : '已录，任务包还在录制中（没提交）';
+        if (x.client_rejected) return '已经退回过，正在重录';
+        if (!x.rec_status) return '这句还没录';
+        return '这句现在不能退回';
+      };
+      return [...new Set(list.map(st))].join(' / ');
+    }
+    return tokens.some((t) => /_sample\d+$/.test(t)) ? '找不到这个音频编号（不是这个批次的，或文件名有误）' : '找不到：既不是这个批次的音频编号，也不是这个批次的方言文本';
+  };
+}
+
+/** 手动选择：这个批次已交付、能退回的录音按 区县 → 任务包 汇总；传 packageId 时返回这个包里的录音 */
+export async function deliveredForPick(q: Queryable, batchId: number, packageId?: number) {
+  if (packageId) return { recordings: (await delivered(q, batchId, undefined, packageId)).map(view) };
+  const rows = await delivered(q, batchId);
+  const regions = new Map<number, { regionId: number; county: string; count: number; durationSec: number; packages: Map<number, { packageId: number; package: string; workerNames: Set<string>; count: number; durationSec: number }> }>();
+  for (const r of rows) {
+    const v = view(r);
+    const g = regions.get(v.regionId) ?? { regionId: v.regionId, county: v.county, count: 0, durationSec: 0, packages: new Map() };
+    g.count++;
+    g.durationSec += v.durationSec;
+    const p = g.packages.get(v.packageId) ?? { packageId: v.packageId, package: v.package, workerNames: new Set<string>(), count: 0, durationSec: 0 };
+    p.count++;
+    p.durationSec += v.durationSec;
+    p.workerNames.add(v.workerName);
+    g.packages.set(v.packageId, p);
+    regions.set(v.regionId, g);
+  }
+  return {
+    regions: [...regions.values()].map((g) => ({ ...g, packages: [...g.packages.values()].map((p) => ({ ...p, workerNames: [...p.workerNames].join('、') })) })),
+  };
+}
 
 /**
  * 按甲方给的清单找录音：每行一个音频文件名 / audio_id（可带路径和 .wav）或方言文本。
@@ -70,7 +137,8 @@ export async function matchClientReject(q: Queryable, batchId: number, text: str
   }
   const lines = String(text ?? '').split(/[\r\n]+/).map((l) => l.trim()).filter(Boolean).slice(0, 5000);
   const hit = new Map<string, DeliveredRow>();
-  const unmatched: string[] = [];
+  const unmatched: Array<{ line: string; reason: string }> = [];
+  const why = await unmatchedReasons(q, batchId);
   const ambiguous: string[] = [];
   for (const line of lines) {
     // 一行可能有多个文件名（逗号、空格、制表符分隔）
@@ -83,7 +151,7 @@ export async function matchClientReject(q: Queryable, batchId: number, text: str
     const t = byText.get(line);
     if (t?.length === 1) hit.set(t[0].id, t[0]);
     else if (t && t.length > 1) ambiguous.push(line);
-    else unmatched.push(line);
+    else unmatched.push({ line, reason: why(line, tokens) });
   }
   return { matched: [...hit.values()].map(view), unmatched, ambiguous, lines: lines.length };
 }

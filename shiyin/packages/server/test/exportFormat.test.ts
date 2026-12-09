@@ -3,6 +3,7 @@
  * 对照：《交付格式》目录与校验准则、测试通过的样例 Source_hangzhouchunke（test/fixtures 下只保留了样例的 jsonl，音频文件名由 metadata 推出）。
  */
 import { randomUUID } from 'node:crypto';
+import { audit } from '../src/audit';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import AdmZip from 'adm-zip';
@@ -514,7 +515,14 @@ describe('甲方退回（按句）', () => {
     const m1 = (await admin.post(`/api/batches/${sampleBatch}/client-reject/match`, { text: `${row.text_dialect}\n不存在的一行` })).body;
     const hit = m1.matched.find((x: { recordingId: string }) => x.recordingId === recId);
     expect(hit, JSON.stringify(m1)).toBeTruthy();
-    expect(m1.unmatched).toEqual(['不存在的一行']);
+    expect(m1.unmatched).toEqual([{ line: '不存在的一行', reason: expect.stringContaining('找不到') }]);
+    // 手动选择：区县 → 任务包汇总，再取包里的录音
+    const tree = (await admin.get(`/api/batches/${sampleBatch}/client-reject/delivered`)).body;
+    const tp = tree.regions.flatMap((g: { packages: Array<{ packageId: number; count: number }> }) => g.packages).find((p: { packageId: number }) => p.packageId === row.package_id);
+    expect(tp.count).toBeGreaterThan(0);
+    const inPkg = (await admin.get(`/api/batches/${sampleBatch}/client-reject/delivered?packageId=${row.package_id}`)).body.recordings;
+    expect(inPkg).toHaveLength(tp.count);
+    expect(inPkg.some((x: { recordingId: string }) => x.recordingId === recId)).toBe(true);
     const m2 = (await admin.post(`/api/batches/${sampleBatch}/client-reject/match`, { text: `xx/audio/${hit.audioId.toUpperCase()}.wav` })).body;
     expect(m2.matched.map((x: { recordingId: string }) => x.recordingId)).toEqual([recId]);
 
@@ -542,6 +550,12 @@ describe('甲方退回（按句）', () => {
     expect(list).toHaveLength(1);
     expect(list[0]).toMatchObject({ audioId: hit.audioId, reason: '发音不标准', toPackageId: np });
     expect((await admin.post(`/api/batches/${sampleBatch}/client-reject`, { recordingIds: [recId], reason: 'x' })).status).toBe(409);
+    // 再贴一次：说明已经退回过；文本对应的句子正在重录
+    const m3 = (await admin.post(`/api/batches/${sampleBatch}/client-reject/match`, { text: `${hit.audioId}.wav` })).body;
+    expect(m3.matched).toHaveLength(0);
+    expect(m3.unmatched[0].reason).toBe('已经退回过');
+    const m4 = (await admin.post(`/api/batches/${sampleBatch}/client-reject/match`, { text: row.text_dialect })).body;
+    if (!m4.matched.length && m4.unmatched.length) expect(m4.unmatched[0].reason).toMatch(/退回过|还没录/);
     const plan = await planBatchExport(s.db, sampleBatch, opts({ supplier: 'chunke', onlyNew: false }));
     expect(plan.recordingIds).not.toContain(recId);
     // 内部明细带“甲方退回”表
@@ -564,5 +578,31 @@ describe('数据大屏', () => {
     const x = await admin.get(`/api/stats/overview.xlsx?batchId=${sampleBatch}`);
     expect(x.status).toBe(200);
     expect((await s.client().get('/api/stats/overview')).status).toBe(401);
+    // 下钻：区县详情（任务包、每日）、兼职详情
+    const cd = (await admin.get(`/api/stats/county/${c.id}?batchId=${sampleBatch}`)).body;
+    expect(cd.region.county).toBe(SAMPLE_COUNTIES[0].county);
+    expect(cd.packages.length).toBeGreaterThan(0);
+    expect(cd.packages.reduce((a: number, p: { rejected: number }) => a + p.rejected, 0)).toBe(1);
+    expect((await admin.get('/api/stats/county/999999')).status).toBe(404);
+    const rid = (await s.db.query<{ recorder_id: number }>(`select recorder_id from sy_client_rejections limit 1`)).rows[0].recorder_id;
+    const wd = await admin.get(`/api/stats/worker/${rid}`);
+    if (wd.status === 200) {
+      expect(wd.body.rejections).toHaveLength(1);
+      expect(wd.body.packages.length).toBeGreaterThan(0);
+    } else expect(wd.status).toBe(404); // 测试数据的录音人可能不是兼职角色
+    const opt = (await admin.get('/api/stats/options')).body;
+    expect(opt.batches.some((b: { id: number }) => b.id === sampleBatch)).toBe(true);
+    // 期间筛选：只影响期间指标和每日趋势
+    const p7 = (await admin.get(`/api/stats/overview?batchId=${sampleBatch}&from=2020-01-01&to=2020-01-07`)).body;
+    expect(p7.days).toHaveLength(7);
+    expect(p7.totals.periodRecordedSec).toBe(0);
+    expect(p7.totals.approvedSec).toBeCloseTo(d.totals.approvedSec, 3);
+    // 审核人统计：按操作日志
+    const adminId = (await s.db.query<{ id: number }>(`select id from sy_users where role = 'admin' order by id limit 1`)).rows[0].id;
+    await audit(s.db, adminId, 'package_approve', String(cd.packages[0].id), { count: 1 });
+    const rv = (await admin.get(`/api/stats/overview?batchId=${sampleBatch}`)).body.reviewers;
+    const me = rv.find((x: { id: number }) => x.id === adminId);
+    expect(me?.approved, JSON.stringify(rv)).toBeGreaterThanOrEqual(1);
+    expect(me.approvedSentences).toBeGreaterThanOrEqual(cd.packages[0].size);
   });
 });

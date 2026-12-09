@@ -327,7 +327,7 @@ const exp = reactive({
 });
 
 // ---------- 推送范围：每个区县有多少可推送、勾哪些任务包 ----------
-interface PushPkg { id: number; regionId: number; audio: number; durationSec: number; voiceSec: number; forced: number; exportedSec: number; pushedSec: number; pushedVoiceSec: number }
+interface PushPkg { id: number; regionId: number; status: string; allAudio: number; allSec: number; exportedAudio: number; audio: number; durationSec: number; voiceSec: number; forced: number; exportedSec: number; pushedSec: number; pushedVoiceSec: number }
 const pushable = ref<PushPkg[]>([]);
 let pushSeq = 0;
 async function loadPushable() {
@@ -349,6 +349,22 @@ async function loadPushable() {
 const FIRST_PUSH_SEC = 10 * 3600;
 const NEXT_PUSH_SEC = 30 * 3600;
 const openCounty = ref(new Set<number>());
+/** 只看能推送的区县（默认开） */
+const pushOnlyReady = ref(true);
+/** 区县里没算进“可推送”的录音在哪：待审核 / 录制中 / 已导出过 / 强制提交 */
+function pushWhy(list: PushPkg[]) {
+  const rest = list.filter((p) => p.allAudio > p.audio);
+  const part = (l: PushPkg[], label: string) => (l.length ? `${l.length} 包${label} · ${fmtHours(l.reduce((a, p) => a + p.allSec, 0))}` : '');
+  const out = [
+    part(rest.filter((p) => p.status === 'submitted'), '待审核'),
+    part(rest.filter((p) => p.status === 'claimed'), '录制中'),
+    part(rest.filter((p) => p.status === 'approved' && p.exportedAudio > 0 && !p.audio), '已导出过'),
+  ].filter(Boolean);
+  const forced = rest.filter((p) => p.status === 'approved' && !p.exportedAudio && p.audio < p.allAudio);
+  if (forced.length && !exp.includeForced) out.push(`${forced.length} 包含强制提交（没勾“包含强制提交的”）`);
+  if (!out.length && !list.some((p) => p.allAudio)) out.push('还没有录音');
+  return out.join('；');
+}
 function toggleOpenCounty(rid: number) {
   const s = new Set(openCounty.value);
   if (s.has(rid)) s.delete(rid);
@@ -371,9 +387,11 @@ const pushCounties = computed(() => {
       pickedAudio: sum(picked, 'audio'), pickedSec: sum(picked, 'durationSec'), pickedVoice: sum(picked, 'voiceSec'),
       pushedSec, pushedVoiceSec: list.reduce((a, p) => a + p.pushedVoiceSec, 0), need, first: pushedSec <= 0,
       state: !picked.length ? 'none' : picked.length === ready.length ? 'all' : 'some',
+      why: pushWhy(list),
     };
-  });
+  }).sort((x, y) => Number(y.ready.length > 0) - Number(x.ready.length > 0));
 });
+const pushShown = computed(() => (pushOnlyReady.value ? pushCounties.value.filter((c) => c.ready.length) : pushCounties.value));
 const pushTotal = computed(() => pushCounties.value.reduce((a, c) => ({ pkgs: a.pkgs + c.pickedCount, audio: a.audio + c.pickedAudio, sec: a.sec + c.pickedSec, voice: a.voice + c.pickedVoice }), { pkgs: 0, audio: 0, sec: 0, voice: 0 }));
 /** 当前勾选（空 = 全部）展开成具体的任务包 id */
 const pickedPushIds = () => (exp.packageIds.length ? [...exp.packageIds] : pushable.value.filter((p) => p.audio > 0).map((p) => p.id));
@@ -524,14 +542,89 @@ onMounted(init);
 const fmtTime = fmtDateTime;
 
 // ---------- 甲方退回（按句）：粘贴甲方给的文件名 / 文本 → 匹配 → 勾选 → 退回 ----------
-interface RejMatch { recordingId: string; audioId: string; sentenceId: number; packageId: number; package: string; county: string; workerName: string; text: string; durationSec: number }
+interface RejMatch { recordingId: string; audioId: string; sentenceId: number; packageId: number; package: string; county: string; workerName: string; text: string; lineNo: number | null; durationSec: number }
 interface RejRow {
   id: number; audioId: string; text: string; durationSec: number; reason: string; createdAt: string; workerName: string | null; createdBy: string | null;
   province: string | null; city: string | null; county: string | null; toPackageId: number | null; toSeq: number | null; toName: string | null; toStatus: string | null;
 }
 const rejText = ref('');
 const rejReason = ref('');
-const rejMatch = ref<{ matched: RejMatch[]; unmatched: string[]; ambiguous: string[]; lines: number } | null>(null);
+const rejMatch = ref<{ matched: RejMatch[]; unmatched: Array<{ line: string; reason: string }>; ambiguous: string[]; lines: number } | null>(null);
+/** 刚退回新建的返修包（未发布）：给一个“发布”按钮 */
+const rejCreated = ref<Array<{ id: number; county: string; size: number }>>([]);
+// 手动选择：区县 → 任务包 → 勾录音
+interface PickRegion { regionId: number; county: string; count: number; durationSec: number; packages: Array<{ packageId: number; package: string; workerNames: string; count: number; durationSec: number }> }
+const rejMode = ref<'paste' | 'pick'>('paste');
+const pickTree = ref<PickRegion[] | null>(null);
+const pickRegion = ref<number | ''>('');
+const pickPkg = ref<number | ''>('');
+const pickRows = ref<RejMatch[] | null>(null);
+const pickSel = ref(new Set<string>());
+async function loadPickTree() {
+  try {
+    pickTree.value = (await get<{ regions: PickRegion[] }>(`/api/batches/${id}/client-reject/delivered`)).regions;
+  } catch (err) {
+    toast(errMsg(err), 'bad');
+  }
+}
+watch(rejMode, (m) => {
+  if (m === 'pick' && !pickTree.value) void loadPickTree();
+});
+watch(pickRegion, () => {
+  pickPkg.value = '';
+  pickRows.value = null;
+});
+watch(pickPkg, async (pid) => {
+  pickRows.value = null;
+  pickSel.value = new Set();
+  if (!pid) return;
+  try {
+    const r = await get<{ recordings: RejMatch[] }>(`/api/batches/${id}/client-reject/delivered?packageId=${pid}`);
+    if (pickPkg.value === pid) pickRows.value = r.recordings;
+  } catch (err) {
+    toast(errMsg(err), 'bad');
+  }
+});
+const pickPackages = computed(() => pickTree.value?.find((g) => g.regionId === pickRegion.value)?.packages ?? []);
+const inRejList = (rid: string) => !!rejMatch.value?.matched.some((m) => m.recordingId === rid);
+function togglePick(rid: string) {
+  const n = new Set(pickSel.value);
+  if (n.has(rid)) n.delete(rid);
+  else n.add(rid);
+  pickSel.value = n;
+}
+/** 把手动勾的录音并进退回清单（已在清单里的不重复） */
+function addPicked() {
+  const add = (pickRows.value ?? []).filter((m) => pickSel.value.has(m.recordingId) && !inRejList(m.recordingId));
+  if (!add.length) return;
+  const cur = rejMatch.value ?? { matched: [], unmatched: [], ambiguous: [], lines: 0 };
+  rejMatch.value = { ...cur, matched: [...cur.matched, ...add] };
+  rejPicked.value = new Set([...rejPicked.value, ...add.map((m) => m.recordingId)]);
+  pickSel.value = new Set();
+  toast(`已加入退回清单 ${add.length} 条`);
+}
+function removeRej(rid: string) {
+  if (!rejMatch.value) return;
+  rejMatch.value = { ...rejMatch.value, matched: rejMatch.value.matched.filter((m) => m.recordingId !== rid) };
+  const n = new Set(rejPicked.value);
+  n.delete(rid);
+  rejPicked.value = n;
+}
+function publishRework() {
+  const ids = rejCreated.value.map((p) => p.id);
+  if (!ids.length) return;
+  ask.value = {
+    title: `发布 ${ids.length} 个返修包？`,
+    message: `发布后对应区县的兼职就能看到并领取重录：${rejCreated.value.map((p) => `${p.county}（${p.size} 句）`).join('、')}。`,
+    okText: '发布',
+    run: async () => {
+      await post(`/api/batches/${id}/packages/publish`, { ids, published: true });
+      toast(`已发布 ${ids.length} 个返修包`);
+      rejCreated.value = [];
+      await Promise.all([load(), loadRejections()]);
+    },
+  };
+}
 const rejPicked = ref(new Set<string>());
 const rejBusy = ref(false);
 const rejList = ref<RejRow[]>([]);
@@ -546,8 +639,10 @@ async function matchRej() {
   rejBusy.value = true;
   try {
     const m = await post<NonNullable<typeof rejMatch.value>>(`/api/batches/${id}/client-reject/match`, { text: rejText.value });
-    rejMatch.value = m;
-    rejPicked.value = new Set(m.matched.map((x) => x.recordingId));
+    // 之前手动加进清单的保留
+    const keep = (rejMatch.value?.matched ?? []).filter((x) => !m.matched.some((y) => y.recordingId === x.recordingId));
+    rejMatch.value = { ...m, matched: [...m.matched, ...keep] };
+    rejPicked.value = new Set([...m.matched.map((x) => x.recordingId), ...keep.filter((x) => rejPicked.value.has(x.recordingId)).map((x) => x.recordingId)]);
   } catch (err) {
     toast(errMsg(err), 'bad');
   } finally {
@@ -571,12 +666,16 @@ function submitRej() {
   const cs = new Set(rows.map((r) => r.county)).size;
   ask.value = {
     title: '确认甲方退回',
-    message: `退回 ${rows.length} 条录音（${fmtHours(rejPickedSec.value)}，${workers} 名兼职、${cs} 个区县）。这些录音作废，时长从兼职实际时长和结算里扣除，兼职能看到退回记录；句子放进每个区县新建的“甲方退回”任务包（未发布，需要在任务包列表里发布）。不能撤销。`,
+    message: `退回 ${rows.length} 条录音（${fmtHours(rejPickedSec.value)}，${workers} 名兼职、${cs} 个区县）。这些录音作废，时长从兼职实际时长和结算里扣除，兼职能看到退回记录；句子放进每个区县新建的“甲方退回”任务包（未发布，退回后可以一键发布）。不能撤销。`,
     okText: '确认退回', danger: true,
     run: async () => {
       const r = await post<{ rejected: number; packages: Array<{ id: number; county: string; size: number }> }>(`/api/batches/${id}/client-reject`, { recordingIds: rows.map((x) => x.recordingId), reason });
       toast(`已退回 ${r.rejected} 条，新建 ${r.packages.length} 个任务包（未发布）`);
+      rejCreated.value = r.packages;
       rejMatch.value = null;
+      pickTree.value = null;
+      pickRegion.value = '';
+      if (rejMode.value === 'pick') void loadPickTree();
       rejText.value = '';
       rejReason.value = '';
       await Promise.all([load(), loadRejections(), loadPushable(), loadExportPreview()]);
@@ -788,16 +887,21 @@ const mb = (b: number) => (b > 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${(b / 1e6)
           <div class="row small" style="margin-bottom: 6px">
             <b>推送范围</b>
             <label class="row small"><input type="checkbox" :checked="!exp.packageIds.length" @change="setPushPkgs(($event.target as HTMLInputElement).checked ? [] : [-1])" /> 全部可推送的</label>
-            <span class="muted">按区县勾任务包；点区县名展开任务包。甲方要求每个区县首次推送满 10 小时、之后每次满 30 小时（下面按音频总长算，口径待甲方确认）</span>
+            <label class="row small"><input v-model="pushOnlyReady" type="checkbox" /> 只看能推送的区县（{{ pushCounties.filter((c) => c.ready.length).length }}/{{ pushCounties.length }}）</label>
+            <span class="muted">按区县勾任务包；点 ▸ 或“可推送”展开任务包。甲方要求每个区县首次推送满 10 小时、之后每次满 30 小时（下面按音频总长算，口径待甲方确认）</span>
           </div>
           <table class="grid push-table">
             <thead><tr><th></th><th>区县</th><th>可推送</th><th>音频总长</th><th>有效发声</th><th>已推甲方</th><th>本次选中</th><th>门槛</th></tr></thead>
             <tbody>
-              <template v-for="c in pushCounties" :key="c.rid">
+              <tr v-if="!pushShown.length"><td colspan="8" class="muted">当前选项下没有可推送的区县<template v-if="pushCounties.length">，取消“只看能推送的区县”看每个区县的原因</template></td></tr>
+              <template v-for="c in pushShown" :key="c.rid">
                 <tr :class="{ muted: !c.ready.length }">
                   <td><input type="checkbox" :disabled="!c.ready.length" :checked="c.state === 'all'" :indeterminate.prop="c.state === 'some'" @change="toggleCountyPush(c.rid, ($event.target as HTMLInputElement).checked)" /></td>
-                  <td><button class="link" type="button" :disabled="!c.ready.length" @click="toggleOpenCounty(c.rid)">{{ c.name }}</button></td>
-                  <td>{{ c.ready.length }} 包 · {{ c.audio }} 条</td>
+                  <td><button class="link expander" type="button" :disabled="!c.ready.length" @click="toggleOpenCounty(c.rid)"><span class="caret" :class="{ open: openCounty.has(c.rid) }" :style="{ visibility: c.ready.length ? 'visible' : 'hidden' }">▸</span>{{ c.name }}</button></td>
+                  <td :class="{ clickable: c.ready.length }" @click="c.ready.length && toggleOpenCounty(c.rid)">
+                    <template v-if="c.ready.length">{{ c.ready.length }} 包 · {{ c.audio }} 条</template><template v-else>0</template>
+                    <div v-if="c.why" class="small muted">{{ c.ready.length ? '另有 ' : '' }}{{ c.why }}</div>
+                  </td>
                   <td>{{ fmtHours(c.durationSec) }}</td>
                   <td>{{ fmtHours(c.voiceSec) }}</td>
                   <td>{{ c.pushedSec ? fmtHours(c.pushedSec) : '—' }}</td>
@@ -915,14 +1019,69 @@ const mb = (b: number) => (b > 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${(b / 1e6)
     <div class="panel">
       <div id="client-reject" class="panel-head"><b>甲方退回（按句）</b><span v-if="rejList.length" class="small muted">已退回 {{ rejList.length }} 条 · {{ fmtHours(rejList.reduce((a, r) => a + r.durationSec, 0)) }}</span></div>
       <div class="panel-body">
-        <p class="small muted" style="margin-top: 0">甲方验收按句打回时，把甲方给的音频文件名 / audio_id（也可以是方言文本）粘贴进来，一行一个。退回后这些录音作废，<b>时长从兼职的实际时长和结算里扣除</b>（兼职“我的”页、兼职列表、结算表都有记录）；句子放进每个区县新建的任务包，发布后重新录。</p>
-        <textarea v-model="rejText" class="input mono" rows="4" placeholder="hubei_shiyan_zhuxixian_spk001_sample003.wav&#10;hubei_shiyan_zhuxixian_spk001_sample007&#10;……"></textarea>
-        <div class="row" style="margin-top: 6px"><button class="btn" :disabled="!rejText.trim() || rejBusy" @click="matchRej">{{ rejBusy ? '匹配中…' : '匹配' }}</button></div>
+        <p class="small muted" style="margin-top: 0">甲方验收按句打回时用：先把要退回的录音放进<b>退回清单</b>，填原因后退回。退回后这些录音作废，<b>时长从兼职的实际时长和结算里扣除</b>（兼职“我的”页、兼职列表、结算表都有记录）；句子放进每个区县新建的“甲方退回”任务包，发布后重新录。只能退回<b>已交付（导出过）且审核通过</b>的录音。</p>
+        <div v-if="rejCreated.length" class="banner ok small row" style="gap: 8px">
+          <span>刚退回新建了 {{ rejCreated.length }} 个返修包（未发布）：{{ rejCreated.map((p) => `${p.county} ${p.size} 句`).join('、') }}</span>
+          <button class="btn sm primary" @click="publishRework">发布这 {{ rejCreated.length }} 个返修包</button>
+          <button class="btn sm" @click="rejCreated = []">稍后再说</button>
+        </div>
+        <div class="seg-tabs">
+          <button :class="{ on: rejMode === 'paste' }" @click="rejMode = 'paste'">粘贴甲方清单匹配</button>
+          <button :class="{ on: rejMode === 'pick' }" @click="rejMode = 'pick'">按区县、任务包手动选</button>
+        </div>
+        <template v-if="rejMode === 'paste'">
+          <div class="small" style="margin-bottom: 6px">
+            把甲方给的退回清单粘贴进来，<b>一行一条</b>，每行可以是下面任意一种（可以混着贴）：
+            <ul class="paste-help">
+              <li><b>音频文件名</b>：可以带路径、带 .wav / .json，大小写都行，如 <span class="mono">ds_20261015/hubei_shiyan_zhuxixian/hubei_shiyan_zhuxixian_spk001_sample003.wav</span></li>
+              <li><b>audio_id</b>（metadata 里的编号），如 <span class="mono">hubei_shiyan_zhuxixian_spk001_sample003</span>；一行有多个编号用逗号或空格隔开也行</li>
+              <li><b>方言文本</b>（整句，和交付的文本一字不差）：只有这句话在本批次只录过一条时才能对上，对应多条会提示改用文件名</li>
+            </ul>
+            直接从甲方的 Excel 里复制一整列也可以。对不上的行会逐行说明原因。
+          </div>
+          <textarea v-model="rejText" class="input mono" rows="5" placeholder="hubei_shiyan_zhuxixian_spk001_sample003.wav&#10;hubei_shiyan_zhuxixian_spk001_sample007&#10;ds_20261015/hubei_shiyan_zhuxixian/hubei_shiyan_zhuxixian_spk002_sample011.wav&#10;（或整句方言文本）"></textarea>
+          <div class="row" style="margin-top: 6px"><button class="btn" :disabled="!rejText.trim() || rejBusy" @click="matchRej">{{ rejBusy ? '匹配中…' : '匹配，加入退回清单' }}</button></div>
+        </template>
+        <template v-else>
+          <p v-if="!pickTree" class="small muted">加载中…</p>
+          <p v-else-if="!pickTree.length" class="small muted">这个批次还没有已交付、能退回的录音。</p>
+          <template v-else>
+            <div class="row" style="gap: 8px; margin-bottom: 6px">
+              <select v-model="pickRegion" class="input" style="width: auto; margin: 0">
+                <option value="">选区县</option>
+                <option v-for="g in pickTree" :key="g.regionId" :value="g.regionId">{{ g.county }}（已交付 {{ g.count }} 条 · {{ fmtHours(g.durationSec) }}）</option>
+              </select>
+              <select v-model="pickPkg" class="input" style="width: auto; margin: 0" :disabled="!pickRegion">
+                <option value="">选任务包</option>
+                <option v-for="p in pickPackages" :key="p.packageId" :value="p.packageId">{{ p.package }} · {{ p.workerNames }}（{{ p.count }} 条 · {{ fmtHours(p.durationSec) }}）</option>
+              </select>
+              <span class="small muted">勾选要退回的句子，点“加入退回清单”；可以换区县 / 任务包继续加</span>
+            </div>
+            <div v-if="pickRows" class="rej-table">
+              <table class="grid">
+                <thead><tr>
+                  <th><input type="checkbox" :checked="pickRows.length > 0 && pickRows.every((m) => pickSel.has(m.recordingId) || inRejList(m.recordingId))" @change="pickSel = ($event.target as HTMLInputElement).checked ? new Set(pickRows.filter((m) => !inRejList(m.recordingId)).map((m) => m.recordingId)) : new Set()" /></th>
+                  <th>行号</th><th>音频编号</th><th>兼职</th><th>方言文本</th><th>时长</th>
+                </tr></thead>
+                <tbody>
+                  <tr v-for="m in pickRows" :key="m.recordingId" :class="{ muted: inRejList(m.recordingId) }">
+                    <td><input type="checkbox" :disabled="inRejList(m.recordingId)" :checked="pickSel.has(m.recordingId) || inRejList(m.recordingId)" @change="togglePick(m.recordingId)" /></td>
+                    <td class="small">{{ m.lineNo ?? '' }}</td><td class="mono small">{{ m.audioId }}</td><td class="small">{{ m.workerName }}</td>
+                    <td class="small">{{ m.text }}<span v-if="inRejList(m.recordingId)" class="tag blue" style="margin-left: 4px">已在清单</span></td><td class="small">{{ m.durationSec.toFixed(1) }} 秒</td>
+                  </tr>
+                  <tr v-if="!pickRows.length"><td colspan="6" class="muted">这个包里没有能退回的录音</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <div v-if="pickRows?.length" class="row" style="margin-top: 6px"><button class="btn" :disabled="!pickSel.size" @click="addPicked">加入退回清单（{{ pickSel.size }} 条）</button></div>
+          </template>
+        </template>
         <template v-if="rejMatch">
-          <p class="small">共 {{ rejMatch.lines }} 行，匹配到 <b>{{ rejMatch.matched.length }}</b> 条已交付的录音<template v-if="rejMatch.unmatched.length">，<span class="bad">{{ rejMatch.unmatched.length }} 行没对上</span></template>。</p>
+          <h4 class="rej-h">退回清单（{{ rejMatch.matched.length }} 条）</h4>
+          <p v-if="rejMatch.lines" class="small">粘贴的 {{ rejMatch.lines }} 行里对上了 {{ rejMatch.lines - rejMatch.unmatched.length - rejMatch.ambiguous.length }} 行<template v-if="rejMatch.unmatched.length">，<span class="bad">{{ rejMatch.unmatched.length }} 行没对上</span></template><template v-if="rejMatch.ambiguous.length">，{{ rejMatch.ambiguous.length }} 行对应多条</template>。</p>
           <div v-if="rejMatch.unmatched.length" class="banner warn small">
-            没对上的行（不是本批次已交付的录音、已经退回过，或文件名不对）：
-            <ul class="exp-list"><li v-for="(l, i) in rejMatch.unmatched" :key="i" class="mono">{{ l }}</li></ul>
+            没对上的行：
+            <table class="unmatched"><tbody><tr v-for="(u, i) in rejMatch.unmatched" :key="i"><td class="mono">{{ u.line }}</td><td>{{ u.reason }}</td></tr></tbody></table>
           </div>
           <div v-if="rejMatch.ambiguous.length" class="banner warn small">
             这些方言文本对应多条录音，请改用音频文件名：
@@ -930,12 +1089,13 @@ const mb = (b: number) => (b > 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${(b / 1e6)
           </div>
           <div v-if="rejMatch.matched.length" class="rej-table">
             <table class="grid">
-              <thead><tr><th><input type="checkbox" :checked="rejPicked.size === rejMatch.matched.length" @change="rejPicked = ($event.target as HTMLInputElement).checked ? new Set(rejMatch.matched.map((m) => m.recordingId)) : new Set()" /></th><th>音频编号</th><th>区县</th><th>任务包</th><th>兼职</th><th>方言文本</th><th>时长</th></tr></thead>
+              <thead><tr><th><input type="checkbox" :checked="rejPicked.size === rejMatch.matched.length" @change="rejPicked = ($event.target as HTMLInputElement).checked ? new Set(rejMatch.matched.map((m) => m.recordingId)) : new Set()" /></th><th>音频编号</th><th>区县</th><th>任务包</th><th>兼职</th><th>方言文本</th><th>时长</th><th></th></tr></thead>
               <tbody>
                 <tr v-for="m in rejMatch.matched" :key="m.recordingId">
                   <td><input type="checkbox" :checked="rejPicked.has(m.recordingId)" @change="toggleRej(m.recordingId)" /></td>
                   <td class="mono small">{{ m.audioId }}</td><td class="small">{{ m.county }}</td><td class="small">{{ m.package }}</td>
                   <td class="small">{{ m.workerName }}</td><td class="small">{{ m.text }}</td><td class="small">{{ m.durationSec.toFixed(1) }} 秒</td>
+                  <td><button class="btn sm" title="从清单里移除" @click="removeRej(m.recordingId)">移除</button></td>
                 </tr>
               </tbody>
             </table>
@@ -954,7 +1114,7 @@ const mb = (b: number) => (b > 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${(b / 1e6)
                 <tr v-for="r in rejList" :key="r.id">
                   <td class="small">{{ fmtTime(r.createdAt) }}</td><td class="mono small">{{ r.audioId }}</td><td class="small">{{ r.county }}</td>
                   <td class="small">{{ r.workerName }}</td><td class="small">{{ r.text }}</td><td class="small">{{ r.durationSec.toFixed(1) }} 秒</td><td class="small">{{ r.reason }}</td>
-                  <td class="small"><template v-if="r.toPackageId">{{ r.toName || `第 ${r.toSeq} 包` }} <span v-if="r.toStatus" :class="PACKAGE_STATUS[r.toStatus]?.tone">{{ PACKAGE_STATUS[r.toStatus]?.label }}</span></template><span v-else class="muted">已删除</span></td>
+                  <td class="small"><template v-if="r.toPackageId"><button class="link" type="button" title="打开这个任务包" @click="drawerId = r.toPackageId">{{ r.toName || `第 ${r.toSeq} 包` }}</button> <span v-if="r.toStatus" :class="PACKAGE_STATUS[r.toStatus]?.tone">{{ PACKAGE_STATUS[r.toStatus]?.label }}</span></template><span v-else class="muted">已删除</span></td>
                   <td class="small">{{ r.createdBy }}</td>
                 </tr>
               </tbody>
@@ -1019,11 +1179,24 @@ tr:hover .icon-btn { opacity: 1; }
 .push-table td, .push-table th { padding: 5px 8px; font-size: 13px; }
 .push-table tr.muted td { color: var(--muted); }
 .push-pkgs td { background: #fafbfc; }
+.expander { display: inline-flex; align-items: center; gap: 4px; }
+.caret { display: inline-block; width: 12px; color: var(--muted); transition: transform .15s; }
+.caret.open { transform: rotate(90deg); }
+.push-table td.clickable { cursor: pointer; }
 .push-chip { display: inline-flex; align-items: center; gap: 4px; margin: 2px 6px 2px 0; padding: 2px 8px; border: 1px solid var(--line); border-radius: 12px; font-size: 12px; cursor: pointer; }
 .push-chip.on { border-color: var(--accent); background: var(--accent-weak); }
 .exp-adv { margin: 4px 0 10px; }
 .rej-table { max-height: 360px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; }
 .rej-table td, .rej-table th { padding: 5px 8px; }
+.rej-table tr.muted td { color: var(--muted); }
+.seg-tabs { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; margin-bottom: 8px; }
+.seg-tabs button { border: 0; background: #fff; padding: 5px 12px; font-size: 13px; color: var(--muted); }
+.seg-tabs button + button { border-left: 1px solid var(--line); }
+.seg-tabs button.on { background: var(--accent-weak); color: var(--accent); font-weight: 600; }
+.paste-help { margin: 4px 0 4px 18px; padding: 0; color: var(--muted); }
+.paste-help li { margin: 2px 0; }
+.rej-h { margin: 12px 0 4px; font-size: 14px; }
+.unmatched td { padding: 2px 12px 2px 0; vertical-align: top; }
 .exp-adv summary { cursor: pointer; color: var(--muted); font-size: 13px; }
 .exp-adv[open] summary { margin-bottom: 6px; }
 .exp-list { margin: 4px 0 4px 18px; padding: 0; max-height: 220px; overflow-y: auto; }

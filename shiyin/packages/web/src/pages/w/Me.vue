@@ -21,6 +21,8 @@ const editing = ref(false);
 const msg = ref('');
 const loadError = ref('');
 const loading = ref(false);
+/** 甲方退回默认只列最近 5 句 */
+const rejAll = ref(false);
 
 async function load() {
   loadError.value = '';
@@ -79,10 +81,11 @@ async function out() {
       <div v-if="me.clientRejected?.length" class="card">
         <b>甲方退回 {{ me.clientRejected.length }} 句</b>
         <div class="muted small" style="margin: 4px 0 8px">甲方验收没通过的句子，录音已作废，共 {{ fmtHours(me.clientRejected.reduce((a, r) => a + r.durationSec, 0)) }} 已从实际时长里扣除。</div>
-        <div v-for="(r, i) in me.clientRejected" :key="i" class="rej">
+        <div v-for="(r, i) in (rejAll ? me.clientRejected : me.clientRejected.slice(0, 5))" :key="i" class="rej">
           <div>{{ r.text }}</div>
           <div class="muted small">{{ fmtDateTime(r.createdAt) }} · {{ r.durationSec.toFixed(1) }} 秒 · {{ r.reason }}</div>
         </div>
+        <button v-if="me.clientRejected.length > 5" class="btn sm block" style="margin-top: 8px" @click="rejAll = !rejAll">{{ rejAll ? '收起' : `展开全部 ${me.clientRejected.length} 句` }}</button>
       </div>
       <div class="card">
         <div class="row between">

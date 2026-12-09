@@ -13,7 +13,7 @@ import { expandUploads, PackageError, parseAliPackage, splitPackages, type Packa
 import { dropData, stageData, takeData } from '../import/staging';
 import { buildZip } from '../export/build';
 import { normalizeBatchOptions, planBatchExport, summarizeBatchPlan, validateDelivery } from '../export/batchAudio';
-import { clientReject, listClientRejections, matchClientReject, RejectError } from '../clientReject';
+import { clientReject, deliveredForPick, listClientRejections, matchClientReject, RejectError } from '../clientReject';
 import { internalDetailWorkbook } from '../export/internalDetail';
 import path from 'node:path';
 import { expireOverdue, LifeError, reopenPackage, reviewApprove, reviewReturn, reviewVoid } from '../packageLife';
@@ -569,11 +569,13 @@ export function batchesRouter(ctx: AppCtx) {
            from sy_sentences s join sy_recordings c on c.id = s.recording_id and c.status in ('pending_review', 'approved')
           where s.batch_id = $1),
        j as (
-         select k.id, k.region_id, k.seq, rc.package_id, rc.duration_sec, rc.voice_sec, rc.forced, rc.exported_at, rc.pushed,
+         select k.id, k.region_id, k.seq, k.status, rc.package_id, rc.duration_sec, rc.voice_sec, rc.forced, rc.exported_at, rc.pushed,
                 ((not $2 or k.status = 'approved') and (not $3 or rc.exported_at is null) and ($4 or not rc.forced)) as ok
            from sy_packages k left join rc on rc.package_id = k.id
           where k.batch_id = $1)
-       select id, region_id as "regionId",
+       select id, region_id as "regionId", status,
+              count(package_id) as "allAudio", coalesce(sum(duration_sec), 0) as "allSec",
+              count(package_id) filter (where exported_at is not null) as "exportedAudio",
               count(package_id) filter (where ok) as audio,
               coalesce(sum(duration_sec) filter (where ok), 0) as "durationSec",
               coalesce(sum(voice_sec) filter (where ok), 0) as "voiceSec",
@@ -582,7 +584,7 @@ export function batchesRouter(ctx: AppCtx) {
               coalesce(sum(duration_sec) filter (where pushed), 0) as "pushedSec",
               coalesce(sum(voice_sec) filter (where pushed), 0) as "pushedVoiceSec"
          from j
-        group by id, region_id, seq
+        group by id, region_id, seq, status
         order by region_id, seq`,
       [id, flag(q.reviewedOnly, true), flag(q.onlyNew, true), flag(q.includeForced, true)],
     )).rows;
@@ -603,6 +605,11 @@ export function batchesRouter(ctx: AppCtx) {
       if (err instanceof RejectError) return res.status(err.status).json({ error: err.message });
       throw err;
     }
+  });
+  /** 手动选择要退回的录音：不传 packageId 返回区县 → 任务包汇总，传了返回这个包里已交付的录音 */
+  r.get('/:id/client-reject/delivered', async (req, res) => {
+    const pid = Number(req.query.packageId);
+    res.json(await deliveredForPick(ctx.db, Number(req.params.id), Number.isInteger(pid) && pid > 0 ? pid : undefined));
   });
   r.get('/:id/client-rejections', async (req, res) => {
     res.json(await listClientRejections(ctx.db, { batchId: Number(req.params.id) }));

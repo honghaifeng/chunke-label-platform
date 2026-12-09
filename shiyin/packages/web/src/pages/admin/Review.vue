@@ -135,6 +135,13 @@ function approvePicked(force = false, lowMsg = '') {
     },
   });
 }
+/** 别人（不是我）正在审：名字，用于把“审核”按钮变灰成“也去审” */
+const othersReviewing = (p: { reviewing?: Array<{ name: string; mine: boolean }> }) => (p.reviewing ?? []).filter((v) => !v.mine).map((v) => v.name).join('、');
+/** 打开了多久：x 分钟 / x 小时 */
+function sinceText(t: string) {
+  const m = Math.max(1, Math.round((now.value - new Date(t).getTime()) / 60000));
+  return m < 60 ? `${m} 分钟` : `${(m / 60).toFixed(1)} 小时`;
+}
 </script>
 
 <template>
@@ -167,7 +174,7 @@ function approvePicked(force = false, lowMsg = '') {
             <tr v-for="p in items" :key="p.id" class="clickable" @click="openPkg(p.id)">
               <td v-if="tab === 'submitted'" @click.stop><input type="checkbox" :checked="picked.has(p.id)" @change="pick(p.id)" /></td>
               <td class="small">{{ p.batchName }}</td>
-              <td>{{ p.city || p.province }} · <b>{{ p.county }}</b> · {{ pkgName(p) }}<span v-if="p.returnedCount" class="tag warn" style="margin-left: 6px">退回过 {{ p.returnedCount }} 次</span><span v-for="v in p.reviewing" :key="v.name" class="tag" :class="v.mine ? 'blue' : 'bad'" style="margin-left: 6px" :title="`${fmtDateTime(v.since)} 打开`">{{ v.mine ? '我' : v.name }} 审核中</span></td>
+              <td>{{ p.city || p.province }} · <b>{{ p.county }}</b> · {{ pkgName(p) }}<span v-if="p.returnedCount" class="tag warn" style="margin-left: 6px">退回过 {{ p.returnedCount }} 次</span><span v-for="v in p.reviewing" :key="v.name" class="tag" :class="v.mine ? 'blue' : 'warn'" style="margin-left: 6px" :title="`${fmtDateTime(v.since)} 打开`">{{ v.mine ? '我' : v.name }} 审核中 · {{ sinceText(v.since) }}</span></td>
               <td>{{ p.workerName }}<div v-if="p.orgName" class="small muted">{{ p.orgName }}</div></td>
               <td>{{ p.recorded }}/{{ p.size }}</td>
               <td>{{ p.refSec ? fmtHours(p.refSec) : '—' }}</td>
@@ -184,7 +191,8 @@ function approvePicked(force = false, lowMsg = '') {
                   v-if="tab === 'claimed' && isReturning(p)" class="btn sm" :disabled="askBusy || p.newSinceReturn > 0"
                   :title="p.newSinceReturn ? `兼职打回后已重录 ${p.newSinceReturn} 条，不能撤销` : '审核点错了：恢复到打回前的状态'" @click.stop="undoRow(p)"
                 >撤销打回</button>
-                <button class="btn sm" :class="{ primary: tab === 'submitted' }" @click.stop="openPkg(p.id)">{{ tab === 'submitted' ? '审核' : '查看' }}</button>
+                <button v-if="tab === 'submitted' && othersReviewing(p)" class="btn sm" :title="`${othersReviewing(p)} 正在审这个包，确认分工后再进去`" @click.stop="openPkg(p.id)">也去审</button>
+                <button v-else class="btn sm" :class="{ primary: tab === 'submitted' }" @click.stop="openPkg(p.id)">{{ tab === 'submitted' ? '审核' : '查看' }}</button>
               </td>
             </tr>
             <tr v-if="list && !items.length"><td colspan="9" class="empty">{{ tab === 'submitted' ? '没有待审核的任务包' : '没有记录' }}</td></tr>
