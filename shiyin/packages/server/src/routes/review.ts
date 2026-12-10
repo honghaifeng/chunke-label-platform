@@ -196,6 +196,44 @@ export function reviewRouter(ctx: AppCtx) {
   });
 
   // 审核通过时同一事务里推到标注平台（与管理员审核一致）
+  /**
+   * 审核进度（需重录标记、问题标签、退回备注、听过的句子、看到哪一句）：页面自动保存，退出再进来接着审。
+   * 只在同一次提交、且之后没有审核结论时有效：兼职重新提交、通过、打回之后都不再带出来。
+   */
+  r.get('/packages/:pid/draft', async (req, res) => {
+    const d = (await ctx.db.query<{ data: unknown; byName: string | null; updatedAt: string }>(
+      `select d.data, u.display_name as "byName", d.updated_at as "updatedAt"
+         from sy_review_drafts d join sy_packages p on p.id = d.package_id left join sy_users u on u.id = d.updated_by
+        where d.package_id = $1 and p.status in ('submitted', 'approved')
+          and (d.submitted_at = p.submitted_at or (d.submitted_at is null and p.submitted_at is null))
+          and (p.reviewed_at is null or p.reviewed_at < d.updated_at)`, [Number(req.params.pid)],
+    )).rows[0];
+    if (!d) return res.json(null);
+    res.json({ ...d, data: typeof d.data === 'string' ? JSON.parse(d.data) : d.data });
+  });
+  r.post('/packages/:pid/draft', async (req, res) => {
+    const b = req.body ?? {};
+    const ints = (v: unknown) => (Array.isArray(v) ? [...new Set(v.map(Number).filter((n) => Number.isInteger(n) && n > 0))].slice(0, 2000) : []);
+    const marked = ints(b.marked);
+    const tagsIn = (b.tags && typeof b.tags === 'object' ? b.tags : {}) as Record<string, unknown>;
+    const tags = Object.fromEntries(marked.map((id) => {
+      const t = tagsIn[id];
+      return [id, (Array.isArray(t) ? t : []).filter((x): x is string => typeof x === 'string').map((x) => x.slice(0, 30)).slice(0, 20)];
+    }));
+    const data = {
+      marked, tags, note: typeof b.note === 'string' ? b.note.slice(0, 1000) : '', listened: ints(b.listened),
+      curId: Number.isInteger(b.curId) ? b.curId : null,
+    };
+    const r2 = await ctx.db.query(
+      `insert into sy_review_drafts(package_id, submitted_at, data, updated_by, updated_at)
+       select id, submitted_at, $2, $3, now() from sy_packages where id = $1
+       on conflict (package_id) do update set submitted_at = excluded.submitted_at, data = excluded.data, updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
+      [Number(req.params.pid), JSON.stringify(data), req.user!.id],
+    );
+    if (!r2.rowCount) return res.status(404).json({ error: '任务包不存在' });
+    res.json({ ok: true });
+  });
+
   r.post('/packages/approve', life((req) => reviewApprove(ctx.db, req.user!.id, req.body?.ids, labelFilesDir(ctx), req.body?.force === true)));
   r.post('/packages/:pid/return', life((req) => reviewReturn(ctx.db, req.user!.id, ctx.config.packageHours, Number(req.params.pid), req.body)));
   r.post('/packages/:pid/void', life((req) => reviewVoid(ctx.db, req.user!.id, Number(req.params.pid))));

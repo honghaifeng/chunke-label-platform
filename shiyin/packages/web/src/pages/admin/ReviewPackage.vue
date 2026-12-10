@@ -91,10 +91,14 @@ async function load(keepState = false) {
     window.dispatchEvent(new Event('sy:review-changed'));
     for (const it of d.items) if (!keepState || drafts[it.id] === undefined) drafts[it.id] = it.transcript ?? it.rawTranscript;
     if (!keepState) {
+      draftReady = false;
+      clearTimeout(draftTimer);
       marked.value = new Set();
       for (const k of Object.keys(tags)) delete tags[Number(k)];
       note.value = '';
+      listened.value = new Set();
       cur.value = 0;
+      await loadDraft();
     }
   } catch (err) {
     error.value = errMsg(err);
@@ -211,6 +215,7 @@ function setAudio(id: number, el: unknown) {
 watch(speed, (v) => { for (const a of Object.values(audios)) a.playbackRate = v; });
 function onPlay(id: number, idx: number) {
   cur.value = idx;
+  if (!listened.value.has(id)) listened.value = new Set(listened.value).add(id);
   for (const [k, a] of Object.entries(audios)) if (Number(k) !== id && !a.paused) a.pause();
   // 换了音源后 playbackRate 会被重置，播放时再设一次
   if (audios[id]) audios[id].playbackRate = speed.value;
@@ -225,12 +230,12 @@ function togglePlay() {
 
 // ---------- 键盘 ----------
 const cards: Record<number, HTMLElement> = {};
-function go(idx: number) {
+function go(idx: number, smooth = true) {
   if (!visible.value.length) return;
   cur.value = Math.max(0, Math.min(visible.value.length - 1, idx));
   const el = cards[visible.value[cur.value].id];
   if (el) {
-    el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    el.scrollIntoView({ block: 'center', behavior: smooth ? 'smooth' : 'auto' });
     el.focus({ preventScroll: true });
   }
 }
@@ -252,6 +257,74 @@ function onKey(e: KeyboardEvent) {
 }
 onMounted(() => window.addEventListener('keydown', onKey));
 onUnmounted(() => window.removeEventListener('keydown', onKey));
+
+// ---------- 审核进度：自动存到服务器，退出再进来接着审 ----------
+type Draft = { marked: number[]; tags: Record<string, string[]>; note: string; listened: number[]; curId: number | null };
+/** 播放过的句子（卡片上标“已听”） */
+const listened = ref(new Set<number>());
+/** 打开时取回了上次的进度：顶部提示一次 */
+const restored = ref<{ marked: number; listened: number; by: string | null; at: string } | null>(null);
+/** 取回进度之前不保存，免得空白把进度覆盖掉 */
+let draftReady = false;
+let draftTimer: ReturnType<typeof setTimeout> | undefined;
+let draftDirty = false;
+const draftBody = (): Draft => ({
+  marked: [...marked.value],
+  tags: Object.fromEntries([...marked.value].map((id) => [id, tags[id] ?? []])),
+  note: note.value,
+  listened: [...listened.value],
+  curId: visible.value[cur.value]?.id ?? null,
+});
+async function loadDraft() {
+  restored.value = null;
+  try {
+    const d = await get<{ data: Draft; byName: string | null; updatedAt: string } | null>(`/api/review/packages/${pid.value}/draft`);
+    if (d) {
+      const ids = new Set(items.value.map((i) => i.id));
+      marked.value = new Set(d.data.marked.filter((id) => ids.has(id)));
+      for (const id of marked.value) tags[id] = d.data.tags[id] ?? [];
+      note.value = d.data.note ?? '';
+      listened.value = new Set(d.data.listened.filter((id) => ids.has(id)));
+      if (marked.value.size || listened.value.size || note.value) {
+        restored.value = { marked: marked.value.size, listened: listened.value.size, by: d.byName, at: d.updatedAt };
+        const idx = d.data.curId == null ? -1 : visible.value.findIndex((i) => i.id === d.data.curId);
+        if (idx >= 0) {
+          // 等卡片都画出来再直接跳过去（平滑滚动会被后续排版打断）
+          await nextTick();
+          requestAnimationFrame(() => go(idx, false));
+        }
+      }
+    }
+  } catch {
+    // 取不到进度不影响审核
+  }
+  await nextTick();
+  draftReady = true;
+}
+function saveDraftSoon() {
+  if (!draftReady || !reviewable.value) return;
+  draftDirty = true;
+  clearTimeout(draftTimer);
+  draftTimer = setTimeout(() => saveDraft(pid.value), 800);
+}
+/** keepalive：关页面、换包时请求也能发出去 */
+function saveDraft(id: number) {
+  clearTimeout(draftTimer);
+  if (!draftDirty) return;
+  draftDirty = false;
+  void fetch(`/api/review/packages/${id}/draft`, {
+    method: 'POST', keepalive: true, headers: { 'content-type': 'application/json', 'x-shiyin': '1' }, body: JSON.stringify(draftBody()),
+  }).catch(() => {});
+}
+watch([marked, note, listened, cur], saveDraftSoon);
+watch(tags, saveDraftSoon, { deep: true });
+function clearDraft() {
+  marked.value = new Set();
+  for (const k of Object.keys(tags)) delete tags[Number(k)];
+  note.value = '';
+  listened.value = new Set();
+  restored.value = null;
+}
 
 // ---------- 勾选需重录 ----------
 function toggleMark(it: Item) {
@@ -457,18 +530,25 @@ function leave(id: number) {
 const hbTimer = window.setInterval(heartbeat, 20_000);
 onMounted(() => void heartbeat());
 watch(pid, (now, before) => {
-  if (before) leave(before);
+  if (before) {
+    saveDraft(before);
+    leave(before);
+  }
   othersReviewing.value = [];
   void heartbeat();
 });
 const onVisible = () => void heartbeat();
-const onPageHide = () => leave(pid.value);
+const onPageHide = () => {
+  saveDraft(pid.value);
+  leave(pid.value);
+};
 document.addEventListener('visibilitychange', onVisible);
 window.addEventListener('pagehide', onPageHide);
 onUnmounted(() => {
   window.clearInterval(hbTimer);
   document.removeEventListener('visibilitychange', onVisible);
   window.removeEventListener('pagehide', onPageHide);
+  saveDraft(pid.value);
   leave(pid.value);
 });
 </script>
@@ -512,6 +592,10 @@ onUnmounted(() => {
     <p v-if="pkg?.status === 'submitted' && pkg.returnedCount && pkg.reviewerId && pkg.reviewerId !== auth.user?.id" class="banner warn">这个包上次由 <b>{{ pkg.reviewerName }}</b> 打回（{{ fmtDateTime(pkg.reviewedAt) }}），兼职重录后交回。建议由 {{ pkg.reviewerName }} 复审，避免标准不一致；确认分工后再审。</p>
     <p v-if="othersReviewing.length && pkg?.status === 'submitted'" class="banner warn">{{ othersReviewing.map((o) => o.name).join('、') }} 也在审核这个包（{{ fmtDateTime(othersReviewing[0].since) }} 打开），请确认分工，避免重复审核。</p>
     <p v-if="error" class="banner bad">{{ error }}</p>
+    <div v-if="restored" class="banner ok row between">
+      <span>已接着上次的进度：{{ restored.marked }} 句标了需重录、听过 {{ restored.listened }} 句<template v-if="restored.by">（{{ restored.by }} {{ fmtDateTime(restored.at) }} 保存）</template>。审核进度会自动保存，退出再进来不会丢。</span>
+      <span class="row"><button class="btn sm" @click="clearDraft">清空重来</button><button class="btn sm" @click="restored = null">知道了</button></span>
+    </div>
 
     <div class="body">
       <section class="cards">
@@ -524,6 +608,7 @@ onUnmounted(() => {
             <button class="btn sm" :class="{ primary: !onlyRedo }" @click="setOnlyRedo(false)">全部 {{ items.length }} 句</button>
           </template>
           <span class="grow" />
+          <span v-if="reviewable" class="small muted" title="审核进度（需重录标记、问题标签、备注、听过的句子）自动保存，退出再进来接着审">已听 {{ listened.size }} 句 · 进度自动保存</span>
           <span class="keys">J / K 上下句 · 空格 播放/暂停 · Ctrl+Enter 保存文本</span>
         </div>
 
@@ -533,6 +618,7 @@ onUnmounted(() => {
         >
           <div class="s-head">
             <b class="seq">#{{ it.seq }}</b>
+            <span v-if="listened.has(it.id)" class="tag" title="这句播放过">已听</span>
             <span v-if="!it.recordingId" class="tag">未录</span>
             <span v-if="it.redone" class="tag bad" title="最近一次退回之后重新录的">退回后重录</span>
             <span v-if="it.rejectedTimes" class="tag warn" :title="it.lastRejectTags.length ? `上次退回原因：${it.lastRejectTags.join('、')}` : ''">退回过 {{ it.rejectedTimes }} 次<template v-if="it.lastRejectTags.length">：{{ it.lastRejectTags.join('、') }}</template></span>

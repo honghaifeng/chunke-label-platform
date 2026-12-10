@@ -451,6 +451,19 @@ create table if not exists sy_worker_changes (
 create index if not exists sy_worker_changes_user on sy_worker_changes(user_id, created_at);
 `,
   },
+  {
+    id: 'sy_011_review_drafts',
+    sql: `
+-- 审核进度：需重录标记、问题标签、退回备注、听过的句子、看到哪一句。每个包一份，兼职重新提交后（submitted_at 变了）作废
+create table if not exists sy_review_drafts (
+  package_id integer primary key references sy_packages(id) on delete cascade,
+  submitted_at text,
+  data text not null,
+  updated_by integer references users(id),
+  updated_at text not null default ${NOW}
+);
+`,
+  },
 ];
 
 export async function migrate(db: Db): Promise<string[]> {

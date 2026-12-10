@@ -325,3 +325,25 @@ describe('录音回放权限', () => {
     expect((await wR.get('/api/review/packages')).status).toBe(403);
   });
 });
+
+describe('审核进度自动保存', () => {
+  it('存进度后换人打开也能接着审；普通兼职不能存；通过后不再带出', async () => {
+    const b = await importBatch('进度批次', '竹溪县', 4, '进度', 4);
+    const pkg = b.pkgs[0];
+    await claimRecordSubmit(wA, pkg);
+    const ids = ((await qc.get(`/api/review/packages/${pkg}`)).body.items as Array<{ id: number }>).map((i) => i.id);
+    expect((await qc.get(`/api/review/packages/${pkg}/draft`)).body).toBeNull();
+    const body = { marked: [ids[1], 999999], tags: { [ids[1]]: ['杂音', 1] }, note: '第二句有杂音', listened: [ids[0], ids[1]], curId: ids[2] };
+    expect((await qc.post(`/api/review/packages/${pkg}/draft`, body)).status).toBe(200);
+    expect((await wN.post(`/api/review/packages/${pkg}/draft`, body)).status).toBe(403);
+    expect((await qc.post('/api/review/packages/999999/draft', body)).status).toBe(404);
+    const d = (await admin.get(`/api/review/packages/${pkg}/draft`)).body;
+    expect(d.byName).toBe('审核员一');
+    expect(d.data).toMatchObject({ marked: [ids[1], 999999], tags: { [ids[1]]: ['杂音'] }, note: '第二句有杂音', listened: [ids[0], ids[1]], curId: ids[2] });
+    expect((await qc.post('/api/review/packages/approve', { ids: [pkg], force: true })).status).toBe(200);
+    expect((await qc.get(`/api/review/packages/${pkg}/draft`)).body).toBeNull();
+    // 已通过的包上重新标记（准备打回）：进度照样保存
+    expect((await qc.post(`/api/review/packages/${pkg}/draft`, { ...body, marked: [ids[0]] })).status).toBe(200);
+    expect((await qc.get(`/api/review/packages/${pkg}/draft`)).body.data.marked).toEqual([ids[0]]);
+  });
+});
