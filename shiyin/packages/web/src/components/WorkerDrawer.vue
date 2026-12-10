@@ -43,7 +43,7 @@ const home = computed(() => {
   return w.homeCounty ? `${w.homeProvince}${w.homeCity && w.homeCity !== w.homeProvince ? w.homeCity : ''}${w.homeCounty}` : '—';
 });
 const pkgStatus = (p: Row) => (p.status === 'open' && !p.published ? UNPUBLISHED : PACKAGE_STATUS[p.status] ?? { label: p.status, tone: 'st' });
-const KIND: Record<string, string> = { join: '注册', org: '调组织', active: '账号', info: '改信息', home: '改家乡', review: '审核权限' };
+const KIND: Record<string, string> = { join: '注册', org: '调组织', active: '账号', info: '改信息', home: '改家乡', review: '审核员' };
 const daysDesc = computed(() => [...(detail.value?.days ?? [])].reverse());
 </script>
 

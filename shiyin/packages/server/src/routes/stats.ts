@@ -15,7 +15,7 @@ import { Router } from 'express';
 import ExcelJS from 'exceljs';
 import type { AppCtx } from '../app';
 import { platformNow, type Queryable } from '../db';
-import { requireUser } from '../auth/session';
+import { requireReviewer } from '../auth/session';
 import { intParams } from '../params';
 import { presenceOf } from '../reviewPresence';
 
@@ -454,8 +454,8 @@ async function workerDetail(db: Queryable, f: StatsFilter, userId: number) {
 
 export function statsRouter(ctx: AppCtx) {
   const r = Router();
-  // 管理员和质检员（qc）都能看；开了审核权限的兼职不行
-  r.use(requireUser('admin', 'qc'));
+  // 管理员和审核员（qc 账号，或开了审核权限的兼职）都能看
+  r.use(requireReviewer());
   intParams(r, 'id');
   const F = (req: { query: unknown }) => parseStatsFilter(req.query as Record<string, unknown>);
 

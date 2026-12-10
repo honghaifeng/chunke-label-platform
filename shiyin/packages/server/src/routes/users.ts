@@ -22,11 +22,13 @@ export interface UserRow {
   mustChangePassword: boolean;
   createdAt: string;
   regionIds: number[];
+  /** 兼职开了审核权限（= 审核员），后台账号里也列出来 */
+  canReview: boolean;
 }
 
 export async function listUsers(db: Queryable): Promise<UserRow[]> {
-  const r = await db.query<{ id: number; username: string; display_name: string; role: Role; active: boolean; must_change_password: boolean; created_at: Date; region_ids: number[] | null }>(
-    `select u.id, u.username, u.display_name, u.role, u.active, u.must_change_password, u.created_at,
+  const r = await db.query<{ id: number; username: string; display_name: string; role: Role; active: boolean; must_change_password: boolean; created_at: Date; region_ids: number[] | null; can_review: boolean }>(
+    `select u.id, u.username, u.display_name, u.role, u.active, u.must_change_password, u.created_at, u.can_review,
             json_group_array(rr.region_id order by rr.region_id) filter (where rr.region_id is not null) as region_ids
        from sy_users u left join sy_recorder_regions rr on rr.user_id = u.id
       group by u.id order by u.id`,
@@ -34,6 +36,7 @@ export async function listUsers(db: Queryable): Promise<UserRow[]> {
   return r.rows.map((u) => ({
     id: u.id, username: u.username, displayName: u.display_name, role: u.role, active: u.active,
     mustChangePassword: u.must_change_password, createdAt: new Date(u.created_at).toISOString(), regionIds: u.region_ids ?? [],
+    canReview: u.role !== 'recorder' || !!u.can_review,
   }));
 }
 

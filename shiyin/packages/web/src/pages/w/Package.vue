@@ -136,7 +136,7 @@ async function submitTake(forced: boolean) {
   const r = take.result.value;
   const it = item.value;
   if (!r || !it || saving.value || locked.value) return;
-  if (forced && !confirm('这条没通过机检。强制提交会被标记出来，质检时可能被判无效。\n\n确定强制提交吗？（建议先重录）')) return;
+  if (forced && !confirm('这条没通过机检。强制提交会被标记出来，审核时可能被判无效。\n\n确定强制提交吗？（建议先重录）')) return;
   const uid = auth.user?.id;
   saveError.value = '';
   saving.value = true;

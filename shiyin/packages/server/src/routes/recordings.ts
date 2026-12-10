@@ -15,7 +15,7 @@ import { analyze, decodeWav, DEFAULT_QC_CONFIG, hasTextErrors, lintTranscript, N
 import type { AppCtx } from '../app';
 import { regionForUser } from '../access';
 import { audit } from '../audit';
-import { requireUser } from '../auth/session';
+import { requireReviewer, requireUser } from '../auth/session';
 import { CURRENT } from './batches';
 import { isUniqueViolation } from '../db';
 import { isIntId } from '../params';
@@ -204,10 +204,10 @@ export function recordingsRouter(ctx: AppCtx) {
   });
 
   /**
-   * 语音明细（管理员、质检员）：按批次、区县、任务包、兼职、组织、状态、日期等筛选，服务端分页。
+   * 语音明细（管理员、审核员，含开了审核权限的兼职）：按批次、区县、任务包、兼职、组织、状态、日期等筛选，服务端分页。
    * status：current = 有效（机检通过 + 强制提交，含待审核和已通过）；all = 全部；其余为具体状态。
    */
-  r.get('/', requireUser('admin', 'qc'), async (req, res) => {
+  r.get('/', requireReviewer(), async (req, res) => {
     const qs = req.query as Record<string, string | undefined>;
     const int = (v: string | undefined) => (v && /^[0-9]+$/.test(v) ? Number(v) : null);
     const page = Math.max(1, int(qs.page) ?? 1);
@@ -263,7 +263,7 @@ export function recordingsRouter(ctx: AppCtx) {
   });
 
   /** 筛选项：批次、组织、区县（选了批次时只列这个批次的区县）、任务包 */
-  r.get('/filters', requireUser('admin', 'qc'), async (req, res) => {
+  r.get('/filters', requireReviewer(), async (req, res) => {
     const batchId = req.query.batchId && /^[0-9]+$/.test(String(req.query.batchId)) ? Number(req.query.batchId) : null;
     const regionId = req.query.regionId && /^[0-9]+$/.test(String(req.query.regionId)) ? Number(req.query.regionId) : null;
     const [batches, orgs, regions, packages] = await Promise.all([

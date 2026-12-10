@@ -34,7 +34,7 @@ const router = createRouter({
     {
       path: '/admin',
       component: () => import('./pages/admin/Layout.vue'),
-      // 有审核权限的兼职也能进后台，但只能看审核和正字表（子路由 reviewer: true）
+      // 审核员（含开了审核权限的兼职）也能进后台：审核、正字表、语音明细、数据大屏（子路由 reviewer: true）
       meta: { roles: ['admin', 'qc'], reviewer: true },
       children: [
         { path: '', redirect: () => (auth.user?.role === 'admin' ? '/admin/batches' : '/admin/review') },
@@ -44,9 +44,9 @@ const router = createRouter({
         { path: 'review', component: () => import('./pages/admin/Review.vue'), meta: { title: '任务包审核', roles: ['admin', 'qc'], reviewer: true } },
         { path: 'review/:pid', component: () => import('./pages/admin/ReviewPackage.vue'), meta: { title: '审核任务包', roles: ['admin', 'qc'], reviewer: true } },
         { path: 'orthography', component: () => import('./pages/admin/Orthography.vue'), meta: { title: '正字表', roles: ['admin', 'qc'], reviewer: true } },
-        { path: 'recordings', component: () => import('./pages/admin/Recordings.vue'), meta: { title: '语音明细', roles: ['admin', 'qc'] } },
+        { path: 'recordings', component: () => import('./pages/admin/Recordings.vue'), meta: { title: '语音明细', roles: ['admin', 'qc'], reviewer: true } },
         { path: 'exports', component: () => import('./pages/admin/Exports.vue'), meta: { title: '导出记录', roles: ['admin'] } },
-        { path: 'stats', component: () => import('./pages/admin/Stats.vue'), meta: { title: '数据大屏', roles: ['admin', 'qc'] } },
+        { path: 'stats', component: () => import('./pages/admin/Stats.vue'), meta: { title: '数据大屏', roles: ['admin', 'qc'], reviewer: true } },
         { path: 'workers', component: () => import('./pages/admin/Workers.vue'), meta: { title: '兼职人员', roles: ['admin'] } },
         { path: 'orgs', component: () => import('./pages/admin/Orgs.vue'), meta: { title: '组织与邀请', roles: ['admin'] } },
         { path: 'users', component: () => import('./pages/admin/Users.vue'), meta: { title: '后台账号', roles: ['admin'] } },

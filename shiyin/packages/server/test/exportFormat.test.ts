@@ -578,14 +578,25 @@ describe('数据大屏', () => {
     const x = await admin.get(`/api/stats/overview.xlsx?batchId=${sampleBatch}`);
     expect(x.status).toBe(200);
     expect((await s.client().get('/api/stats/overview')).status).toBe(401);
-    // 质检员（qc）能看大屏；开了审核权限的兼职不能
-    for (const [role, want] of [['qc', 200], ['recorder', 403]] as const) {
-      const u = await admin.post('/api/users', { username: `stats_${role}`, displayName: role, role });
-      if (role === 'recorder') await s.db.query('update sy_user_profiles set can_review = 1 where id = $1', [u.body.id]);
+    // 审核员（qc 账号、开了审核权限的兼职）能看大屏和语音明细；普通兼职不能
+    const setReview = async (id: number, on: boolean) => { await s.db.query('update sy_user_profiles set can_review = $2 where id = $1', [id, on ? 1 : 0]); };
+    const ids: Record<string, number> = {};
+    for (const [name, role, review, want] of [['stats_qc', 'qc', false, 200], ['stats_rv', 'recorder', true, 200], ['stats_rec', 'recorder', false, 403]] as const) {
+      const u = await admin.post('/api/users', { username: name, displayName: name, role });
+      ids[name] = u.body.id;
+      if (review) await setReview(u.body.id, true);
       const cl = s.client();
-      await cl.login(`stats_${role}`, u.body.tempPassword, 'Passw0rd123');
+      await cl.login(name, u.body.tempPassword, 'Passw0rd123');
       expect((await cl.get('/api/stats/overview')).status).toBe(want);
+      expect((await cl.get('/api/recordings')).status).toBe(want);
     }
+    // 后台账号：兼职审核员带 canReview；取消审核员后变回普通兼职
+    const listed = (await admin.get('/api/users')).body as Array<{ id: number; canReview: boolean }>;
+    expect(listed.find((u) => u.id === ids.stats_rv)?.canReview).toBe(true);
+    expect(listed.find((u) => u.id === ids.stats_rec)?.canReview).toBe(false);
+    expect(listed.find((u) => u.id === ids.stats_qc)?.canReview).toBe(true);
+    expect((await admin.patch(`/api/workers/${ids.stats_rv}/review`, { canReview: false })).status).toBe(200);
+    expect(((await admin.get('/api/users')).body as Array<{ id: number; canReview: boolean }>).find((u) => u.id === ids.stats_rv)?.canReview).toBe(false);
     // 下钻：区县详情（任务包、每日）、兼职详情
     const cd = (await admin.get(`/api/stats/county/${c.id}?batchId=${sampleBatch}`)).body;
     expect(cd.region.county).toBe(SAMPLE_COUNTIES[0].county);

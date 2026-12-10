@@ -85,7 +85,7 @@ const place = (p: { city?: string; province?: string; county: string }) => `${p.
     <!-- 管理员给开了审核权限的兼职：进后台审核任务包、维护正字表 -->
     <RouterLink v-if="auth.user?.canReview" to="/admin/review" class="card review-entry">
       <Icon name="check" />
-      <div class="grow"><b>审核工作台</b><div class="small muted">审核任务包、改方言文本、维护正字表（建议用电脑打开）</div></div>
+      <div class="grow"><b>审核工作台</b><div class="small muted">审核任务包、维护正字表、看语音明细和数据大屏（建议用电脑打开）</div></div>
       <Icon name="chevron" />
     </RouterLink>
 

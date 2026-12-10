@@ -30,7 +30,7 @@ const orgs = ref<Org[]>([]);
 const route = useRoute();
 /** 组织页点“N 人”带 orgId 进来 */
 const orgFilter = ref(typeof route.query.orgId === 'string' ? route.query.orgId : '');
-const q = ref('');
+const q = ref(typeof route.query.q === 'string' ? route.query.q : '');
 /** 更多筛选：账号状态、审核权限、最近录音、正式额度、区县 */
 const fStatus = ref('');
 const fReview = ref('');
@@ -183,12 +183,12 @@ async function confirmActive() {
 function batchReview(on: boolean) {
   const ids = [...picked.value];
   openAsk({
-    title: `给 ${ids.length} 人${on ? '开通' : '关闭'}审核权限？`,
-    message: on ? '开通后他们能进审核工作台：审核任务包、改方言文本、维护正字表。' : '关闭后他们不能再审核。',
-    okText: on ? '开通' : '关闭', danger: !on,
+    title: on ? `把 ${ids.length} 人设为审核员？` : `取消 ${ids.length} 人的审核员身份？`,
+    message: on ? '设为审核员后能进后台：审核任务包、维护正字表、看语音明细和数据大屏；在“后台账号”里也能看到他们。' : '取消后变回普通兼职，不能再审核、看大屏。',
+    okText: on ? '设为审核员' : '取消审核员', danger: !on,
     run: async () => {
       const r = await post<{ changed: number }>('/api/workers/review', { ids, canReview: on });
-      toast(`已${on ? '开通' : '关闭'} ${r.changed} 人的审核权限`);
+      toast(on ? `已把 ${r.changed} 人设为审核员` : `已取消 ${r.changed} 人的审核员身份`);
       picked.value = new Set();
       await reload();
     },
@@ -231,7 +231,7 @@ const reviewBusy = ref(new Set<number>());
 async function toggleReview(w: Worker, el: HTMLInputElement) {
   const on = !w.canReview;
   reviewBusy.value = new Set(reviewBusy.value).add(w.id);
-  const ok = await run(() => patch(`/api/workers/${w.id}/review`, { canReview: on }), on ? `已给 ${w.displayName} 开通审核权限` : `已关闭 ${w.displayName} 的审核权限`);
+  const ok = await run(() => patch(`/api/workers/${w.id}/review`, { canReview: on }), on ? `已把 ${w.displayName} 设为审核员` : `已取消 ${w.displayName} 的审核员身份`);
   if (ok) {
     w.canReview = on;
     void drawerRef.value?.load();
@@ -332,7 +332,7 @@ const who = (w: Worker) => [w.gender ? GENDER_LABEL[w.gender] : '', w.age ? `${w
         <select v-model="fCounty" class="input"><option value="">全部区县</option><option v-for="[c, n] in counties" :key="c" :value="c">{{ c }}（{{ n }}）</option></select>
         <select v-model="fStatus" class="input"><option value="">全部状态</option><option value="on">正常</option><option value="off">已停用</option></select>
         <select v-model="fActivity" class="input"><option value="">最近录音：不限</option><option value="recent">7 天内录过</option><option value="idle">7 天没录</option><option value="never">从没录过</option></select>
-        <select v-model="fReview" class="input"><option value="">审核权限：不限</option><option value="on">有审核权限</option><option value="off">没有</option></select>
+        <select v-model="fReview" class="input"><option value="">审核员：不限</option><option value="on">是审核员</option><option value="off">不是</option></select>
         <select v-model="fQuota" class="input"><option value="">正式额度：不限</option><option value="near">用了 90% 以上</option><option value="full">已用满</option></select>
         <button v-if="moreFilters || q" class="btn sm" @click="clearFilters">清除筛选</button>
         <span class="grow" />
@@ -345,8 +345,8 @@ const who = (w: Worker) => [w.gender ? GENDER_LABEL[w.gender] : '', w.age ? `${w
           </select>
           <button class="btn sm primary" :disabled="!moveTo" @click="move([...picked], moveTo)">确定</button>
           <span class="sep" />
-          <button class="btn sm" @click="batchReview(true)">开审核权限</button>
-          <button class="btn sm" @click="batchReview(false)">关审核权限</button>
+          <button class="btn sm" @click="batchReview(true)">设为审核员</button>
+          <button class="btn sm" @click="batchReview(false)">取消审核员</button>
           <button class="btn sm" @click="openActive(workers.filter((w) => picked.has(w.id)), true)">启用</button>
           <button class="btn sm danger" @click="openActive(workers.filter((w) => picked.has(w.id)), false)">停用</button>
           <button class="btn sm" @click="picked = new Set()">取消</button>
@@ -357,7 +357,7 @@ const who = (w: Worker) => [w.gender ? GENDER_LABEL[w.gender] : '', w.age ? `${w
         <table class="grid">
           <thead><tr>
             <th style="width: 28px"><input type="checkbox" :checked="allPicked" :disabled="!paged.length" @change="pickAll(($event.target as HTMLInputElement).checked)" /></th>
-            <th>姓名</th><th>组织</th><th>家乡</th><th>实际时长</th><th title="正式批次有效发声（已提交待审 + 已通过）/ 账号上限；超出上限的部分不计入结算，领包时会超上限的包不让领">正式额度</th><th>待审核 / 录制中</th><th>任务包<br /><span class="th-sub">通过 / 待审 / 进行</span></th><th>超时 / 强制</th><th>最近录音</th><th>审核权限</th><th></th>
+            <th>姓名</th><th>组织</th><th>家乡</th><th>实际时长</th><th title="正式批次有效发声（已提交待审 + 已通过）/ 账号上限；超出上限的部分不计入结算，领包时会超上限的包不让领">正式额度</th><th>待审核 / 录制中</th><th>任务包<br /><span class="th-sub">通过 / 待审 / 进行</span></th><th>超时 / 强制</th><th>最近录音</th><th title="审核员能审核任务包、维护正字表、看语音明细和数据大屏">审核员</th><th></th>
           </tr></thead>
           <tbody>
             <tr v-for="w in paged" :key="w.id" :class="{ off: !w.active }">
@@ -380,7 +380,7 @@ const who = (w: Worker) => [w.gender ? GENDER_LABEL[w.gender] : '', w.age ? `${w
               <td><span :class="w.expiredPackages ? 'warn' : 'muted'">{{ w.expiredPackages }}</span> / <span :class="w.forced ? 'warn' : 'muted'">{{ w.forced }}</span></td>
               <td class="small muted">{{ fmtDateTime(w.lastRecordedAt) }}<div v-if="!w.active"><span class="tag bad">已停用</span></div></td>
               <td>
-                <label class="switch" :title="w.canReview ? '关闭审核权限' : '开通审核权限：可审核任务包、编辑方言文本和正字表'">
+                <label class="switch" :title="w.canReview ? '取消审核员（变回普通兼职）' : '设为审核员：能审核任务包、维护正字表、看语音明细和数据大屏'">
                   <input type="checkbox" :checked="w.canReview" :disabled="reviewBusy.has(w.id)" @change="toggleReview(w, $event.target as HTMLInputElement)" />
                   <span class="slider" />
                 </label>

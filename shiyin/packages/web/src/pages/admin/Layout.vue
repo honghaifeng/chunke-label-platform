@@ -33,12 +33,12 @@ async function out() {
 type Who = 'admin' | 'qc' | 'review';
 const groups: Array<{ title: string; items: Array<{ to: string; label: string; icon: keyof typeof PATHS; who: Who }> }> = [
   { title: '采集任务', items: [
-    { to: '/admin/stats', label: '数据大屏', icon: 'chart', who: 'qc' },
+    { to: '/admin/stats', label: '数据大屏', icon: 'chart', who: 'review' },
     { to: '/admin/batches', label: '需求批次', icon: 'batch', who: 'admin' },
     { to: '/admin/regions', label: '区县与片区', icon: 'map', who: 'admin' },
     { to: '/admin/review', label: '任务包审核', icon: 'check', who: 'review' },
     { to: '/admin/orthography', label: '正字表', icon: 'book', who: 'review' },
-    { to: '/admin/recordings', label: '语音明细', icon: 'mic', who: 'qc' },
+    { to: '/admin/recordings', label: '语音明细', icon: 'mic', who: 'review' },
     { to: '/admin/exports', label: '导出记录', icon: 'download', who: 'admin' },
   ] },
   { title: '兼职与组织', items: [
@@ -57,7 +57,7 @@ function canSee(who: Who): boolean {
   if (who === 'review') return !!u.canReview;
   return false;
 }
-const roleLabel = () => (auth.user?.role === 'admin' ? '管理员' : auth.user?.role === 'qc' ? '审核员' : '兼职审核员');
+const roleLabel = () => (auth.user?.role === 'admin' ? '管理员' : '审核员');
 </script>
 
 <template>

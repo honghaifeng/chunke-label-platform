@@ -138,7 +138,7 @@ export function workersRouter(ctx: AppCtx) {
     await ctx.db.tx(async (q) => {
       for (const p of people) {
         await q.query('update sy_user_profiles set can_review = $2 where id = $1', [p.id, on]);
-        await workerChange(q, Number(p.id), 'review', on ? '开通审核权限' : '关闭审核权限', req.user!.id);
+        await workerChange(q, Number(p.id), 'review', on ? '设为审核员' : '取消审核员', req.user!.id);
       }
     });
     await audit(ctx.db, req.user!.id, 'worker_review', people.map((p) => p.id).join(','), { canReview: on });
@@ -207,7 +207,7 @@ export function workersRouter(ctx: AppCtx) {
     const u = await ctx.db.query(`update sy_user_profiles set can_review = $2 where id = $1 and role = 'recorder' returning id`, [id, on]);
     if (!u.rows.length) return res.status(404).json({ error: '兼职不存在' });
     const name = (await ctx.db.query<{ name: string }>('select display_name as name from sy_users where id = $1', [id])).rows[0]?.name ?? '';
-    await workerChange(ctx.db, id, 'review', on ? '开通审核权限' : '关闭审核权限', req.user!.id);
+    await workerChange(ctx.db, id, 'review', on ? '设为审核员' : '取消审核员', req.user!.id);
     await audit(ctx.db, req.user!.id, 'worker_review', String(id), { canReview: on, name });
     res.json({ ok: true, canReview: on });
   });
