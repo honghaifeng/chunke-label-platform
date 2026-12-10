@@ -623,12 +623,17 @@ describe('数据大屏', () => {
     const me = rv.find((x: { id: number }) => x.id === adminId);
     expect(me?.approved, JSON.stringify(rv)).toBeGreaterThanOrEqual(1);
     expect(me.approvedSentences).toBeGreaterThanOrEqual(cd.packages[0].size);
+    // 审核时长：通过的包里有效录音的音频总长
+    expect(cd.packages[0].durationSec).toBeGreaterThan(0);
+    expect(me.approvedSec).toBeGreaterThanOrEqual(cd.packages[0].durationSec - 1e-6);
     // 每天每个审核员、审核员详情
     const ov2 = (await admin.get(`/api/stats/overview?batchId=${sampleBatch}`)).body;
     expect(ov2.reviewerDays.some((x: { uid: number; approved: number }) => x.uid === adminId && x.approved >= 1)).toBe(true);
     const rd = (await admin.get(`/api/stats/reviewer/${adminId}?batchId=${sampleBatch}`)).body;
     expect(rd.actions.some((x: { id: number; kind: string }) => x.id === cd.packages[0].id && x.kind === 'approve')).toBe(true);
     expect(rd.days[0].approved).toBeGreaterThanOrEqual(1);
+    expect(rd.days.reduce((t: number, x: { approvedSec: number }) => t + x.approvedSec, 0)).toBeCloseTo(me.approvedSec, 3);
+    expect(ov2.reviewerDays.filter((x: { uid: number }) => x.uid === adminId).reduce((t: number, x: { approvedSec: number }) => t + x.approvedSec, 0)).toBeCloseTo(me.approvedSec, 3);
     expect((await admin.get('/api/stats/reviewer/999999')).status).toBe(404);
     // 审核列表：审核员列与筛选（我审过的 / 没人审过 / 区县）
     const pkgId = cd.packages[0].id;

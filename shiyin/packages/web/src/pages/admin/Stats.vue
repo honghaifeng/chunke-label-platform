@@ -17,7 +17,7 @@ import TrendBars from '../../components/TrendBars.vue';
 
 type Row = Record<string, any>;
 interface Overview {
-  filter: Row; totals: Row; counties: Row[]; workers: Row[]; orgs: Row[]; reviewers: Row[]; reviewerDays: Array<{ day: string; uid: number; approved: number; approvedSentences: number; returned: number; returnedSentences: number }>; backlog: Row[]; exports: Row[]; days: Row[];
+  filter: Row; totals: Row; counties: Row[]; workers: Row[]; orgs: Row[]; reviewers: Row[]; reviewerDays: Array<{ day: string; uid: number; approved: number; approvedSentences: number; approvedSec: number; returned: number; returnedSentences: number }>; backlog: Row[]; exports: Row[]; days: Row[];
   cross: Array<{ uid: number; gid: number; recordings: number; approvedSec: number; voiceSec: number; reviewSec: number; activeSec: number; rejected: number; lastAt: string | null }>;
   generatedAt: string;
 }
@@ -262,12 +262,13 @@ const drawerReviewer = computed(() => (drawer.value?.kind === 'reviewer' ? data.
 /** 每天每个审核员：行 = 有审核操作的日期（新的在上），列 = 审核员 */
 const revMatrix = computed(() => {
   const d = data.value;
-  if (!d) return { cols: [] as Row[], rows: [] as Array<{ day: string; cells: Map<number, Row>; approved: number; returned: number }> };
-  const days = new Map<string, { day: string; cells: Map<number, Row>; approved: number; returned: number }>();
+  if (!d) return { cols: [] as Row[], rows: [] as Array<{ day: string; cells: Map<number, Row>; approved: number; approvedSec: number; returned: number }> };
+  const days = new Map<string, { day: string; cells: Map<number, Row>; approved: number; approvedSec: number; returned: number }>();
   for (const x of d.reviewerDays ?? []) {
-    const r = days.get(x.day) ?? { day: x.day, cells: new Map(), approved: 0, returned: 0 };
+    const r = days.get(x.day) ?? { day: x.day, cells: new Map(), approved: 0, approvedSec: 0, returned: 0 };
     r.cells.set(x.uid, x);
     r.approved += x.approved;
+    r.approvedSec += x.approvedSec ?? 0;
     r.returned += x.returned;
     days.set(x.day, r);
   }
@@ -583,17 +584,17 @@ const pkgStatus = (p: Row) => (p.status === 'open' && !p.published ? UNPUBLISHED
           <div class="kpi"><div class="l">一次通过率</div><div class="v">{{ pct(T.pkgApproved - (T.pkgApprovedReturned ?? 0), T.pkgApproved) }}</div><div class="s">已通过 {{ T.pkgApproved }} 个包里没被打回过的（打回过 {{ T.pkgApprovedReturned ?? 0 }} 个）</div></div>
         </div>
         <div class="panel">
-          <div class="panel-head"><b>审核人（{{ filter.from }} 至 {{ filter.to }}）</b><span class="small muted">按操作记录统计；点一行看这个人审了哪些包</span></div>
+          <div class="panel-head"><b>审核人（{{ filter.from }} 至 {{ filter.to }}）</b><span class="small muted">按操作记录统计；审核时长 = 通过的包里有效录音的音频总长；点一行看这个人审了哪些包</span></div>
           <table class="grid">
-            <thead><tr><th>审核人</th><th>通过包数</th><th>通过句数</th><th>打回次数</th><th>打回句数</th><th>作废</th><th>最近一次</th></tr></thead>
+            <thead><tr><th>审核人</th><th>通过包数</th><th>通过句数</th><th title="通过的包里有效录音的音频总长">审核时长</th><th>打回次数</th><th>打回句数</th><th>作废</th><th>最近一次</th></tr></thead>
             <tbody>
-              <tr v-for="r in data.reviewers" :key="r.id" class="clickable" @click="openReviewer(Number(r.id))"><td><b>{{ r.name }}</b></td><td>{{ r.approved }}</td><td>{{ r.approvedSentences }}</td><td>{{ r.returned }}</td><td>{{ r.returnedSentences }}</td><td>{{ r.voided || '—' }}</td><td class="small">{{ fmtDateTime(r.lastAt) }}</td></tr>
-              <tr v-if="!data.reviewers.length"><td colspan="7" class="muted">这段时间没有审核记录</td></tr>
+              <tr v-for="r in data.reviewers" :key="r.id" class="clickable" @click="openReviewer(Number(r.id))"><td><b>{{ r.name }}</b></td><td>{{ r.approved }}</td><td>{{ r.approvedSentences }}</td><td :title="fmtHours(r.approvedSec)"><b>{{ hh(r.approvedSec) }}</b> 小时</td><td>{{ r.returned }}</td><td>{{ r.returnedSentences }}</td><td>{{ r.voided || '—' }}</td><td class="small">{{ fmtDateTime(r.lastAt) }}</td></tr>
+              <tr v-if="!data.reviewers.length"><td colspan="8" class="muted">这段时间没有审核记录</td></tr>
             </tbody>
           </table>
         </div>
         <div v-if="revMatrix.rows.length" class="panel">
-          <div class="panel-head"><b>每天每个审核员</b><span class="small muted">每格：通过的包数（句数）· 打回次数；点审核员看明细</span></div>
+          <div class="panel-head"><b>每天每个审核员</b><span class="small muted">每格：通过的包数（句数 · 审核时长）· 打回次数；点审核员看明细</span></div>
           <div class="scroll">
             <table class="grid">
               <thead><tr><th>日期</th><th v-for="c in revMatrix.cols" :key="c.id"><button class="link" @click="openReviewer(Number(c.id))">{{ c.name }}</button></th><th>当天合计</th></tr></thead>
@@ -602,12 +603,12 @@ const pkgStatus = (p: Row) => (p.status === 'open' && !p.published ? UNPUBLISHED
                   <td>{{ r.day }}</td>
                   <td v-for="c in revMatrix.cols" :key="c.id" class="small">
                     <template v-if="r.cells.get(Number(c.id))">
-                      <span v-if="r.cells.get(Number(c.id))!.approved">通过 <b>{{ r.cells.get(Number(c.id))!.approved }}</b> 包<span class="muted">（{{ r.cells.get(Number(c.id))!.approvedSentences }} 句）</span></span>
+                      <span v-if="r.cells.get(Number(c.id))!.approved">通过 <b>{{ r.cells.get(Number(c.id))!.approved }}</b> 包<span class="muted">（{{ r.cells.get(Number(c.id))!.approvedSentences }} 句 · {{ hh(r.cells.get(Number(c.id))!.approvedSec) }} 小时）</span></span>
                       <span v-if="r.cells.get(Number(c.id))!.returned" class="warn"> · 打回 {{ r.cells.get(Number(c.id))!.returned }}</span>
                     </template>
                     <span v-else class="muted">—</span>
                   </td>
-                  <td class="small"><b>{{ r.approved }}</b> 包<span v-if="r.returned" class="warn"> · 打回 {{ r.returned }}</span></td>
+                  <td class="small"><b>{{ r.approved }}</b> 包<span class="muted">（{{ hh(r.approvedSec) }} 小时）</span><span v-if="r.returned" class="warn"> · 打回 {{ r.returned }}</span></td>
                 </tr>
               </tbody>
             </table>
@@ -738,6 +739,7 @@ const pkgStatus = (p: Row) => (p.status === 'open' && !p.published ? UNPUBLISHED
           <template v-else-if="drawer.kind === 'reviewer'">
             <div class="kpis small-kpis">
               <div class="kpi"><div class="l">通过</div><div class="v ok">{{ drawerReviewer?.approved ?? 0 }}<small>包</small></div><div class="s">{{ drawerReviewer?.approvedSentences ?? 0 }} 句</div></div>
+              <div class="kpi" :title="fmtHours(drawerReviewer?.approvedSec ?? 0)"><div class="l">审核时长</div><div class="v">{{ hh(drawerReviewer?.approvedSec ?? 0) }}<small>小时</small></div><div class="s">通过的包的音频总长</div></div>
               <div class="kpi"><div class="l">打回</div><div class="v">{{ drawerReviewer?.returned ?? 0 }}<small>次</small></div><div class="s">{{ drawerReviewer?.returnedSentences ?? 0 }} 句</div></div>
               <div class="kpi"><div class="l">作废</div><div class="v">{{ drawerReviewer?.voided ?? 0 }}<small>包</small></div><div class="s">期间内</div></div>
               <div class="kpi"><div class="l">最近一次</div><div class="v" style="font-size: 16px">{{ drawerReviewer ? fmtDateTime(drawerReviewer.lastAt) : '—' }}</div><div class="s">共审 {{ detail?.days?.length ?? 0 }} 天</div></div>
@@ -764,9 +766,9 @@ const pkgStatus = (p: Row) => (p.status === 'open' && !p.published ? UNPUBLISHED
               </tbody>
             </table>
             <table v-else class="grid">
-              <thead><tr><th>日期</th><th>通过包数</th><th>通过句数</th><th>打回次数</th><th>打回句数</th><th>作废</th></tr></thead>
+              <thead><tr><th>日期</th><th>通过包数</th><th>通过句数</th><th>审核时长</th><th>打回次数</th><th>打回句数</th><th>作废</th></tr></thead>
               <tbody>
-                <tr v-for="d in detail.days" :key="d.day"><td>{{ d.day }}</td><td><b>{{ d.approved }}</b></td><td>{{ d.approvedSentences }}</td><td>{{ d.returned || '—' }}</td><td>{{ d.returnedSentences || '—' }}</td><td>{{ d.voided || '—' }}</td></tr>
+                <tr v-for="d in detail.days" :key="d.day"><td>{{ d.day }}</td><td><b>{{ d.approved }}</b></td><td>{{ d.approvedSentences }}</td><td :title="fmtHours(d.approvedSec)">{{ hh(d.approvedSec) }} 小时</td><td>{{ d.returned || '—' }}</td><td>{{ d.returnedSentences || '—' }}</td><td>{{ d.voided || '—' }}</td></tr>
               </tbody>
             </table>
           </template>

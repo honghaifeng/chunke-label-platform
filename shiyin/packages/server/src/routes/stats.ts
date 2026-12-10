@@ -234,26 +234,31 @@ export async function statsOverview(db: Queryable, f: StatsFilter) {
   // ---------- 审核（期间）：按审计日志统计每个审核人通过 / 打回 / 作废了多少，以及每天的 ----------
   const logs = await reviewLogs(db, f, null);
   const pkgIds = [...new Set(logs.flatMap((l) => String(l.target).split(',').map(Number).filter((n) => n > 0)))];
-  const pkgInfo = new Map((pkgIds.length ? (await Q<{ id: number; size: number; ok: boolean }>(db,
-    `select k.id, k.size, (${BATCH} and (k.claimed_by is null or ${ORG})) as ok
+  // durationSec：包里有效录音（待审核 + 已通过）的音频总长，算审核员的“审核时长”
+  const pkgInfo = new Map((pkgIds.length ? (await Q<{ id: number; size: number; ok: boolean; durationSec: number }>(db,
+    `select k.id, k.size, (${BATCH} and (k.claimed_by is null or ${ORG})) as ok,
+            (select coalesce(sum(c.duration_sec), 0) from sy_recordings c where c.package_id = k.id and c.status in ('pending_review', 'approved')) as "durationSec"
        from sy_packages k join sy_batches b on b.id = k.batch_id left join sy_users u on u.id = k.claimed_by where k.id in (select value from json_each($7))`,
     [...a, pkgIds],
   )).rows : []).map((p) => [Number(p.id), p]));
   const revMap = new Map<number, Record<string, any>>();
-  const revDays = new Map<string, { day: string; uid: number; approved: number; approvedSentences: number; returned: number; returnedSentences: number }>();
+  const revDays = new Map<string, { day: string; uid: number; approved: number; approvedSentences: number; approvedSec: number; returned: number; returnedSentences: number }>();
   for (const l of logs) {
     const ids = String(l.target).split(',').map(Number).filter((n) => pkgInfo.get(n)?.ok);
     if (!ids.length) continue;
-    const r = revMap.get(l.user_id) ?? { id: l.user_id, name: l.name ?? `#${l.user_id}`, approved: 0, approvedSentences: 0, returned: 0, returnedSentences: 0, voided: 0, firstAt: l.at, lastAt: l.at };
+    const r = revMap.get(l.user_id) ?? { id: l.user_id, name: l.name ?? `#${l.user_id}`, approved: 0, approvedSentences: 0, approvedSec: 0, returned: 0, returnedSentences: 0, voided: 0, firstAt: l.at, lastAt: l.at };
     const d = typeof l.detail === 'string' ? JSON.parse(l.detail) : l.detail;
     const dk = `${bjDay(l.at)}|${l.user_id}`;
-    const day = revDays.get(dk) ?? { day: bjDay(l.at), uid: l.user_id, approved: 0, approvedSentences: 0, returned: 0, returnedSentences: 0 };
+    const day = revDays.get(dk) ?? { day: bjDay(l.at), uid: l.user_id, approved: 0, approvedSentences: 0, approvedSec: 0, returned: 0, returnedSentences: 0 };
     if (l.action === 'package_approve') {
       const n = ids.reduce((s, id) => s + (pkgInfo.get(id)?.size ?? 0), 0);
+      const sec = ids.reduce((s, id) => s + (Number(pkgInfo.get(id)?.durationSec) || 0), 0);
       r.approved += ids.length;
       r.approvedSentences += n;
+      r.approvedSec += sec;
       day.approved += ids.length;
       day.approvedSentences += n;
+      day.approvedSec += sec;
     } else if (l.action === 'package_return') {
       r.returned++;
       r.returnedSentences += Number(d?.rejected) || 0;
@@ -357,13 +362,14 @@ async function reviewerDetail(db: Queryable, f: StatsFilter, userId: number) {
   const a = [...args(f), ids];
   const pk = new Map((ids.length ? (await Q(db,
     `select k.id, k.seq, k.name, k.size, k.status, k.returned_count as "returnedCount", k.region_id as "regionId", b.name as "batchName",
-            g.province, g.city, g.county, u.id as "workerId", u.display_name as "workerName", (${BATCH} and (k.claimed_by is null or ${ORG})) as ok
+            g.province, g.city, g.county, u.id as "workerId", u.display_name as "workerName", (${BATCH} and (k.claimed_by is null or ${ORG})) as ok,
+            (select coalesce(sum(c.duration_sec), 0) from sy_recordings c where c.package_id = k.id and c.status in ('pending_review', 'approved')) as "durationSec"
        from sy_packages k join sy_batches b on b.id = k.batch_id join sy_regions g on g.id = k.region_id left join sy_users u on u.id = k.claimed_by
       where k.id in (select value from json_each($7))`,
     a,
   )).rows : []).map((p) => [Number(p.id), p]));
   const actions: Array<Record<string, any>> = [];
-  const days = new Map<string, { day: string; approved: number; approvedSentences: number; returned: number; returnedSentences: number; voided: number }>();
+  const days = new Map<string, { day: string; approved: number; approvedSentences: number; approvedSec: number; returned: number; returnedSentences: number; voided: number }>();
   for (const l of logs) {
     const d = typeof l.detail === 'string' ? JSON.parse(l.detail) : l.detail;
     const list = String(l.target).split(',').map(Number).filter((n) => pk.get(n)?.ok);
@@ -372,10 +378,11 @@ async function reviewerDetail(db: Queryable, f: StatsFilter, userId: number) {
       const kind = l.action === 'package_approve' ? 'approve' : l.action === 'package_return' ? 'return' : 'void';
       const sentences = kind === 'approve' ? Number(p.size) : kind === 'return' ? Number(d?.rejected) || 0 : 0;
       actions.push({ at: l.at, kind, sentences, note: kind === 'return' ? String(d?.note ?? d?.reason ?? '') : '', ...p, ok: undefined });
-      const day = days.get(bjDay(l.at)) ?? { day: bjDay(l.at), approved: 0, approvedSentences: 0, returned: 0, returnedSentences: 0, voided: 0 };
+      const day = days.get(bjDay(l.at)) ?? { day: bjDay(l.at), approved: 0, approvedSentences: 0, approvedSec: 0, returned: 0, returnedSentences: 0, voided: 0 };
       if (kind === 'approve') {
         day.approved++;
         day.approvedSentences += sentences;
+        day.approvedSec += Number(p.durationSec) || 0;
       } else if (kind === 'return') {
         day.returned++;
         day.returnedSentences += sentences;
@@ -527,11 +534,11 @@ export function statsRouter(ctx: AppCtx) {
     sheet('组织', ['组织', '兼职人数', '录过音', '近 7 天录过音', '实际时长', '有效发声', '待审核', '录制中', '已推甲方', '期间录音', '期间通过', '审核退回句', '甲方退回条数', '甲方退回时长'],
       d.orgs.map((o) => [o.name, o.workers, o.recorders, o.active7, h(o.approvedSec), h(o.voiceSec), h(o.reviewSec), h(o.activeSec), h(o.pushedSec), h(o.periodRecordedSec), h(o.periodApprovedSec), o.reviewRejected, o.rejected, h(o.rejectedSec)]),
       [16, 10, 10, 12, 10, 10, 10, 10, 10, 10, 10, 12, 12, 12]);
-    sheet('审核（期间）', ['审核人', '通过包数', '通过句数', '打回次数', '打回句数', '作废包数', '最近一次'],
-      d.reviewers.map((r) => [r.name, r.approved, r.approvedSentences, r.returned, r.returnedSentences, r.voided, bj(r.lastAt)]), [12, 10, 10, 10, 10, 10, 18]);
+    sheet('审核（期间）', ['审核人', '通过包数', '通过句数', '审核时长（小时）', '打回次数', '打回句数', '作废包数', '最近一次'],
+      d.reviewers.map((r) => [r.name, r.approved, r.approvedSentences, h(r.approvedSec), r.returned, r.returnedSentences, r.voided, bj(r.lastAt)]), [12, 10, 10, 14, 10, 10, 10, 18]);
     const revName = new Map(d.reviewers.map((r) => [r.id, r.name]));
-    sheet('审核每日', ['日期', '审核人', '通过包数', '通过句数', '打回次数', '打回句数'],
-      d.reviewerDays.map((x) => [x.day, revName.get(x.uid) ?? `#${x.uid}`, x.approved, x.approvedSentences, x.returned, x.returnedSentences]), [12, 12, 10, 10, 10, 10]);
+    sheet('审核每日', ['日期', '审核人', '通过包数', '通过句数', '审核时长（小时）', '打回次数', '打回句数'],
+      d.reviewerDays.map((x) => [x.day, revName.get(x.uid) ?? `#${x.uid}`, x.approved, x.approvedSentences, h(x.approvedSec), x.returned, x.returnedSentences]), [12, 12, 10, 10, 14, 10, 10]);
     sheet('每日', ['日期', '录音条数', '录音时长', '录音人数', '审核通过时长', '提交包数', '通过包数', '新注册兼职', '甲方退回句数'],
       d.days.map((x) => [x.day, x.recordings, h(x.recordedSec), x.recorders, h(x.approvedSec), x.pkgSubmitted, x.pkgApproved, x.joined, x.rejected]), [12, 10, 10, 10, 12, 10, 10, 12, 12]);
     res.setHeader('content-type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
