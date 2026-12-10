@@ -11,6 +11,7 @@ import { get } from '../../lib/api';
 import { toast } from '../../lib/toast';
 import { fmtDateTime, fmtHours, PACKAGE_STATUS, pkgName, UNPUBLISHED } from '../../lib/types';
 import { errMsg } from '../../lib/admin/run';
+import { auth } from '../../lib/auth';
 import Icon from '../../components/Icon.vue';
 import TrendBars from '../../components/TrendBars.vue';
 
@@ -662,7 +663,7 @@ const pkgStatus = (p: Row) => (p.status === 'open' && !p.published ? UNPUBLISHED
           </div>
         </div>
         <div class="panel">
-          <div class="panel-head"><b>交付包（最近 100 个，不含已作废）</b><RouterLink to="/admin/exports">导出记录</RouterLink></div>
+          <div class="panel-head"><b>交付包（最近 100 个，不含已作废）</b><RouterLink v-if="auth.user?.role === 'admin'" to="/admin/exports">导出记录</RouterLink></div>
           <table class="grid">
             <thead><tr><th>编号</th><th>生成时间</th><th>批次</th><th>日期分区</th><th>区县数</th><th>条数</th><th>时长</th><th>甲方 OSS</th><th>操作人</th></tr></thead>
             <tbody>

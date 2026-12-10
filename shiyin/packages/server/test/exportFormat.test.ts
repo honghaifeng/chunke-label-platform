@@ -578,6 +578,14 @@ describe('数据大屏', () => {
     const x = await admin.get(`/api/stats/overview.xlsx?batchId=${sampleBatch}`);
     expect(x.status).toBe(200);
     expect((await s.client().get('/api/stats/overview')).status).toBe(401);
+    // 质检员（qc）能看大屏；开了审核权限的兼职不能
+    for (const [role, want] of [['qc', 200], ['recorder', 403]] as const) {
+      const u = await admin.post('/api/users', { username: `stats_${role}`, displayName: role, role });
+      if (role === 'recorder') await s.db.query('update sy_user_profiles set can_review = 1 where id = $1', [u.body.id]);
+      const cl = s.client();
+      await cl.login(`stats_${role}`, u.body.tempPassword, 'Passw0rd123');
+      expect((await cl.get('/api/stats/overview')).status).toBe(want);
+    }
     // 下钻：区县详情（任务包、每日）、兼职详情
     const cd = (await admin.get(`/api/stats/county/${c.id}?batchId=${sampleBatch}`)).body;
     expect(cd.region.county).toBe(SAMPLE_COUNTIES[0].county);

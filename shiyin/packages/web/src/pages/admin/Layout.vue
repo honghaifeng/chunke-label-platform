@@ -33,7 +33,7 @@ async function out() {
 type Who = 'admin' | 'qc' | 'review';
 const groups: Array<{ title: string; items: Array<{ to: string; label: string; icon: keyof typeof PATHS; who: Who }> }> = [
   { title: '采集任务', items: [
-    { to: '/admin/stats', label: '数据大屏', icon: 'chart', who: 'admin' },
+    { to: '/admin/stats', label: '数据大屏', icon: 'chart', who: 'qc' },
     { to: '/admin/batches', label: '需求批次', icon: 'batch', who: 'admin' },
     { to: '/admin/regions', label: '区县与片区', icon: 'map', who: 'admin' },
     { to: '/admin/review', label: '任务包审核', icon: 'check', who: 'review' },

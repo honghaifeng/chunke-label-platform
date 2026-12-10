@@ -454,7 +454,8 @@ async function workerDetail(db: Queryable, f: StatsFilter, userId: number) {
 
 export function statsRouter(ctx: AppCtx) {
   const r = Router();
-  r.use(requireUser('admin'));
+  // 管理员和质检员（qc）都能看；开了审核权限的兼职不行
+  r.use(requireUser('admin', 'qc'));
   intParams(r, 'id');
   const F = (req: { query: unknown }) => parseStatsFilter(req.query as Record<string, unknown>);
 
