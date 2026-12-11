@@ -13,6 +13,7 @@
  */
 import { Router } from 'express';
 import ExcelJS from 'exceljs';
+import { addDemo, AGE_GROUPS, ageGroupOf, demoCheck, emptyDemo, type Demo } from '@shiyin/shared';
 import type { AppCtx } from '../app';
 import { platformNow, type Queryable } from '../db';
 import { requireReviewer } from '../auth/session';
@@ -55,7 +56,7 @@ function compact(sql: string, params: unknown[]): [string, unknown[]] {
 const Q = <T = Record<string, any>>(db: Queryable, sql: string, params: unknown[]) => db.query<T>(...compact(sql, params));
 
 type N = Record<string, number>;
-const NUM_KEYS = ['recordings', 'approved', 'approvedSec', 'voiceSec', 'reviewSec', 'activeSec', 'exportedSec', 'pushedSec', 'pushedVoiceSec', 'forced',
+const NUM_KEYS = ['recordings', 'validSec', 'approved', 'approvedSec', 'voiceSec', 'reviewSec', 'activeSec', 'exportedSec', 'pushedSec', 'pushedVoiceSec', 'forced',
   'reviewRejected', 'machineFailed', 'periodRecordedSec', 'periodApprovedSec', 'rejected', 'rejectedSec'] as const;
 const zero = (): N => Object.fromEntries(NUM_KEYS.map((k) => [k, 0]));
 function add(into: N, from: N) {
@@ -67,6 +68,7 @@ async function cross(db: Queryable, f: StatsFilter) {
   const rows = (await Q(db,
     `select c.recorder_id as uid, c.region_id as gid,
             count(*) filter (where c.status in ('pending_review', 'approved')) as recordings,
+            coalesce(sum(c.duration_sec) filter (where c.status in ('pending_review', 'approved')), 0) as "validSec",
             count(*) filter (where c.status = 'approved') as approved,
             coalesce(sum(c.duration_sec) filter (where c.status = 'approved'), 0) as "approvedSec",
             coalesce(sum(c.voice_sec) filter (where c.status = 'approved'), 0) as "voiceSec",
@@ -154,7 +156,7 @@ export async function statsOverview(db: Queryable, f: StatsFilter) {
 
   // ---------- 兼职 ----------
   const users = (await Q(db,
-    `select u.id, u.display_name as name, u.phone, u.active, u.org_id as "orgId", o.name as "orgName", u.created_at as "createdAt",
+    `select u.id, u.display_name as name, u.phone, u.gender, u.age, u.active, u.org_id as "orgId", o.name as "orgName", u.created_at as "createdAt",
             u.home_province as "homeProvince", u.home_city as "homeCity", u.home_county as "homeCounty"
        from sy_users u left join sy_organizations o on o.id = u.org_id
       where u.role = 'recorder' and ${ORG}`,
@@ -180,6 +182,17 @@ export async function statsOverview(db: Queryable, f: StatsFilter) {
     w.pkgOverdue += p.overdue;
   }
   workers.sort((x, y) => y.approvedSec - x.approvedSec || x.id - y.id);
+
+  // ---------- 发音人结构：每个区县按有效录音时长（录制中 + 待审核 + 已通过）分年龄段、性别，人数另计 ----------
+  for (const c of counties) c.demo = { sec: emptyDemo(), people: emptyDemo() };
+  for (const x of xs) {
+    const c = byG.get(x.gid);
+    const v = Number(x.validSec) || 0;
+    if (!c || !v) continue;
+    const u = byU.get(x.uid) as { age?: number | null; gender?: string | null } | undefined;
+    addDemo(c.demo.sec, u, v);
+    addDemo(c.demo.people, u, 1);
+  }
 
   // ---------- 组织 ----------
   const orgMap = new Map<string, Record<string, any>>();
@@ -511,6 +524,16 @@ export function statsRouter(ctx: AppCtx) {
       ws.views = [{ state: 'frozen', ySplit: 2 }];
       return ws;
     };
+    /** 区县的年龄段、性别列：时长、占比、是否达标 */
+    const demoCols = (validSec: number, dm: Demo | undefined) => {
+      const x = dm ?? emptyDemo();
+      const k = demoCheck(x);
+      const why = [...k.ages.filter((a) => !a.ok).map((a) => `${a.name} ${pct(a.value, k.ageKnown)}（要求 ${Math.round(a.lo * 100)}%～${Math.round(a.hi * 100)}%）`),
+        ...(k.gender.ok ? [] : [`单一性别 ${pct(Math.max(x.male, x.female), k.genderKnown)}（要求不超过 70%）`])];
+      return [h(validSec), ...AGE_GROUPS.map((g) => h(x[g.key])), h(x.ageUnknown), ...AGE_GROUPS.map((g) => pct(x[g.key], k.ageKnown)),
+        h(x.male), h(x.female), pct(x.male, k.genderKnown), pct(x.female, k.genderKnown),
+        !k.ageKnown && !k.genderKnown ? '' : why.length ? `不达标：${why.join('；')}` : '达标'];
+    };
     const t = d.totals as Record<string, number>;
     sheet('总览', ['指标', '数值'], [
       ['在用兼职', t.workers], ['录过音的兼职', t.recorders], ['近 7 天录过音', t.active7], ['近 30 天录过音', t.active30], ['注册后还没录过', t.neverRecorded], ['期间新注册', t.joinedInPeriod],
@@ -523,14 +546,15 @@ export function statsRouter(ctx: AppCtx) {
       ['审核退回句数', t.reviewRejected], ['机检不过次数', t.machineFailed], ['强制提交条数', t.forced], ['甲方退回句数', t.rejected], ['甲方退回（小时）', h(t.rejectedSec)],
       ['期间审核通过包数', t.reviewApprovedInPeriod], ['期间打回包数', t.reviewReturnedInPeriod], ['期间提交到审完平均（小时）', t.reviewWaitAvgSec == null ? '' : h(t.reviewWaitAvgSec)],
     ], [28, 16]);
-    sheet('区县', ['省', '市', '区县', '片区', '注册兼职', '参与录音', '句子总数', '已录句子', '进度', '未领取包', '录制中包', '待审核包', '已通过包', '审核通过条数', '实际时长', '有效发声', '待审核', '录制中', '已交付', '已推甲方', '已推甲方有效发声', '审核退回句', '强制提交', '甲方退回条数', '甲方退回时长', '最近录音'],
+    sheet('区县', ['省', '市', '区县', '片区', '注册兼职', '参与录音', '句子总数', '已录句子', '进度', '未领取包', '录制中包', '待审核包', '已通过包', '审核通过条数', '实际时长', '有效发声', '待审核', '录制中', '已交付', '已推甲方', '已推甲方有效发声', '审核退回句', '强制提交', '甲方退回条数', '甲方退回时长', '最近录音',
+      '有效录音时长', ...AGE_GROUPS.map((g) => `${g.name}时长`), '年龄未填时长', ...AGE_GROUPS.map((g) => `${g.name}占比`), '男时长', '女时长', '男占比', '女占比', '年龄 / 性别（甲方要求）'],
       d.counties.map((c) => [c.province, c.city, c.county, c.area ?? '', c.registered, c.recorders, c.sentences, c.recorded, pct(c.recorded, c.sentences), c.pkgOpen + c.pkgUnpublished, c.pkgClaimed, c.pkgSubmitted, c.pkgApproved,
-        c.approved, h(c.approvedSec), h(c.voiceSec), h(c.reviewSec), h(c.activeSec), h(c.exportedSec), h(c.pushedSec), h(c.pushedVoiceSec), c.reviewRejected, c.forced, c.rejected, h(c.rejectedSec), bj(c.lastAt)]),
-      [10, 12, 12, 10, 10, 10, 10, 10, 8, 10, 10, 10, 10, 12, 10, 10, 10, 10, 10, 10, 14, 10, 10, 12, 12, 18]);
-    sheet('兼职', ['姓名', '手机号', '组织', '家乡省', '家乡市', '家乡区县', '录音条数', '审核通过条数', '实际时长', '有效发声', '待审核', '录制中', '已推甲方', '期间录音', '期间通过', '通过包数', '被打回包数', '审核退回句', '机检不过', '强制提交', '甲方退回条数', '甲方退回时长', '首次录音', '最近录音', '注册时间', '账号状态'],
-      d.workers.map((w) => [w.name, w.phone, w.orgName ?? '未分组', w.homeProvince ?? '', w.homeCity ?? '', w.homeCounty ?? '', w.recordings, w.approved, h(w.approvedSec), h(w.voiceSec), h(w.reviewSec), h(w.activeSec), h(w.pushedSec), h(w.periodRecordedSec), h(w.periodApprovedSec),
+        c.approved, h(c.approvedSec), h(c.voiceSec), h(c.reviewSec), h(c.activeSec), h(c.exportedSec), h(c.pushedSec), h(c.pushedVoiceSec), c.reviewRejected, c.forced, c.rejected, h(c.rejectedSec), bj(c.lastAt), ...demoCols(c.validSec, c.demo?.sec)]),
+      [10, 12, 12, 10, 10, 10, 10, 10, 8, 10, 10, 10, 10, 12, 10, 10, 10, 10, 10, 10, 14, 10, 10, 12, 12, 18, 12, 16, 16, 16, 12, 16, 16, 16, 10, 10, 10, 10, 40]);
+    sheet('兼职', ['姓名', '手机号', '性别', '年龄', '年龄段', '组织', '家乡省', '家乡市', '家乡区县', '录音条数', '审核通过条数', '实际时长', '有效发声', '待审核', '录制中', '已推甲方', '期间录音', '期间通过', '通过包数', '被打回包数', '审核退回句', '机检不过', '强制提交', '甲方退回条数', '甲方退回时长', '首次录音', '最近录音', '注册时间', '账号状态'],
+      d.workers.map((w) => [w.name, w.phone, w.gender === 'male' ? '男' : w.gender === 'female' ? '女' : '', w.age ?? '', AGE_GROUPS.find((g) => g.key === ageGroupOf(w.age))?.name ?? '', w.orgName ?? '未分组', w.homeProvince ?? '', w.homeCity ?? '', w.homeCounty ?? '', w.recordings, w.approved, h(w.approvedSec), h(w.voiceSec), h(w.reviewSec), h(w.activeSec), h(w.pushedSec), h(w.periodRecordedSec), h(w.periodApprovedSec),
         w.pkgApproved, w.pkgReturned, w.reviewRejected, w.machineFailed, w.forced, w.rejected, h(w.rejectedSec), bj(w.firstAt), bj(w.lastAt), bj(w.createdAt), w.active ? '正常' : '已停用']),
-      [10, 14, 14, 10, 10, 10, 10, 12, 10, 10, 10, 10, 10, 10, 10, 10, 12, 12, 10, 10, 12, 12, 18, 18, 18, 10]).getColumn(2).numFmt = '@';
+      [10, 14, 6, 6, 16, 14, 10, 10, 10, 10, 12, 10, 10, 10, 10, 10, 10, 10, 10, 12, 12, 10, 10, 12, 12, 18, 18, 18, 10]).getColumn(2).numFmt = '@';
     sheet('组织', ['组织', '兼职人数', '录过音', '近 7 天录过音', '实际时长', '有效发声', '待审核', '录制中', '已推甲方', '期间录音', '期间通过', '审核退回句', '甲方退回条数', '甲方退回时长'],
       d.orgs.map((o) => [o.name, o.workers, o.recorders, o.active7, h(o.approvedSec), h(o.voiceSec), h(o.reviewSec), h(o.activeSec), h(o.pushedSec), h(o.periodRecordedSec), h(o.periodApprovedSec), o.reviewRejected, o.rejected, h(o.rejectedSec)]),
       [16, 10, 10, 12, 10, 10, 10, 10, 10, 10, 10, 12, 12, 12]);

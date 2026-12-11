@@ -11,6 +11,7 @@ import { get } from '../../lib/api';
 import { toast } from '../../lib/toast';
 import { fmtDateTime, fmtHours, PACKAGE_STATUS, pkgName, UNPUBLISHED } from '../../lib/types';
 import { errMsg } from '../../lib/admin/run';
+import { AGE_GROUPS, ageGroupOf, demoCheck, emptyDemo, GENDER_MAX, sumDemo, type Demo } from '@shiyin/shared';
 import { auth } from '../../lib/auth';
 import Icon from '../../components/Icon.vue';
 import TrendBars from '../../components/TrendBars.vue';
@@ -83,6 +84,24 @@ const ago = (t: string | null) => {
 };
 const dur = (sec: number | null) => (sec == null ? '—' : sec < 3600 ? `${Math.max(1, Math.round(sec / 60))} 分钟` : `${(sec / 3600).toFixed(1)} 小时`);
 const place = (r: Row) => `${r.city || r.province} · ${r.county}`;
+/** 发音人结构（甲方要求见 @shiyin/shared demographics）：区县行上的 demo = { sec: 有效录音时长, people: 人数 } */
+const demoSec = (r: Row | null | undefined): Demo => r?.demo?.sec ?? emptyDemo();
+const genderText = (g: string | null | undefined) => (g === 'male' ? '男' : g === 'female' ? '女' : '—');
+const ageText = (age: number | null | undefined) => {
+  const g = AGE_GROUPS.find((x) => x.key === ageGroupOf(age));
+  return age == null ? '—' : `${age} 岁${g ? `（${g.label}）` : ''}`;
+};
+const share = (v: number) => `${Math.round(v * 100)}%`;
+function demoTitle(r: Row) {
+  const k = demoCheck(demoSec(r));
+  const ppl = r.demo?.people as Demo | undefined;
+  return [
+    '按有效录音时长（录制中 + 待审核 + 已通过）；甲方要求：老年 40%、中年 30%、青年 30%，各上下浮动 20%；单一性别不超过 70%',
+    ...k.ages.map((a) => `${a.name}：${hh(a.value)} 小时 · ${share(a.share)}${ppl ? ` · ${ppl[a.key]} 人` : ''}（要求 ${share(a.lo)}～${share(a.hi)}）${a.ok ? '' : ' ✗'}`),
+    `男：${hh(k.gender.male)} 小时 · ${share(k.gender.maleShare)}　女：${hh(k.gender.female)} 小时 · ${share(k.gender.femaleShare)}${k.gender.ok ? '' : ' ✗'}`,
+    ...(demoSec(r).ageUnknown || demoSec(r).genderUnknown ? [`没填年龄 ${hh(demoSec(r).ageUnknown)} 小时、没填性别 ${hh(demoSec(r).genderUnknown)} 小时（不计入占比）`] : []),
+  ].join('\n');
+}
 /** 甲方要求：每个区县首次推送满 10 小时，之后每次满 30 小时（口径待甲方确认，先按实际时长） */
 const FIRST_PUSH_SEC = 10 * 3600;
 const NEXT_PUSH_SEC = 30 * 3600;
@@ -140,6 +159,8 @@ const alerts = computed(() => {
   if (ready.length) out.push({ tone: 'warn', text: `${ready.length} 个区县已通过满 10 小时还没推给甲方：${ready.slice(0, 3).map((c) => c.county).join('、')}${ready.length > 3 ? ' 等' : ''}`, go: () => (tab.value = 'delivery') });
   const stale = d.counties.filter((c) => c.pkgOpen > 0 && (!c.lastAt || Date.now() - new Date(c.lastAt).getTime() > 7 * DAY));
   if (stale.length) out.push({ tone: 'warn', text: `${stale.length} 个区县有待领取的包，但近 7 天没人录：${stale.slice(0, 3).map((c) => c.county).join('、')}${stale.length > 3 ? ' 等' : ''}`, go: () => { tab.value = 'region'; regionSort.value = 'lastAt'; } });
+  const demoBad = (data.value?.counties ?? []).filter((c) => (Number(c.validSec) || 0) >= 3600 && !demoCheck(demoSec(c)).ok);
+  if (demoBad.length) out.push({ tone: 'warn', text: `${demoBad.length} 个区县的发音人年龄段或性别比例超出甲方要求：${demoBad.slice(0, 3).map((c) => c.county).join('、')}${demoBad.length > 3 ? ' 等' : ''}`, go: () => { tab.value = 'region'; setLevel('county'); regionSort.value = 'demoOff'; } });
   if (T.value.pkgUnpublished) out.push({ tone: 'warn', text: `${T.value.pkgUnpublished} 个任务包还没发布，兼职看不到`, go: () => { tab.value = 'region'; regionSort.value = 'pkgUnpublished'; } });
   const badW = d.workers.filter((w) => w.recordings >= 20 && w.reviewRejected / (w.recordings + w.reviewRejected) > 0.2);
   if (badW.length) out.push({ tone: 'warn', text: `${badW.length} 名兼职审核退回率超过 20%：${badW.slice(0, 3).map((w) => w.name).join('、')}${badW.length > 3 ? ' 等' : ''}`, go: () => { tab.value = 'worker'; workerSort.value = 'reviewRejected'; } });
@@ -159,6 +180,7 @@ const SUM_KEYS = ['registered', 'recorders', 'sentences', 'recorded', 'approved'
 function sumRows(rows: Row[], base: Row = {}): Row {
   const o: Row = { ...base, lastAt: null, n: rows.length };
   for (const k of SUM_KEYS) o[k] = rows.reduce((s, r) => s + (Number(r[k]) || 0), 0);
+  o.demo = { sec: sumDemo(rows.map((r) => r.demo?.sec)), people: sumDemo(rows.map((r) => r.demo?.people)) };
   for (const r of rows) if (r.lastAt && (!o.lastAt || r.lastAt > o.lastAt)) o.lastAt = r.lastAt;
   return o;
 }
@@ -179,7 +201,7 @@ const regionRows = computed(() => {
   if (q) list = list.filter((r) => `${r.label}${r.area ?? ''}${r.province ?? ''}`.includes(q));
   if (regionOnlyActive.value) list = list.filter((r) => r.sentences || r.recordings || r.approvedSec || r.registered);
   const k = regionSort.value;
-  const v = (r: Row) => (k === 'progress' ? (r.sentences ? r.recorded / r.sentences : 0) : k === 'lastAt' ? -(r.lastAt ? new Date(r.lastAt).getTime() : 0) : Number(r[k]) || 0);
+  const v = (r: Row) => (k === 'demoOff' ? demoCheck(demoSec(r)).off : k === 'progress' ? (r.sentences ? r.recorded / r.sentences : 0) : k === 'lastAt' ? -(r.lastAt ? new Date(r.lastAt).getTime() : 0) : Number(r[k]) || 0);
   return k === 'label' ? list : [...list].sort((x, y) => v(y) - v(x));
 });
 const regionTotal = computed(() => sumRows(regionRows.value));
@@ -277,6 +299,7 @@ const revMatrix = computed(() => {
 const ACTION = { approve: ['通过', 'tag ok'], return: ['打回', 'tag warn'], void: ['作废', 'tag bad'] } as Record<string, [string, string]>;
 const drawerWorker = computed(() => (drawer.value?.kind === 'worker' ? data.value?.workers.find((w) => Number(w.id) === drawer.value!.id) ?? null : null));
 const workerName = computed(() => new Map((data.value?.workers ?? []).map((w) => [Number(w.id), w.name as string])));
+const workerById = computed(() => new Map((data.value?.workers ?? []).map((w) => [Number(w.id), w])));
 const countyPeople = computed(() => (drawer.value?.kind === 'county' ? (data.value?.cross ?? []).filter((x) => x.gid === drawer.value!.id).sort((a, b) => b.approvedSec - a.approvedSec) : []));
 const workerCounties = computed(() => (drawer.value?.kind === 'worker' ? (data.value?.cross ?? []).filter((x) => x.uid === drawer.value!.id).sort((a, b) => b.approvedSec - a.approvedSec) : []));
 const detailDays = computed(() => {
@@ -428,6 +451,7 @@ const pkgStatus = (p: Row) => (p.status === 'open' && !p.published ? UNPUBLISHED
             <option value="pkgOverdue">超时未交</option>
             <option value="reviewRejected">审核退回</option>
             <option value="rejected">甲方退回</option>
+            <option value="demoOff">年龄 / 性别偏离要求</option>
             <option value="lastAt">最久没人录</option>
             <option value="label">地区</option>
           </select>
@@ -442,7 +466,10 @@ const pkgStatus = (p: Row) => (p.status === 'open' && !p.published ? UNPUBLISHED
                 <th>{{ { area: '片区', city: '市', county: '区县' }[level] }}</th><th v-if="level !== 'county'">区县数</th><th v-else>片区</th>
                 <th title="家乡在这里的在用兼职">注册</th><th title="在这里录过音的人">参与</th><th>句子进度</th>
                 <th title="待领取 / 录制中 / 待审核 / 已通过（未发布另计）">任务包</th>
-                <th style="min-width: 200px">实际 · 待审核 · 录制中</th><th>有效发声</th><th>期间录音</th><th>已推甲方</th><th>审核退回</th><th>甲方退回</th><th>最近录音</th>
+                <th style="min-width: 200px">实际 · 待审核 · 录制中</th>
+                <th title="按有效录音时长（录制中 + 待审核 + 已通过）。甲方要求：老年（60 岁以上）40%、中年（40～59）30%、青年（20～39）30%，各上下浮动 20%；超出范围标橙">年龄段<br /><span class="th-sub">老 / 中 / 青</span></th>
+                <th :title="`按有效录音时长；甲方要求单一性别不超过 ${GENDER_MAX * 100}%`">性别<br /><span class="th-sub">男 / 女</span></th>
+                <th>有效发声</th><th>期间录音</th><th>已推甲方</th><th>审核退回</th><th>甲方退回</th><th>最近录音</th>
               </tr>
             </thead>
             <tbody>
@@ -466,6 +493,14 @@ const pkgStatus = (p: Row) => (p.status === 'open' && !p.published ? UNPUBLISHED
                   </div>
                   <span class="small" :title="`实际 ${fmtHours(r.approvedSec)} · 待审核 ${fmtHours(r.reviewSec)} · 录制中 ${fmtHours(r.activeSec)}`"><b>{{ hh(r.approvedSec) }}</b> · {{ hh(r.reviewSec) }} · {{ hh(r.activeSec) }}</span>
                 </td>
+                <td class="small nowrap" :title="demoTitle(r)">
+                  <template v-if="demoCheck(demoSec(r)).ageKnown"><template v-for="(a, i) in demoCheck(demoSec(r)).ages" :key="a.key"><template v-if="i"> / </template><span :class="a.ok ? '' : 'warn b'">{{ share(a.share) }}</span></template></template>
+                  <span v-else class="muted">—</span>
+                </td>
+                <td class="small nowrap" :title="demoTitle(r)">
+                  <span v-if="demoCheck(demoSec(r)).genderKnown" :class="demoCheck(demoSec(r)).gender.ok ? '' : 'warn b'">{{ share(demoCheck(demoSec(r)).gender.maleShare) }} / {{ share(demoCheck(demoSec(r)).gender.femaleShare) }}</span>
+                  <span v-else class="muted">—</span>
+                </td>
                 <td>{{ hh(r.voiceSec) }}</td><td>{{ hh(r.periodRecordedSec) }}</td>
                 <td>{{ hh(r.pushedSec) }}</td>
                 <td><span v-if="r.reviewRejected">{{ r.reviewRejected }} 句</span><span v-else class="muted">—</span></td>
@@ -480,13 +515,21 @@ const pkgStatus = (p: Row) => (p.status === 'open' && !p.published ? UNPUBLISHED
                 <td class="small">{{ pct(regionTotal.recorded, regionTotal.sentences) }} <span class="muted">{{ regionTotal.recorded }}/{{ regionTotal.sentences }}</span></td>
                 <td class="small">{{ regionTotal.pkgOpen }} / {{ regionTotal.pkgClaimed }} / {{ regionTotal.pkgSubmitted }} / {{ regionTotal.pkgApproved }}</td>
                 <td><b>{{ hh(regionTotal.approvedSec) }}</b> · {{ hh(regionTotal.reviewSec) }} · {{ hh(regionTotal.activeSec) }}</td>
+                <td class="small nowrap" :title="demoTitle(regionTotal)">
+                  <template v-if="demoCheck(demoSec(regionTotal)).ageKnown"><template v-for="(a, i) in demoCheck(demoSec(regionTotal)).ages" :key="a.key"><template v-if="i"> / </template><span :class="a.ok ? '' : 'warn b'">{{ share(a.share) }}</span></template></template>
+                  <span v-else class="muted">—</span>
+                </td>
+                <td class="small nowrap" :title="demoTitle(regionTotal)">
+                  <span v-if="demoCheck(demoSec(regionTotal)).genderKnown" :class="demoCheck(demoSec(regionTotal)).gender.ok ? '' : 'warn b'">{{ share(demoCheck(demoSec(regionTotal)).gender.maleShare) }} / {{ share(demoCheck(demoSec(regionTotal)).gender.femaleShare) }}</span>
+                  <span v-else class="muted">—</span>
+                </td>
                 <td>{{ hh(regionTotal.voiceSec) }}</td><td>{{ hh(regionTotal.periodRecordedSec) }}</td><td>{{ hh(regionTotal.pushedSec) }}</td>
                 <td>{{ regionTotal.reviewRejected }}</td><td>{{ regionTotal.rejected }}</td><td />
               </tr>
             </tfoot>
           </table>
         </div>
-        <div class="legend small muted"><span><i class="s-ok" />实际时长（已通过）</span><span><i class="s-review" />待审核</span><span><i class="s-active" />录制中</span><span><i class="m-ok" />句子已通过</span><span><i class="m-rec" />已录未通过</span><span>参与人数按录过音算，片区 / 市合计时同一人在多个区县会重复计</span></div>
+        <div class="legend small muted"><span><i class="s-ok" />实际时长（已通过）</span><span><i class="s-review" />待审核</span><span><i class="s-active" />录制中</span><span><i class="m-ok" />句子已通过</span><span><i class="m-rec" />已录未通过</span><span>参与人数按录过音算，片区 / 市合计时同一人在多个区县会重复计</span><span>年龄段、性别按有效录音时长算，橙色 = 超出甲方要求范围（老 32%～48%、中 24%～36%、青 24%～36%，单一性别 ≤ 70%）；鼠标放上去看小时数和人数</span></div>
       </div>
 
       <!-- ================= 兼职 ================= -->
@@ -514,11 +557,12 @@ const pkgStatus = (p: Row) => (p.status === 'open' && !p.published ? UNPUBLISHED
         </div>
         <div class="scroll">
           <table class="grid">
-            <thead><tr><th>#</th><th>姓名</th><th>组织</th><th>家乡</th><th>录过的区县</th><th style="min-width: 200px">实际 · 待审核 · 录制中</th><th>有效发声</th><th>期间录音</th><th>任务包<br /><span class="th-sub">通过 / 待审 / 进行</span></th><th title="审核打回重录的句子 / 退回率">审核退回</th><th>机检不过</th><th>甲方退回</th><th>最近录音</th></tr></thead>
+            <thead><tr><th>#</th><th>姓名</th><th>性别 · 年龄</th><th>组织</th><th>家乡</th><th>录过的区县</th><th style="min-width: 200px">实际 · 待审核 · 录制中</th><th>有效发声</th><th>期间录音</th><th>任务包<br /><span class="th-sub">通过 / 待审 / 进行</span></th><th title="审核打回重录的句子 / 退回率">审核退回</th><th>机检不过</th><th>甲方退回</th><th>最近录音</th></tr></thead>
             <tbody>
               <tr v-for="(w, i) in (workerAll ? workerRows : workerRows.slice(0, 100))" :key="w.id" class="clickable" :class="{ dim: !w.active }" @click="openWorker(w.id)">
                 <td class="small muted">{{ i + 1 }}</td>
                 <td><b>{{ w.name }}</b><span v-if="!w.active" class="small muted">（停用）</span></td>
+                <td class="small nowrap">{{ genderText(w.gender) }} · {{ ageText(w.age) }}</td>
                 <td class="small">{{ w.orgName ?? '未分组' }}</td>
                 <td class="small">{{ w.homeCity || w.homeProvince }} {{ w.homeCounty }}</td>
                 <td class="small">{{ w.counties.map((g: number) => countyName.get(g)).filter(Boolean).join('、') || '—' }}</td>
@@ -704,6 +748,23 @@ const pkgStatus = (p: Row) => (p.status === 'open' && !p.published ? UNPUBLISHED
               <div class="kpi"><div class="l">已推甲方</div><div class="v">{{ hh(drawerCounty.pushedSec) }}<small>小时</small></div><div class="s">已交付 {{ hh(drawerCounty.exportedSec) }}</div></div>
               <div class="kpi"><div class="l">人</div><div class="v">{{ drawerCounty.recorders }}<small>人录过</small></div><div class="s">家乡在这里 {{ drawerCounty.registered }} 人</div></div>
             </div>
+            <div v-if="drawerCounty" class="demo-box">
+              <div class="small muted">发音人结构（按有效录音时长：录制中 + 待审核 + 已通过；甲方要求老 40% / 中 30% / 青 30% 各上下浮动 20%，单一性别 ≤ 70%）</div>
+              <table class="grid">
+                <thead><tr><th /><th>人数</th><th>录音时长</th><th>占比</th><th>要求</th></tr></thead>
+                <tbody>
+                  <tr v-for="a in demoCheck(demoSec(drawerCounty)).ages" :key="a.key" :class="{ off: !a.ok }">
+                    <td>{{ a.name }}</td><td>{{ drawerCounty.demo?.people?.[a.key] ?? 0 }}</td><td>{{ hh(a.value) }} 小时</td>
+                    <td><b :class="a.ok ? '' : 'warn'">{{ demoCheck(demoSec(drawerCounty)).ageKnown ? share(a.share) : '—' }}</b></td><td class="muted">{{ share(a.lo) }}～{{ share(a.hi) }}</td>
+                  </tr>
+                  <tr v-for="g in (['male', 'female'] as const)" :key="g" :class="{ off: !demoCheck(demoSec(drawerCounty)).gender.ok }">
+                    <td>{{ g === 'male' ? '男' : '女' }}</td><td>{{ drawerCounty.demo?.people?.[g] ?? 0 }}</td><td>{{ hh(demoSec(drawerCounty)[g]) }} 小时</td>
+                    <td><b :class="demoCheck(demoSec(drawerCounty)).gender.ok ? '' : 'warn'">{{ demoCheck(demoSec(drawerCounty)).genderKnown ? share(g === 'male' ? demoCheck(demoSec(drawerCounty)).gender.maleShare : demoCheck(demoSec(drawerCounty)).gender.femaleShare) : '—' }}</b></td><td class="muted">≤ 70%</td>
+                  </tr>
+                  <tr v-if="demoSec(drawerCounty).ageUnknown || demoSec(drawerCounty).genderUnknown" class="muted"><td>没填年龄 / 性别</td><td /><td>{{ hh(demoSec(drawerCounty).ageUnknown) }} / {{ hh(demoSec(drawerCounty).genderUnknown) }} 小时</td><td colspan="2">不计入占比</td></tr>
+                </tbody>
+              </table>
+            </div>
             <div class="tabs sub-tabs">
               <button :class="{ on: detailTab === 'packages' }" @click="detailTab = 'packages'">任务包（{{ detail?.packages?.length ?? '…' }}）</button>
               <button :class="{ on: detailTab === 'people' }" @click="detailTab = 'people'">兼职（{{ countyPeople.length }}）</button>
@@ -723,13 +784,13 @@ const pkgStatus = (p: Row) => (p.status === 'open' && !p.published ? UNPUBLISHED
               </tbody>
             </table>
             <table v-else-if="detailTab === 'people'" class="grid">
-              <thead><tr><th>兼职</th><th>录音条数</th><th>实际时长</th><th>有效发声</th><th>待审核</th><th>录制中</th><th>甲方退回</th><th>最近录音</th></tr></thead>
+              <thead><tr><th>兼职</th><th>性别 · 年龄</th><th>录音条数</th><th>实际时长</th><th>有效发声</th><th>待审核</th><th>录制中</th><th>甲方退回</th><th>最近录音</th></tr></thead>
               <tbody>
                 <tr v-for="x in countyPeople" :key="x.uid" class="clickable" @click="openWorker(x.uid)">
-                  <td><b>{{ workerName.get(x.uid) ?? `#${x.uid}` }}</b></td><td>{{ x.recordings }}</td><td><b>{{ hh(x.approvedSec) }}</b></td><td>{{ hh(x.voiceSec) }}</td><td>{{ hh(x.reviewSec) }}</td><td>{{ hh(x.activeSec) }}</td>
+                  <td><b>{{ workerName.get(x.uid) ?? `#${x.uid}` }}</b></td><td class="small nowrap">{{ genderText(workerById.get(x.uid)?.gender) }} · {{ ageText(workerById.get(x.uid)?.age) }}</td><td>{{ x.recordings }}</td><td><b>{{ hh(x.approvedSec) }}</b></td><td>{{ hh(x.voiceSec) }}</td><td>{{ hh(x.reviewSec) }}</td><td>{{ hh(x.activeSec) }}</td>
                   <td>{{ x.rejected || '—' }}</td><td class="small">{{ x.lastAt ? ago(x.lastAt) + '前' : '—' }}</td>
                 </tr>
-                <tr v-if="!countyPeople.length"><td colspan="8" class="muted">还没人在这里录过音</td></tr>
+                <tr v-if="!countyPeople.length"><td colspan="9" class="muted">还没人在这里录过音</td></tr>
               </tbody>
             </table>
             <TrendBars v-else :days="detailDays" :fmt="(v: number) => `${hh(v)} 小时`" />
@@ -892,4 +953,10 @@ tr.dim td { color: var(--muted); }
 .legend i { margin-right: 4px; vertical-align: -1px; }
 .link { border: 0; background: none; color: var(--accent); padding: 0; font-size: 13px; cursor: pointer; }
 .toolbar .seg { flex: none; }
+.nowrap { white-space: nowrap; }
+.b { font-weight: 600; }
+.demo-box { margin: 0 0 12px; }
+.demo-box table { margin-top: 6px; }
+.demo-box td, .demo-box th { padding: 4px 10px; }
+.demo-box tr.off td:first-child { color: var(--warn, #b45309); }
 </style>

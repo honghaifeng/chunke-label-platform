@@ -8,3 +8,4 @@ export * from './text';
 export * from './speaker';
 export * from './review';
 export * from './textDiff';
+export * from './demographics';

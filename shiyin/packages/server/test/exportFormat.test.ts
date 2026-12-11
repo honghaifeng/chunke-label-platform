@@ -573,6 +573,11 @@ describe('数据大屏', () => {
     const c = d.counties.find((x: { county: string }) => x.county === SAMPLE_COUNTIES[0].county);
     expect(c.sentences).toBeGreaterThan(0);
     expect(c.approvedSec).toBeGreaterThan(0);
+    // 发音人结构：年龄段（含没填）、性别（含没填）各自加起来等于有效录音时长
+    expect(c.validSec).toBeGreaterThan(0);
+    expect(c.demo.sec.old + c.demo.sec.mid + c.demo.sec.young + c.demo.sec.ageUnknown).toBeCloseTo(c.validSec, 3);
+    expect(c.demo.sec.male + c.demo.sec.female + c.demo.sec.genderUnknown).toBeCloseTo(c.validSec, 3);
+    expect(c.demo.people.old + c.demo.people.mid + c.demo.people.young + c.demo.people.ageUnknown).toBe(c.recorders);
     expect(c.rejected).toBe(1); // 上面甲方退回了一条
     expect(d.totals.approvedSec).toBeCloseTo(d.counties.reduce((a: number, x: { approvedSec: number }) => a + x.approvedSec, 0), 3);
     const x = await admin.get(`/api/stats/overview.xlsx?batchId=${sampleBatch}`);
